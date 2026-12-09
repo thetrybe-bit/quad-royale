@@ -1,0 +1,695 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Campus Royale · 3D 影棚卡面实拍工作台</title>
+  <style>
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    body {
+      background: #0f172a;
+      color: #f8fafc;
+      font-family: -apple-system, BlinkMacSystemFont, "PingFang SC", "Segoe UI", sans-serif;
+      padding: 20px;
+    }
+    .header {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 16px;
+      margin-bottom: 18px;
+      padding: 14px 18px;
+      background: #1e293b;
+      border: 1px solid rgba(148, 163, 184, 0.25);
+      border-radius: 12px;
+    }
+    .header h1 {
+      font-size: 18px;
+      color: #fde047;
+      margin-bottom: 4px;
+    }
+    .header p {
+      font-size: 12.5px;
+      color: #cbd5e1;
+    }
+    .actions {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+    }
+    button {
+      border: 1px solid #60a5fa;
+      background: #2563eb;
+      color: #fff;
+      font-size: 13px;
+      font-weight: 700;
+      padding: 10px 16px;
+      border-radius: 9px;
+      cursor: pointer;
+    }
+    button:hover { background: #1d4ed8; }
+    button:disabled { opacity: 0.55; cursor: wait; }
+    .status {
+      font-size: 12.5px;
+      color: #93c5fd;
+      font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+    }
+    .hero-card {
+      background: #1e293b;
+      border: 1px solid rgba(148, 163, 184, 0.25);
+      border-radius: 12px;
+      padding: 12px;
+      margin-bottom: 16px;
+    }
+    .hero-card img {
+      width: 100%;
+      max-height: 280px;
+      object-fit: cover;
+      border-radius: 8px;
+      display: block;
+      border: 1px solid rgba(255, 255, 255, 0.14);
+    }
+    .card-meta {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      margin-top: 8px;
+      font-size: 12px;
+      color: #e2e8f0;
+    }
+    .badge {
+      font-size: 11px;
+      font-weight: 700;
+      padding: 2px 8px;
+      border-radius: 999px;
+      background: #334155;
+      color: #cbd5e1;
+    }
+    .badge.saved {
+      background: rgba(16, 185, 129, 0.2);
+      color: #6ee7b7;
+      border: 1px solid rgba(16, 185, 129, 0.5);
+    }
+    .grid {
+      display: grid;
+      grid-template-columns: repeat(4, 1fr);
+      gap: 14px;
+    }
+    .shot-card {
+      background: #1e293b;
+      border: 1px solid rgba(148, 163, 184, 0.25);
+      border-radius: 12px;
+      padding: 10px;
+    }
+    .shot-card img {
+      width: 100%;
+      aspect-ratio: 1 / 1;
+      border-radius: 8px;
+      display: block;
+      border: 1px solid rgba(255, 255, 255, 0.14);
+    }
+    .shot-sub {
+      margin-top: 3px;
+      font-size: 11px;
+      color: #94a3b8;
+      font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+    }
+  </style>
+  <script type="importmap">
+    {
+      "imports": {
+        "three": "/node_modules/three/build/three.module.js",
+        "three/addons/": "/node_modules/three/examples/jsm/"
+      }
+    }
+  </script>
+</head>
+<body>
+  <div class="header">
+    <div>
+      <h1>Campus Royale · 3D 影棚实拍工作台</h1>
+      <p>直接从专门建模的 12 个 .glb 与实时 3D 校园沙盘出图，替换 public/art/ 全部 13 张 UI 美术资产</p>
+    </div>
+    <div class="actions">
+      <span class="status" id="statusText">准备渲染...</span>
+      <button id="btnSaveAll" disabled>一键保存全部 13 张到 public/art/</button>
+    </div>
+  </div>
+
+  <div class="hero-card" id="heroContainer">
+    <img id="heroPreview" alt="arena-campus.png" />
+    <div class="card-meta">
+      <span><b>arena-campus.png</b> · 3D 校园竞技场斜俯瞰实拍头图 (1200×600)</span>
+      <span class="badge" id="badge_arena">RENDERED</span>
+    </div>
+  </div>
+
+  <div class="grid" id="grid"></div>
+
+  <script type="module">
+    import * as THREE from 'three';
+    import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
+    import { buildCampusMap } from '/client/scene3d/campusMap.ts';
+    import { worldToThree } from '/client/scene3d/palette.ts';
+
+    const params = new URLSearchParams(window.location.search);
+    const autoBake = params.get('autobake') === '1';
+
+    const STUDIO_SHOTS = [
+      {
+        target: 'cards/wild_dog.png',
+        title: '野狗 (wild_dog)',
+        glb: './wild_dog.glb',
+        gradInner: '#fbbf24',
+        gradOuter: '#7c2d12',
+        rimColor: 0xfde047,
+        shadowPlane: true,
+        cam: [1.56, 1.05, 1.72],
+        lookAt: [0, 0.44, 0.12],
+        fov: 32,
+        pose: (j) => {
+          if (j.Body) j.Body.position.y = 0.04;
+          if (j.Jaw) j.Jaw.rotation.x = 0.50;
+          if (j.Leg_FL) j.Leg_FL.rotation.x = 0.42;
+          if (j.Leg_BR) j.Leg_BR.rotation.x = 0.42;
+          if (j.Leg_FR) j.Leg_FR.rotation.x = -0.34;
+          if (j.Leg_BL) j.Leg_BL.rotation.x = -0.34;
+          if (j.Tail) j.Tail.rotation.y = 0.28;
+        }
+      },
+      {
+        target: 'sprites/weak_wild_dog.png',
+        title: '削弱野狗 (weak_wild_dog)',
+        glb: './weak_wild_dog.glb',
+        gradInner: '#34d399',
+        gradOuter: '#064e3b',
+        rimColor: 0x6ee7b7,
+        shadowPlane: true,
+        cam: [1.06, 0.74, 1.24],
+        lookAt: [0, 0.36, 0.04],
+        fov: 32,
+        pose: (j) => {
+          if (j.Jaw) j.Jaw.rotation.x = 0.48;
+          if (j.Leg_FL) j.Leg_FL.rotation.x = 0.36;
+          if (j.Leg_BR) j.Leg_BR.rotation.x = 0.36;
+          if (j.Leg_FR) j.Leg_FR.rotation.x = -0.30;
+          if (j.Leg_BL) j.Leg_BL.rotation.x = -0.30;
+          if (j.Tail) j.Tail.rotation.y = -0.25;
+        }
+      },
+      {
+        target: 'cards/disco_zombie.png',
+        title: '舞王僵尸 (disco_zombie)',
+        glb: './disco_zombie.glb',
+        gradInner: '#10b981',
+        gradOuter: '#1e1b4b',
+        rimColor: 0xf472b6,
+        shadowPlane: false,
+        cam: [1.22, 1.58, 2.12],
+        lookAt: [0, 1.28, 0.03],
+        fov: 34,
+        pose: (j) => {
+          if (j.Head) j.Head.rotation.z = -0.07;
+          if (j.Body) j.Body.rotation.y = 0.10;
+        }
+      },
+      {
+        target: 'cards/pe_juggernaut.png',
+        title: '体院重装生 (pe_juggernaut)',
+        glb: './pe_juggernaut.glb',
+        gradInner: '#fb923c',
+        gradOuter: '#7c2d12',
+        rimColor: 0xfde047,
+        shadowPlane: false,
+        cam: [1.12, 1.30, 1.80],
+        lookAt: [0, 1.05, 0.02],
+        fov: 34,
+        pose: (j) => {
+          if (j.Arm_R) j.Arm_R.rotation.x = -0.82;
+          if (j.Arm_L) j.Arm_L.rotation.x = 0.28;
+          if (j.Body) j.Body.rotation.y = -0.10;
+        }
+      },
+      {
+        target: 'cards/archery_senior.png',
+        title: '弓道社学姐 (archery_senior)',
+        glb: './archery_senior.glb',
+        gradInner: '#c084fc',
+        gradOuter: '#3b0764',
+        rimColor: 0xf0abfc,
+        shadowPlane: false,
+        cam: [1.52, 1.32, 1.62],
+        lookAt: [0, 0.98, 0.20],
+        fov: 34,
+        pose: (j) => {
+          if (j.Arm_R) j.Arm_R.rotation.x = -0.85;
+          if (j.Head) j.Head.rotation.y = 0.10;
+        }
+      },
+      {
+        target: 'cards/roller_charger.png',
+        title: '轮滑冲锋手 (roller_charger)',
+        glb: './roller_charger.glb',
+        gradInner: '#ec4899',
+        gradOuter: '#4a044e',
+        rimColor: 0x22d3ee,
+        shadowPlane: true,
+        cam: [1.52, 1.15, 1.92],
+        lookAt: [0, 0.78, 0.03],
+        fov: 34,
+        pose: (j) => {
+          if (j.Body) j.Body.rotation.x = 0.12;
+          if (j.Leg_L) j.Leg_L.rotation.x = 0.50;
+          if (j.Leg_R) j.Leg_R.rotation.x = -0.38;
+          if (j.Arm_L) j.Arm_L.rotation.x = -0.40;
+          if (j.Arm_R) j.Arm_R.rotation.x = 0.48;
+        }
+      },
+      {
+        target: 'cards/club_drone.png',
+        title: '社团侦察机 (club_drone)',
+        glb: './club_drone.glb',
+        gradInner: '#38bdf8',
+        gradOuter: '#0c4a6e',
+        rimColor: 0x67e8f9,
+        shadowPlane: true,
+        cam: [1.12, 0.88, 1.22],
+        lookAt: [0, 0.28, 0],
+        fov: 32,
+        pose: (j, root) => {
+          root.rotation.set(0.14, 0.35, -0.06);
+          if (j.Turret) j.Turret.rotation.y = 0.30;
+          if (j.Rotor_FL) j.Rotor_FL.rotation.y = 0.4;
+          if (j.Rotor_FR) j.Rotor_FR.rotation.y = 1.0;
+        }
+      },
+      {
+        target: 'cards/campus_tesla.png',
+        title: '校园电击岗亭 (campus_tesla)',
+        glb: './campus_tesla.glb',
+        gradInner: '#2dd4bf',
+        gradOuter: '#115e59',
+        rimColor: 0x67e8f9,
+        shadowPlane: true,
+        cam: [2.50, 2.02, 2.75],
+        lookAt: [0, 1.12, 0],
+        fov: 33,
+        pose: (j) => {
+          if (j.Turret) j.Turret.rotation.y = 0.36;
+        }
+      },
+      {
+        target: 'cards/hidden_spikes.png',
+        title: '隐形地刺 (hidden_spikes)',
+        glb: './hidden_spikes.glb',
+        gradInner: '#22d3ee',
+        gradOuter: '#0f172a',
+        rimColor: 0x38bdf8,
+        shadowPlane: true,
+        cam: [1.46, 1.12, 1.56],
+        lookAt: [0, 0.24, 0],
+        fov: 33,
+        pose: (j) => {
+          if (j.Spikes) j.Spikes.position.y = 0.05;
+        }
+      },
+      {
+        target: 'cards/emp_pulse.png',
+        title: '电磁脉冲弹 (emp_pulse)',
+        glb: './emp_pulse.glb',
+        gradInner: '#818cf8',
+        gradOuter: '#1e1b4b',
+        rimColor: 0x67e8f9,
+        shadowPlane: false,
+        cam: [0.95, 0.72, 1.05],
+        lookAt: [0, 0.42, 0],
+        fov: 33,
+        pose: (j) => {
+          if (j.Ring_A) j.Ring_A.rotation.y = 0.45;
+          if (j.Ring_B) j.Ring_B.rotation.x = -0.65;
+        }
+      },
+      {
+        target: 'sprites/tower_princess_blue.png',
+        title: '锦城一中 副塔 (tower_princess)',
+        glb: './tower_princess.glb',
+        gradInner: '#60a5fa',
+        gradOuter: '#1e3a8a',
+        rimColor: 0xfde047,
+        shadowPlane: true,
+        cam: [3.85, 3.08, 4.32],
+        lookAt: [0, 1.52, 0],
+        fov: 33,
+        pose: (j) => {
+          if (j.Turret) j.Turret.rotation.y = -0.32;
+        }
+      },
+      {
+        target: 'sprites/tower_king_blue.png',
+        title: '尊者 主塔 (tower_king)',
+        glb: './tower_king.glb',
+        gradInner: '#fbbf24',
+        gradOuter: '#1e293b',
+        rimColor: 0xfef08a,
+        shadowPlane: true,
+        cam: [4.58, 3.55, 4.98],
+        lookAt: [0, 1.66, 0],
+        fov: 33,
+        pose: (j) => {
+          if (j.Turret) j.Turret.rotation.y = 0.28;
+        }
+      }
+    ];
+
+    const loader = new GLTFLoader();
+    const glbCache = new Map();
+
+    function loadGLB(url) {
+      if (!glbCache.has(url)) {
+        glbCache.set(
+          url,
+          new Promise((resolve, reject) => {
+            loader.load(url, (gltf) => resolve(gltf.scene), undefined, reject);
+          })
+        );
+      }
+      return glbCache.get(url).then((scene) => {
+        const clone = scene.clone(true);
+        clone.traverse((obj) => {
+          if (obj.isMesh) {
+            obj.castShadow = true;
+            obj.receiveShadow = true;
+          }
+        });
+        return clone;
+      });
+    }
+
+    function bindAllJoints(root) {
+      const names = [
+        'Body', 'Turret', 'Barrel', 'Head', 'Jaw',
+        'Arm_L', 'Arm_R', 'Leg_L', 'Leg_R',
+        'Leg_FL', 'Leg_FR', 'Leg_BL', 'Leg_BR', 'Tail',
+        'Rotor_FL', 'Rotor_FR', 'Rotor_BL', 'Rotor_BR',
+        'Spikes', 'Ring_A', 'Ring_B'
+      ];
+      const map = {};
+      for (const n of names) {
+        const o = root.getObjectByName(n);
+        if (o) map[n] = o;
+      }
+      return map;
+    }
+
+    // Offscreen supersampled WebGL studio renderer (1024x1024)
+    const glCanvas = document.createElement('canvas');
+    glCanvas.width = 1024;
+    glCanvas.height = 1024;
+    const renderer = new THREE.WebGLRenderer({
+      canvas: glCanvas,
+      antialias: true,
+      alpha: true,
+      preserveDrawingBuffer: true
+    });
+    renderer.setSize(1024, 1024, false);
+    renderer.shadowMap.enabled = true;
+    renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+    renderer.toneMapping = THREE.ACESFilmicToneMapping;
+    renderer.toneMappingExposure = 1.12;
+    renderer.outputColorSpace = THREE.SRGBColorSpace;
+
+    function drawStudioBackdrop(ctx, w, h, item) {
+      // 1. Vibrant radial spotlight gradient
+      const cx = w * 0.50;
+      const cy = h * 0.42;
+      const grad = ctx.createRadialGradient(cx, cy, w * 0.04, cx, cy, w * 0.78);
+      grad.addColorStop(0, item.gradInner);
+      grad.addColorStop(1, item.gradOuter);
+      ctx.fillStyle = grad;
+      ctx.fillRect(0, 0, w, h);
+
+      // 2. Subtle crisp starburst rays behind subject
+      ctx.save();
+      ctx.translate(cx, cy);
+      ctx.fillStyle = 'rgba(255, 255, 255, 0.065)';
+      const rayCount = 14;
+      for (let i = 0; i < rayCount; i++) {
+        const a0 = (i / rayCount) * Math.PI * 2;
+        const a1 = a0 + (Math.PI / rayCount) * 0.65;
+        ctx.beginPath();
+        ctx.moveTo(0, 0);
+        ctx.lineTo(Math.cos(a0) * w, Math.sin(a0) * w);
+        ctx.lineTo(Math.cos(a1) * w, Math.sin(a1) * w);
+        ctx.closePath();
+        ctx.fill();
+      }
+
+      // 3. Subtle concentric studio halo ring
+      ctx.strokeStyle = 'rgba(255, 255, 255, 0.13)';
+      ctx.lineWidth = 4;
+      ctx.beginPath();
+      ctx.arc(0, 0, w * 0.27, 0, Math.PI * 2);
+      ctx.stroke();
+      ctx.restore();
+
+      // 4. Subtle campus blueprint grid lines
+      ctx.save();
+      ctx.strokeStyle = 'rgba(255, 255, 255, 0.045)';
+      ctx.lineWidth = 1;
+      const step = 32;
+      for (let x = 0; x <= w; x += step) {
+        ctx.beginPath();
+        ctx.moveTo(x, 0);
+        ctx.lineTo(x, h);
+        ctx.stroke();
+      }
+      for (let y = 0; y <= h; y += step) {
+        ctx.beginPath();
+        ctx.moveTo(0, y);
+        ctx.lineTo(w, y);
+        ctx.stroke();
+      }
+      ctx.restore();
+    }
+
+    async function renderPortrait(item) {
+      const scene = new THREE.Scene();
+
+      // Dramatic 3-point studio lighting
+      scene.add(new THREE.HemisphereLight(0xf0f9ff, 0x3b4d6e, 0.98));
+
+      const keyLight = new THREE.DirectionalLight(0xfff6e5, 1.85);
+      keyLight.position.set(3.2, 4.8, 4.2);
+      keyLight.castShadow = true;
+      keyLight.shadow.mapSize.set(1024, 1024);
+      keyLight.shadow.camera.near = 0.5;
+      keyLight.shadow.camera.far = 20;
+      keyLight.shadow.camera.left = -2.8;
+      keyLight.shadow.camera.right = 2.8;
+      keyLight.shadow.camera.top = 2.8;
+      keyLight.shadow.camera.bottom = -2.8;
+      keyLight.shadow.bias = -0.0004;
+      scene.add(keyLight);
+
+      const rimLight = new THREE.DirectionalLight(item.rimColor, 2.35);
+      rimLight.position.set(-3.2, 2.8, -3.4);
+      scene.add(rimLight);
+
+      const bounceLight = new THREE.DirectionalLight(0xffffff, 0.40);
+      bounceLight.position.set(0, -1.5, 2.5);
+      scene.add(bounceLight);
+
+      if (item.shadowPlane) {
+        const floor = new THREE.Mesh(
+          new THREE.PlaneGeometry(8, 8),
+          new THREE.ShadowMaterial({ opacity: 0.25 })
+        );
+        floor.rotation.x = -Math.PI / 2;
+        floor.receiveShadow = true;
+        scene.add(floor);
+      }
+
+      const model = await loadGLB(item.glb);
+      scene.add(model);
+      const joints = bindAllJoints(model);
+      item.pose(joints, model);
+      model.updateMatrixWorld(true);
+
+      const cam = new THREE.PerspectiveCamera(item.fov, 1, 0.05, 40);
+      cam.position.set(...item.cam);
+      cam.lookAt(...item.lookAt);
+
+      renderer.setClearColor(0x000000, 0);
+      renderer.setSize(1024, 1024, false);
+      renderer.render(scene, cam);
+
+      // Composite onto 512x512 studio canvas
+      const out = document.createElement('canvas');
+      out.width = 512;
+      out.height = 512;
+      const ctx = out.getContext('2d');
+      drawStudioBackdrop(ctx, 512, 512, item);
+      ctx.drawImage(glCanvas, 0, 0, 512, 512);
+
+      // Subtle vignette framing
+      const vig = ctx.createRadialGradient(256, 240, 140, 256, 256, 360);
+      vig.addColorStop(0, 'rgba(15, 23, 42, 0)');
+      vig.addColorStop(1, 'rgba(15, 23, 42, 0.28)');
+      ctx.fillStyle = vig;
+      ctx.fillRect(0, 0, 512, 512);
+
+      return out.toDataURL('image/png');
+    }
+
+    async function renderArenaHero() {
+      const scene = new THREE.Scene();
+      scene.background = new THREE.Color(0x9bd6f2);
+      scene.fog = new THREE.Fog(0x9bd6f2, 36, 95);
+
+      scene.add(new THREE.HemisphereLight(0xfffbeb, 0x3f6e44, 0.96));
+      const sun = new THREE.DirectionalLight(0xfff4e0, 1.45);
+      sun.position.set(16, 28, 14);
+      sun.castShadow = true;
+      sun.shadow.mapSize.set(2048, 2048);
+      sun.shadow.camera.near = 4;
+      sun.shadow.camera.far = 75;
+      sun.shadow.camera.left = -15;
+      sun.shadow.camera.right = 15;
+      sun.shadow.camera.top = 20;
+      sun.shadow.camera.bottom = -20;
+      sun.shadow.bias = -0.0004;
+      sun.shadow.normalBias = 0.025;
+      scene.add(sun);
+
+      const rim = new THREE.DirectionalLight(0x93c5fd, 0.45);
+      rim.position.set(-14, 14, -18);
+      scene.add(rim);
+
+      const campus = buildCampusMap();
+      campus.update(1.5);
+      scene.add(campus.group);
+
+      // Place 4 Princess Towers and 2 King Towers on the live 3D arena
+      const placements = [
+        { glb: './tower_princess.glb', x: 4.0, y: 25.0, yaw: Math.PI },
+        { glb: './tower_princess.glb', x: 14.0, y: 25.0, yaw: Math.PI },
+        { glb: './tower_king.glb', x: 9.0, y: 28.4, yaw: Math.PI },
+        { glb: './tower_princess.glb', x: 4.0, y: 7.0, yaw: 0 },
+        { glb: './tower_princess.glb', x: 14.0, y: 7.0, yaw: 0 },
+        { glb: './tower_king.glb', x: 9.0, y: 3.6, yaw: 0 }
+      ];
+      for (const p of placements) {
+        const m = await loadGLB(p.glb);
+        m.position.copy(worldToThree(p.x, p.y, 0));
+        m.rotation.y = p.yaw;
+        scene.add(m);
+      }
+
+      const cam = new THREE.PerspectiveCamera(34, 1200 / 600, 0.5, 140);
+      cam.position.set(10.5, 11.2, 14.8);
+      cam.lookAt(0, 0.8, 0.2);
+
+      renderer.setClearColor(0x9bd6f2, 1);
+      renderer.setSize(1200, 600, false);
+      renderer.render(scene, cam);
+
+      const out = document.createElement('canvas');
+      out.width = 1200;
+      out.height = 600;
+      const ctx = out.getContext('2d');
+      ctx.drawImage(glCanvas, 0, 0, 1200, 600);
+      return out.toDataURL('image/png');
+    }
+
+    async function saveAsset(target, dataUrl) {
+      const resp = await fetch('/__studio/save', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ target, dataUrl })
+      });
+      const json = await resp.json();
+      if (!resp.ok || !json.ok) {
+        throw new Error(json.error || `Failed to save ${target}`);
+      }
+      return json;
+    }
+
+    async function main() {
+      const statusEl = document.getElementById('statusText');
+      const saveBtn = document.getElementById('btnSaveAll');
+      const gridEl = document.getElementById('grid');
+
+      const rendered = [];
+
+      statusEl.textContent = '正在渲染 3D 校园沙盘头图...';
+      const heroDataUrl = await renderArenaHero();
+      document.getElementById('heroPreview').src = heroDataUrl;
+      rendered.push({
+        target: 'arena-campus.png',
+        dataUrl: heroDataUrl,
+        badge: document.getElementById('badge_arena')
+      });
+
+      for (let i = 0; i < STUDIO_SHOTS.length; i++) {
+        const item = STUDIO_SHOTS[i];
+        statusEl.textContent = `正在渲染 (${i + 1}/${STUDIO_SHOTS.length}) ${item.title}...`;
+        const dataUrl = await renderPortrait(item);
+
+        const card = document.createElement('div');
+        card.className = 'shot-card';
+        card.innerHTML = `
+          <img src="${dataUrl}" alt="${item.title}" />
+          <div class="card-meta">
+            <span><b>${item.title}</b></span>
+            <span class="badge">RENDERED</span>
+          </div>
+          <div class="shot-sub">${item.target}</div>
+        `;
+        gridEl.appendChild(card);
+
+        rendered.push({
+          target: item.target,
+          dataUrl,
+          badge: card.querySelector('.badge')
+        });
+      }
+
+      const runSaveAll = async () => {
+        saveBtn.disabled = true;
+        const results = [];
+        for (let i = 0; i < rendered.length; i++) {
+          const r = rendered[i];
+          statusEl.textContent = `正在保存 (${i + 1}/${rendered.length}) ${r.target}...`;
+          const res = await saveAsset(r.target, r.dataUrl);
+          r.badge.textContent = `SAVED ${(res.bytes / 1024).toFixed(0)}KB`;
+          r.badge.classList.add('saved');
+          results.push(res);
+        }
+        statusEl.textContent = `全部 ${results.length} 张已保存到 public/art/`;
+        saveBtn.disabled = false;
+        return results;
+      };
+
+      saveBtn.disabled = false;
+      saveBtn.addEventListener('click', () => {
+        runSaveAll().catch((err) => {
+          statusEl.textContent = '保存失败: ' + err.message;
+        });
+      });
+
+      statusEl.textContent = `已就绪 (${rendered.length} 张实拍图)`;
+
+      if (autoBake) {
+        const results = await runSaveAll();
+        document.body.dataset.studioReport = JSON.stringify(results);
+        document.body.dataset.studioDone = 'true';
+      }
+    }
+
+    main().catch((err) => {
+      console.error(err);
+      document.getElementById('statusText').textContent = '渲染出错: ' + err.message;
+    });
+  </script>
+</body>
+</html>

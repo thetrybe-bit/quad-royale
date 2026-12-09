@@ -1,0 +1,19 @@
+{
+  "intro": {
+    "jingle": {
+      "src": "/audio/intro/jingle.mp3",
+      "volume": 1.0,
+      "pitchSemitones": -4,
+      "trimStart": 0,
+      "trimEnd": null
+    },
+    "bark": {
+      "src": "/audio/intro/bark.mp3",
+      "delayMs": 3590,
+      "volume": 1.05,
+      "pitchSemitones": 0,
+      "trimStart": 0,
+      "trimEnd": null
+    }
+  }
+}

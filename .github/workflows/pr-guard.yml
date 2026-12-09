@@ -1,0 +1,88 @@
+name: PR & Build Guard
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  build-and-test:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Typecheck
+        run: npm run typecheck
+
+      - name: Unit tests
+        run: npm test
+
+      - name: Build client & server
+        run: npm run build
+
+  card-scope-guard:
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository with full history
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Enforce card-and-model-only contributor scope
+        env:
+          PR_ACTOR: ${{ github.actor }}
+          HAS_OVERRIDE: ${{ contains(github.event.pull_request.labels.*.name, 'allow-core-changes') }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          if [ "$PR_ACTOR" = "thetrybe-bit" ] || [ "$HAS_OVERRIDE" = "true" ]; then
+            echo "Bypassing path guard for maintainer or allow-core-changes label."
+            exit 0
+          fi
+
+          if git cat-file -e "${HEAD_SHA}^{commit}" 2>/dev/null; then
+            CHANGED_FILES=$(git -c core.quotepath=false diff --name-only "${BASE_SHA}...${HEAD_SHA}")
+          else
+            CHANGED_FILES=$(git -c core.quotepath=false diff --name-only "${BASE_SHA}" HEAD)
+          fi
+
+          if [ -z "$CHANGED_FILES" ]; then
+            echo "No changed files detected."
+            exit 0
+          fi
+
+          BLOCKED=""
+          while IFS= read -r file; do
+            [ -z "$file" ] && continue
+            case "$file" in
+              专门建模/*|public/models/*|public/art/cards/*|public/audio/*|shared/cards.ts|card-ideas/*|models/README.md)
+                echo "ALLOWED: $file"
+                ;;
+              *)
+                echo "BLOCKED: $file"
+                BLOCKED="${BLOCKED}\n - ${file}"
+                ;;
+            esac
+          done <<< "$CHANGED_FILES"
+
+          if [ -n "$BLOCKED" ]; then
+            echo "::error::This PR modifies locked core files outside the card/model contributor scope:${BLOCKED}"
+            echo "Allowed paths: 专门建模/, public/models/, public/art/cards/, public/audio/, shared/cards.ts, card-ideas/, models/README.md"
+            echo "Maintainer @thetrybe-bit can add label 'allow-core-changes' if intentional."
+            exit 1
+          fi

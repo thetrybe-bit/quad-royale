@@ -1,0 +1,13 @@
+node_modules/
+dist/
+.app-bundle/
+.launcher.pid
+.launcher.port
+.launcher.log
+.DS_Store
+**/.DS_Store
+.env
+.env.*
+*.log
+.vite/
+coverage/

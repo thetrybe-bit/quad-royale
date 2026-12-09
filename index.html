@@ -1,0 +1,320 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="UTF-8" />
+    <meta
+      name="viewport"
+      content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover"
+    />
+    <title>校园皇室 · 都市校园实时对战</title>
+    <link rel="stylesheet" href="/client/styles.css" />
+  </head>
+  <body>
+    <div id="app-backdrop">
+      <main id="game-shell">
+        <header id="hud-top" class="hidden">
+          <div class="hud-left">
+            <button id="mute-btn" class="icon-btn" type="button" title="音效开关" aria-label="音效开关">
+              <svg class="ui-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5" fill="currentColor" fill-opacity="0.18"/>
+                <path d="M15.5 8.5a5 5 0 0 1 0 7"/>
+                <path d="M18.5 5.5a9 9 0 0 1 0 13"/>
+              </svg>
+            </button>
+            <button id="btn-match-infinite" class="icon-btn pill-mini hidden" type="button" title="切换无限圣水" aria-label="切换无限圣水">∞</button>
+            <button id="leave-btn" class="icon-btn" type="button" title="退出对局" aria-label="退出对局">
+              <svg class="ui-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <path d="M18 6 6 18M6 6l12 12"/>
+              </svg>
+            </button>
+          </div>
+          <div class="hud-center">
+            <div class="score-pill">
+              <span class="crown-dot blue"></span>
+              <span id="my-crowns" class="crown-num blue">0</span>
+              <span class="score-sep">:</span>
+              <span id="enemy-crowns" class="crown-num red">0</span>
+              <span class="crown-dot red"></span>
+            </div>
+            <div id="phase-pill" class="phase-pill">常规</div>
+          </div>
+          <div class="hud-right">
+            <span class="arena-label">摩登都市校园</span>
+            <span id="match-timer" class="timer-pill">03:00</span>
+          </div>
+        </header>
+
+        <div id="canvas-wrap">
+          <canvas id="arena-canvas"></canvas>
+          <canvas id="hud-canvas"></canvas>
+
+          <div id="preview-controls" class="preview-controls hidden">
+            <button id="btn-preview-fire" class="btn-capsule primary" type="button">演示攻击</button>
+            <button id="btn-preview-reset" class="btn-capsule" type="button">重置</button>
+            <button id="btn-preview-back" class="btn-capsule" type="button">返回大厅</button>
+          </div>
+
+          <div id="event-banner" class="event-banner hidden"></div>
+          <div id="toast" class="toast hidden"></div>
+        </div>
+
+        <footer id="hud-bottom" class="hidden">
+          <div class="hud-bottom-inner">
+            <div class="elixir-row">
+              <div id="elixir-drop-badge" class="elixir-badge" aria-label="当前圣水">
+                <span id="elixir-num">5</span>
+              </div>
+              <div class="elixir-track" aria-hidden="true">
+                <div id="elixir-bar-fill"></div>
+                <div class="elixir-ticks">
+                  <i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i>
+                </div>
+              </div>
+              <div id="next-card-box" class="next-card-box" title="下一张手牌">
+                <span class="next-label">下一张</span>
+                <img id="next-card-img" alt="下一张卡牌" />
+                <span id="next-card-name"></span>
+              </div>
+            </div>
+            <div id="hand-slots" class="hand-slots"></div>
+          </div>
+        </footer>
+
+        <div id="drag-ghost" class="drag-ghost hidden">
+          <img id="drag-ghost-img" alt="拖拽中的卡牌" />
+          <span id="drag-ghost-cost"></span>
+        </div>
+
+        <section id="lobby-overlay" class="overlay">
+          <div id="tab-battle" class="lobby-panel active">
+            <div class="arena-hero">
+              <div class="arena-hero-glow" aria-hidden="true"></div>
+              <button id="btn-replay-splash" class="hero-replay-btn" type="button" title="重播开机动画与音效">
+                <svg class="ui-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                  <polygon points="6 4 20 12 6 20 6 4" fill="currentColor" fill-opacity="0.22"/>
+                </svg>
+                <span>重播开机</span>
+              </button>
+              <div class="arena-hero-content">
+                <span class="arena-kicker">一阶竞技场</span>
+                <h1>摩登都市校园</h1>
+                <p>3 分钟快节奏实时推塔 · 8 张精选出战卡</p>
+              </div>
+            </div>
+
+            <button id="btn-bot" class="btn-apple-primary" type="button">
+              <span class="btn-primary-label">立即开始人机对战</span>
+              <svg class="btn-primary-arrow" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <path d="M5 12h14M13 6l6 6-6 6"/>
+              </svg>
+            </button>
+
+            <div class="ios-group" role="group" aria-label="对战与模式选项">
+              <div class="ios-row">
+                <div class="ios-row-main">
+                  <span class="ios-row-title">本地无限圣水</span>
+                  <span class="ios-row-sub">人机练习自由满费出牌</span>
+                </div>
+                <button
+                  id="btn-infinite-toggle"
+                  class="ios-switch"
+                  type="button"
+                  role="switch"
+                  aria-checked="false"
+                  aria-label="本地无限圣水"
+                ></button>
+              </div>
+
+              <button id="btn-preview-3d" class="ios-row ios-row-btn" type="button">
+                <span class="ios-row-main">
+                  <span class="ios-row-title">3D 沙盘与模型预览</span>
+                  <span class="ios-row-sub">检查全部 3D 兵种、建筑与开火动画</span>
+                </span>
+                <span class="ios-chevron" aria-hidden="true">›</span>
+              </button>
+
+              <button id="btn-quick" class="ios-row ios-row-btn" type="button">
+                <span class="ios-row-main">
+                  <span class="ios-row-title">联机快速匹配</span>
+                  <span class="ios-row-sub">自动匹配局域网或在线对手</span>
+                </span>
+                <span class="ios-chevron" aria-hidden="true">›</span>
+              </button>
+
+              <div class="ios-row room-row-inline">
+                <div class="ios-row-main">
+                  <span class="ios-row-title">好友房间</span>
+                </div>
+                <div class="room-inline-controls">
+                  <button id="btn-create-room" class="btn-pill-sm" type="button">创建</button>
+                  <input id="room-code-input" type="text" maxlength="6" placeholder="房号" aria-label="好友房间号" />
+                  <button id="btn-join-room" class="btn-pill-sm accent" type="button">加入</button>
+                </div>
+              </div>
+            </div>
+
+            <div class="quick-deck-card">
+              <div class="quick-deck-head">
+                <div class="quick-deck-title">
+                  <span>当前出战卡组</span>
+                  <span id="battle-avg-cost" class="avg-pill">均费 3.6</span>
+                </div>
+                <button id="btn-go-deck" class="btn-text-link" type="button">调整卡组 ›</button>
+              </div>
+              <div id="battle-deck-strip" class="battle-deck-strip"></div>
+            </div>
+
+            <div id="lan-banner" class="lan-banner">
+              <span class="lan-dot" aria-hidden="true"></span>
+              <span>正在连接本地对战服务…</span>
+            </div>
+          </div>
+
+          <div id="tab-deck" class="lobby-panel">
+            <div class="panel-header">
+              <div class="panel-title-group">
+                <h2>出战卡组</h2>
+                <span class="panel-sub">点选加入或移出，长按或点击查看完整参数</span>
+              </div>
+              <div class="deck-meta">
+                <span id="deck-count" class="meta-pill">8/8</span>
+                <span id="deck-avg-cost" class="meta-pill">均费 3.6</span>
+                <button id="btn-reset-deck" class="btn-pill-sm" type="button">重置</button>
+              </div>
+            </div>
+            <div id="deck-grid" class="deck-grid"></div>
+            <div id="card-inspector" class="card-inspector"></div>
+          </div>
+
+          <div id="tab-ency" class="lobby-panel">
+            <div class="panel-header">
+              <div class="panel-title-group">
+                <h2>卡牌与建筑图鉴</h2>
+                <span class="panel-sub">全单位、法术、陷阱与防御塔实时数值</span>
+              </div>
+            </div>
+            <div id="encyclopedia-list" class="ency-list"></div>
+          </div>
+
+          <nav class="lobby-nav" data-active-index="0" aria-label="主导航">
+            <div class="lobby-nav-indicator" aria-hidden="true"></div>
+            <button class="lobby-tab active" data-tab="battle" type="button">
+              <svg class="ui-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <path d="M14.5 17.5 3 6V3h3l11.5 11.5"/>
+                <path d="M13 19l6-6"/>
+                <path d="M16 16l4 4"/>
+                <path d="M19 21l2-2"/>
+                <path d="M9.5 17.5 21 6V3h-3L6.5 14.5"/>
+                <path d="M11 19l-6-6"/>
+              </svg>
+              <span>对战</span>
+            </button>
+            <button class="lobby-tab" data-tab="deck" type="button">
+              <svg class="ui-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <rect x="3" y="5" width="12" height="16" rx="2.5"/>
+                <path d="M15 7h3.5A2.5 2.5 0 0 1 21 9.5v10a2.5 2.5 0 0 1-2.5 2.5H8"/>
+              </svg>
+              <span>卡组</span>
+            </button>
+            <button class="lobby-tab" data-tab="ency" type="button">
+              <svg class="ui-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <path d="M4 19.5A2.5 2.5 0 0 1 6.5 17H20"/>
+                <path d="M6.5 2H20v20H6.5A2.5 2.5 0 0 1 4 19.5v-15A2.5 2.5 0 0 1 6.5 2z"/>
+              </svg>
+              <span>图鉴</span>
+            </button>
+          </nav>
+        </section>
+
+        <section id="waiting-overlay" class="overlay modal-sheet hidden">
+          <div class="modal-card">
+            <h2 id="waiting-title">正在匹配对手…</h2>
+            <div id="waiting-room-code" class="room-code-big"></div>
+            <p id="waiting-desc">等待另一位玩家进入对局</p>
+            <p id="waiting-lan-url" class="waiting-url"></p>
+            <button id="btn-cancel-wait" class="btn-capsule wide" type="button">取消匹配</button>
+          </div>
+        </section>
+
+        <section id="result-overlay" class="overlay modal-sheet hidden">
+          <div class="modal-card">
+            <div id="result-badge" class="result-badge">对局结束</div>
+            <h2 id="result-title">对局结束</h2>
+            <div id="result-crowns" class="result-crowns">0 : 0</div>
+            <div class="result-actions">
+              <button id="btn-rematch" class="btn-apple-primary compact" type="button">再来一局</button>
+              <button id="btn-back-lobby" class="btn-capsule wide" type="button">返回大厅</button>
+            </div>
+          </div>
+        </section>
+
+        <section id="splash-overlay" class="overlay splash-overlay" aria-label="开机动画">
+          <div id="splash-gate" class="splash-gate hidden" role="button" tabindex="0" aria-label="点击启动并播放开机音效">
+            <div class="splash-gate-crest" aria-hidden="true">
+              <svg viewBox="0 0 64 48" fill="none">
+                <path d="M6 38h52l-4.5-24-12.5 11L32 8l-9 17L10.5 14 6 38Z" fill="url(#gateCrownGrad)" stroke="#ffe58f" stroke-width="2" stroke-linejoin="round"/>
+                <rect x="8" y="40" width="48" height="4.5" rx="2.2" fill="#f5b700"/>
+                <defs>
+                  <linearGradient id="gateCrownGrad" x1="32" y1="8" x2="32" y2="38" gradientUnits="userSpaceOnUse">
+                    <stop stop-color="#fff1a8"/>
+                    <stop offset="0.55" stop-color="#ffd02b"/>
+                    <stop offset="1" stop-color="#d97706"/>
+                  </linearGradient>
+                </defs>
+              </svg>
+            </div>
+            <div class="splash-gate-title">野狗战争</div>
+            <div class="splash-gate-sub">都市校园实时对战</div>
+            <div class="splash-gate-pill">
+              <span class="splash-gate-dot" aria-hidden="true"></span>
+              <span>轻触屏幕启动 · 开启开机音效</span>
+            </div>
+          </div>
+
+          <div id="splash-stage-logo" class="splash-stage-logo hidden">
+            <div class="splash-wordmark-square" aria-label="野狗战争">
+              <span>野</span>
+              <span>狗</span>
+              <span>战</span>
+              <span>争</span>
+            </div>
+          </div>
+
+          <div id="splash-stage-loading" class="splash-stage-loading hidden">
+            <div class="splash-loading-emblem">
+              <div class="splash-loading-crown" aria-hidden="true">
+                <svg viewBox="0 0 72 54" fill="none">
+                  <path d="M7 42h58l-5-27-14 12.5L36 8l-10 19.5L12 15 7 42Z" fill="url(#loadCrownGrad)" stroke="#fff0b3" stroke-width="2.2" stroke-linejoin="round"/>
+                  <rect x="9" y="45" width="54" height="5" rx="2.5" fill="#f59e0b"/>
+                  <defs>
+                    <linearGradient id="loadCrownGrad" x1="36" y1="8" x2="36" y2="42" gradientUnits="userSpaceOnUse">
+                      <stop stop-color="#fff7cc"/>
+                      <stop offset="0.5" stop-color="#fbbf24"/>
+                      <stop offset="1" stop-color="#b45309"/>
+                    </linearGradient>
+                  </defs>
+                </svg>
+              </div>
+              <div class="splash-loading-title">野狗战争</div>
+              <div class="splash-loading-arena">一阶竞技场 · 摩登都市校园</div>
+            </div>
+            <div class="splash-progress-wrap">
+              <div class="splash-progress-head">
+                <span class="splash-progress-label">正在载入竞技场</span>
+                <span id="splash-progress-pct" class="splash-progress-pct">0%</span>
+              </div>
+              <div class="splash-progress-track">
+                <div id="splash-progress-fill" class="splash-progress-fill"></div>
+              </div>
+              <p id="splash-tip" class="splash-tip"></p>
+            </div>
+          </div>
+
+          <button id="btn-splash-skip" class="splash-skip-btn hidden" type="button">跳过</button>
+        </section>
+      </main>
+    </div>
+
+    <script type="module" src="/client/main.ts"></script>
+  </body>
+</html>

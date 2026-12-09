@@ -1,0 +1,851 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Campus Royale · 专门建模 3D 预览大厅</title>
+  <style>
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    html, body {
+      width: 100%;
+      height: 100%;
+      overflow: hidden;
+      background: #9bd6f2;
+      font-family: -apple-system, BlinkMacSystemFont, "PingFang SC", "Segoe UI", sans-serif;
+      color: #f8fafc;
+    }
+    #viewport {
+      display: block;
+      width: 100%;
+      height: 100%;
+    }
+    .panel {
+      position: fixed;
+      top: 14px;
+      left: 14px;
+      width: 300px;
+      max-height: calc(100vh - 28px);
+      overflow-y: auto;
+      background: rgba(15, 23, 42, 0.86);
+      backdrop-filter: blur(8px);
+      border: 1px solid rgba(148, 163, 184, 0.25);
+      border-radius: 12px;
+      padding: 14px;
+      box-shadow: 0 12px 32px rgba(15, 23, 42, 0.35);
+      z-index: 10;
+    }
+    .panel h1 {
+      font-size: 15px;
+      font-weight: 700;
+      margin-bottom: 4px;
+      color: #fde047;
+    }
+    .panel .sub {
+      font-size: 11.5px;
+      color: #cbd5e1;
+      margin-bottom: 10px;
+    }
+    select {
+      width: 100%;
+      padding: 7px 10px;
+      border-radius: 8px;
+      border: 1px solid rgba(148, 163, 184, 0.35);
+      background: #1e293b;
+      color: #f8fafc;
+      font-size: 12.5px;
+      margin-bottom: 6px;
+      cursor: pointer;
+    }
+    .section-title {
+      font-size: 11px;
+      font-weight: 700;
+      color: #94a3b8;
+      text-transform: uppercase;
+      letter-spacing: 0.05em;
+      margin: 10px 0 6px;
+    }
+    .btn-row {
+      display: flex;
+      gap: 6px;
+      flex-wrap: wrap;
+    }
+    button {
+      border: 1px solid rgba(148, 163, 184, 0.3);
+      background: rgba(30, 41, 59, 0.9);
+      color: #e2e8f0;
+      font-size: 12px;
+      padding: 6px 10px;
+      border-radius: 7px;
+      cursor: pointer;
+      transition: all 0.12s ease;
+    }
+    button:hover {
+      border-color: #38bdf8;
+      color: #fff;
+    }
+    button.active {
+      background: #2563eb;
+      border-color: #60a5fa;
+      color: #fff;
+      font-weight: 600;
+    }
+    .toggle-list {
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+      font-size: 12px;
+    }
+    .toggle-list label {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      cursor: pointer;
+    }
+    .nodes {
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      gap: 4px 8px;
+      font-size: 11px;
+    }
+    .node-badge {
+      padding: 3px 6px;
+      border-radius: 5px;
+      background: rgba(30, 41, 59, 0.8);
+      border: 1px solid rgba(148, 163, 184, 0.2);
+      display: flex;
+      justify-content: space-between;
+    }
+    .node-badge.ok { border-color: rgba(34, 197, 94, 0.55); color: #86efac; }
+    .meta {
+      margin-top: 8px;
+      font-size: 11px;
+      line-height: 1.5;
+      color: #cbd5e1;
+      font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+    }
+    .quad-labels {
+      display: none;
+      position: fixed;
+      inset: 0;
+      pointer-events: none;
+      z-index: 5;
+    }
+    .quad-labels.visible { display: block; }
+    .quad-label {
+      position: absolute;
+      background: rgba(15, 23, 42, 0.80);
+      border: 1px solid rgba(255, 255, 255, 0.24);
+      padding: 4px 10px;
+      border-radius: 6px;
+      font-size: 12px;
+      font-weight: 600;
+      color: #fde047;
+    }
+    .quad-divider-v {
+      position: fixed;
+      top: 0; bottom: 0; left: 50%;
+      width: 2px;
+      background: rgba(15, 23, 42, 0.35);
+      pointer-events: none;
+      display: none;
+    }
+    .quad-divider-h {
+      position: fixed;
+      left: 0; right: 0; top: 50%;
+      height: 2px;
+      background: rgba(15, 23, 42, 0.35);
+      pointer-events: none;
+      display: none;
+    }
+  </style>
+  <script type="importmap">
+    {
+      "imports": {
+        "three": "/node_modules/three/build/three.module.js",
+        "three/addons/": "/node_modules/three/examples/jsm/"
+      }
+    }
+  </script>
+</head>
+<body>
+  <canvas id="viewport"></canvas>
+
+  <div class="panel" id="hudPanel">
+    <h1>Campus Royale · 12 模型总览</h1>
+    <div class="sub" id="modelLabel">正在加载...</div>
+
+    <div class="section-title">切换卡牌 / 建筑模型</div>
+    <select id="modelSelect">
+      <optgroup label="防御塔与建筑 (Body / Turret / Barrel)">
+        <option value="campus_tesla.glb">校园电击岗亭 (campus_tesla)</option>
+        <option value="tower_princess.glb">锦城一中 副塔 (tower_princess)</option>
+        <option value="tower_king.glb">尊者 主塔 (tower_king)</option>
+      </optgroup>
+      <optgroup label="单位角色 (关节可动)">
+        <option value="disco_zombie.glb">舞王僵尸 (disco_zombie)</option>
+        <option value="pe_juggernaut.glb">体院重装生 (pe_juggernaut)</option>
+        <option value="archery_senior.glb">弓道社学姐 (archery_senior)</option>
+        <option value="roller_charger.glb">轮滑冲锋手 (roller_charger)</option>
+        <option value="weak_wild_dog.glb">削弱野狗 (weak_wild_dog)</option>
+        <option value="wild_dog.glb">野狗 · 保留版 (wild_dog)</option>
+      </optgroup>
+      <optgroup label="科技 / 陷阱 / 法术">
+        <option value="club_drone.glb">社团侦察机 (club_drone)</option>
+        <option value="hidden_spikes.glb">隐形地刺 (hidden_spikes)</option>
+        <option value="emp_pulse.glb">电磁脉冲弹 (emp_pulse)</option>
+      </optgroup>
+    </select>
+
+    <div class="section-title">动画测试（自动匹配骨骼）</div>
+    <div class="btn-row" id="animButtons"></div>
+
+    <div class="section-title">辅助视图</div>
+    <div class="toggle-list">
+      <label><input type="checkbox" id="chkRotate" checked /> 自动缓速旋转</label>
+      <label><input type="checkbox" id="chkGrid" checked /> 1格网格 & 碰撞半径圈</label>
+      <label><input type="checkbox" id="chkPivots" /> 显示关节旋转轴 (Pivots)</label>
+    </div>
+
+    <div class="section-title">已绑定独立节点</div>
+    <div class="nodes" id="nodeList"></div>
+
+    <div class="meta" id="metaBox"></div>
+  </div>
+
+  <div class="quad-labels" id="quadLabels">
+    <div class="quad-label" id="ql0" style="top: 10px; left: 10px;"></div>
+    <div class="quad-label" id="ql1" style="top: 10px; left: calc(50% + 10px);"></div>
+    <div class="quad-label" id="ql2" style="top: calc(50% + 10px); left: 10px;"></div>
+    <div class="quad-label" id="ql3" style="top: calc(50% + 10px); left: calc(50% + 10px);"></div>
+  </div>
+  <div class="quad-divider-v" id="divV"></div>
+  <div class="quad-divider-h" id="divH"></div>
+
+  <script type="module">
+    import * as THREE from 'three';
+    import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
+    import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
+
+    const CATALOG = {
+      'campus_tesla.glb': { radius: 0.85, plinth: 2.4, cam: [2.4, 2.0, 2.7], target: [0, 1.0, 0] },
+      'tower_princess.glb': { radius: 1.20, plinth: 3.4, cam: [3.6, 2.9, 4.0], target: [0, 1.4, 0] },
+      'tower_king.glb': { radius: 1.55, plinth: 4.2, cam: [4.5, 3.4, 4.8], target: [0, 1.55, 0] },
+      'disco_zombie.glb': { radius: 0.62, plinth: 2.2, cam: [2.0, 1.55, 2.3], target: [0, 0.92, 0] },
+      'pe_juggernaut.glb': { radius: 0.68, plinth: 2.2, cam: [2.0, 1.45, 2.2], target: [0, 0.82, 0] },
+      'archery_senior.glb': { radius: 0.45, plinth: 2.2, cam: [1.85, 1.35, 2.0], target: [0, 0.78, 0] },
+      'roller_charger.glb': { radius: 0.50, plinth: 2.2, cam: [1.85, 1.35, 2.0], target: [0, 0.76, 0] },
+      'weak_wild_dog.glb': { radius: 0.34, plinth: 2.0, cam: [1.25, 0.90, 1.45], target: [0, 0.38, 0.04] },
+      'wild_dog.glb': { radius: 0.42, plinth: 2.2, cam: [1.45, 1.08, 1.72], target: [0, 0.46, 0.08] },
+      'club_drone.glb': { radius: 0.48, plinth: 2.2, cam: [1.55, 1.15, 1.70], target: [0, 0.35, 0] },
+      'hidden_spikes.glb': { radius: 0.80, plinth: 2.4, cam: [1.85, 1.35, 2.0], target: [0, 0.25, 0] },
+      'emp_pulse.glb': { radius: 0.55, plinth: 2.0, cam: [1.35, 1.05, 1.50], target: [0, 0.42, 0] }
+    };
+
+    const ALL_JOINT_NAMES = [
+      'Body', 'Turret', 'Barrel', 'Head', 'Jaw',
+      'Arm_L', 'Arm_R', 'Leg_L', 'Leg_R',
+      'Leg_FL', 'Leg_FR', 'Leg_BL', 'Leg_BR', 'Tail',
+      'Rotor_FL', 'Rotor_FR', 'Rotor_BL', 'Rotor_BR',
+      'Spikes', 'Ring_A', 'Ring_B'
+    ];
+
+    const params = new URLSearchParams(window.location.search);
+    const viewMode = params.get('view');
+    const batchId = Number(params.get('batch') || 1);
+    const initialModel = params.get('model') || 'campus_tesla.glb';
+
+    const canvas = document.getElementById('viewport');
+    const renderer = new THREE.WebGLRenderer({ canvas, antialias: true, powerPreference: 'high-performance' });
+    renderer.shadowMap.enabled = true;
+    renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+    renderer.toneMapping = THREE.ACESFilmicToneMapping;
+    renderer.toneMappingExposure = 1.06;
+    renderer.outputColorSpace = THREE.SRGBColorSpace;
+
+    function addCampusLights(scene, range = 3.5) {
+      scene.add(new THREE.HemisphereLight(0xfffbeb, 0x3f6e44, 0.92));
+
+      const sun = new THREE.DirectionalLight(0xfff4e0, 1.35);
+      sun.position.set(range * 1.4, range * 2.4, range * 1.2);
+      sun.castShadow = true;
+      sun.shadow.mapSize.set(1024, 1024);
+      sun.shadow.camera.near = 0.5;
+      sun.shadow.camera.far = range * 8;
+      sun.shadow.camera.left = -range;
+      sun.shadow.camera.right = range;
+      sun.shadow.camera.top = range;
+      sun.shadow.camera.bottom = -range;
+      sun.shadow.bias = -0.0004;
+      sun.shadow.normalBias = 0.02;
+      scene.add(sun);
+
+      const rim = new THREE.DirectionalLight(0x93c5fd, 0.5);
+      rim.position.set(-range * 1.2, range * 1.2, -range * 1.4);
+      scene.add(rim);
+    }
+
+    function createTurntablePlinth(sizeTiles = 2.4, footprintRadius = 0.85, showGuides = true) {
+      const group = new THREE.Group();
+      const stoneMat = new THREE.MeshStandardMaterial({ color: 0xe7dec8, roughness: 0.85, metalness: 0.04 });
+      const darkStoneMat = new THREE.MeshStandardMaterial({ color: 0xd6ccb6, roughness: 0.85, metalness: 0.04 });
+      const turfA = new THREE.MeshStandardMaterial({ color: 0x7ac756, roughness: 0.82, metalness: 0.02 });
+      const turfB = new THREE.MeshStandardMaterial({ color: 0x72c04f, roughness: 0.82, metalness: 0.02 });
+
+      const base = new THREE.Mesh(new THREE.BoxGeometry(sizeTiles + 0.2, 0.24, sizeTiles + 0.2), darkStoneMat);
+      base.position.y = -0.18;
+      base.receiveShadow = true;
+      group.add(base);
+
+      const rim = new THREE.Mesh(new THREE.BoxGeometry(sizeTiles + 0.08, 0.08, sizeTiles + 0.08), stoneMat);
+      rim.position.y = -0.04;
+      rim.receiveShadow = true;
+      group.add(rim);
+
+      const cells = Math.max(4, Math.round(sizeTiles * 2));
+      const step = (sizeTiles - 0.2) / cells;
+      const start = -(sizeTiles - 0.2) / 2 + step / 2;
+      for (let ix = 0; ix < cells; ix++) {
+        for (let iz = 0; iz < cells; iz++) {
+          const tile = new THREE.Mesh(
+            new THREE.BoxGeometry(step * 0.96, 0.04, step * 0.96),
+            (ix + iz) % 2 === 0 ? turfA : turfB
+          );
+          tile.position.set(start + ix * step, -0.02, start + iz * step);
+          tile.receiveShadow = true;
+          group.add(tile);
+        }
+      }
+
+      const guides = new THREE.Group();
+      guides.visible = showGuides;
+
+      const unitBox = new THREE.LineSegments(
+        new THREE.EdgesGeometry(new THREE.PlaneGeometry(1, 1)),
+        new THREE.LineBasicMaterial({ color: 0xfde047, transparent: true, opacity: 0.7 })
+      );
+      unitBox.rotation.x = -Math.PI / 2;
+      unitBox.position.y = 0.004;
+      guides.add(unitBox);
+
+      const ringGeo = new THREE.RingGeometry(Math.max(0.05, footprintRadius - 0.04), footprintRadius, 36);
+      ringGeo.rotateX(-Math.PI / 2);
+      const ring = new THREE.Mesh(
+        ringGeo,
+        new THREE.MeshBasicMaterial({ color: 0x60a5fa, transparent: true, opacity: 0.85, side: THREE.DoubleSide })
+      );
+      ring.position.y = 0.007;
+      guides.add(ring);
+
+      group.add(guides);
+      return { group, guides };
+    }
+
+    function bindJoints(root) {
+      const joints = {};
+      for (const name of ALL_JOINT_NAMES) {
+        const obj = root.getObjectByName(name);
+        if (obj) joints[name] = obj;
+      }
+      return joints;
+    }
+
+    function enableShadows(root) {
+      root.traverse((obj) => {
+        if (obj.isMesh) {
+          obj.castShadow = true;
+          obj.receiveShadow = true;
+        }
+      });
+    }
+
+    function detectRigKind(joints) {
+      if (joints.Rotor_FL) return 'drone';
+      if (joints.Turret && joints.Barrel) return 'defense';
+      if (joints.Spikes) return 'trap';
+      if (joints.Ring_A) return 'spell';
+      if (joints.Leg_FL && joints.Jaw) return 'quadruped';
+      if (joints.Leg_L && joints.Arm_L) return 'humanoid';
+      return 'static';
+    }
+
+    function getAnimModes(kind, modelName) {
+      if (kind === 'defense') return [['idle', '待机扫描'], ['fire', '索敌转塔 + 后坐开火']];
+      if (kind === 'humanoid') {
+        if (modelName === 'disco_zombie.glb') return [['idle', '举球待机'], ['walk', '迪斯科踏步舞'], ['attack', '前倾投掷']];
+        return [['idle', '待机'], ['walk', '行军奔跑'], ['attack', '攻击动作']];
+      }
+      if (kind === 'quadruped') return [['idle', '警戒低吼'], ['walk', '四足狂奔'], ['attack', '扑咬张嘴']];
+      if (kind === 'drone') return [['idle', '悬停巡航'], ['fire', '高速旋翼 + 云台扫描']];
+      if (kind === 'trap') return [['idle', '弹出刺击循环'], ['hidden', '潜伏收纳态']];
+      if (kind === 'spell') return [['idle', '陀螺充能脉冲']];
+      return [['idle', '静态展示']];
+    }
+
+    function saveRestTransforms(joints) {
+      const rest = {};
+      for (const [name, obj] of Object.entries(joints)) {
+        rest[name] = {
+          pos: obj.position.clone(),
+          rot: obj.rotation.clone()
+        };
+      }
+      return rest;
+    }
+
+    function resetToRest(joints, rest) {
+      for (const [name, obj] of Object.entries(joints)) {
+        const r = rest[name];
+        if (r) {
+          obj.position.copy(r.pos);
+          obj.rotation.copy(r.rot);
+        }
+      }
+    }
+
+    const loader = new GLTFLoader();
+    const loadGLB = (file) =>
+      new Promise((resolve, reject) => {
+        loader.load(
+          './' + file,
+          (gltf) => {
+            enableShadows(gltf.scene);
+            gltf.scene.updateMatrixWorld(true);
+            resolve(gltf.scene);
+          },
+          undefined,
+          reject
+        );
+      });
+
+    if (viewMode === 'gallery') {
+      runGalleryMode(batchId);
+    } else {
+      runInteractiveMode(initialModel);
+    }
+
+    async function runInteractiveMode(startModel) {
+      const scene = new THREE.Scene();
+      scene.background = new THREE.Color(0x9bd6f2);
+      addCampusLights(scene, 4.5);
+
+      const camera = new THREE.PerspectiveCamera(34, window.innerWidth / window.innerHeight, 0.05, 80);
+      const controls = new OrbitControls(camera, canvas);
+      controls.enableDamping = true;
+
+      let activeRoot = null;
+      let activePlinth = null;
+      let activeGuides = null;
+      let pivotHelpers = [];
+      let joints = {};
+      let rest = {};
+      let rigKind = 'static';
+      let animMode = 'idle';
+      let autoRotate = true;
+      let showGrid = true;
+      let showPivots = false;
+      let currentFile = startModel;
+
+      const selectEl = document.getElementById('modelSelect');
+      selectEl.value = startModel;
+
+      async function switchModel(file) {
+        currentFile = file;
+        document.getElementById('modelLabel').textContent = `正在加载 ${file}...`;
+        const template = await loadGLB(file);
+        const cfg = CATALOG[file] || { radius: 0.8, plinth: 2.4, cam: [2.2, 1.8, 2.4], target: [0, 0.9, 0] };
+
+        if (activeRoot) scene.remove(activeRoot);
+        if (activePlinth) scene.remove(activePlinth);
+        pivotHelpers = [];
+
+        const plinthObj = createTurntablePlinth(cfg.plinth, cfg.radius, showGrid);
+        activePlinth = plinthObj.group;
+        activeGuides = plinthObj.guides;
+        scene.add(activePlinth);
+
+        activeRoot = template;
+        scene.add(activeRoot);
+        joints = bindJoints(activeRoot);
+        rest = saveRestTransforms(joints);
+        rigKind = detectRigKind(joints);
+
+        for (const obj of Object.values(joints)) {
+          const ax = new THREE.AxesHelper(0.24);
+          ax.visible = showPivots;
+          obj.add(ax);
+          pivotHelpers.push(ax);
+        }
+
+        const box = new THREE.Box3().setFromObject(activeRoot, true);
+        const size = new THREE.Vector3();
+        box.getSize(size);
+
+        document.getElementById('modelLabel').textContent = `${file} · ${rigKind.toUpperCase()}`;
+        document.getElementById('metaBox').innerHTML =
+          `Size: ${size.x.toFixed(3)} × ${size.y.toFixed(3)} × ${size.z.toFixed(3)} 格<br>` +
+          `MinY: ${box.min.y.toFixed(4)} | MaxY: ${box.max.y.toFixed(4)} | r=${cfg.radius}`;
+
+        const nodeList = document.getElementById('nodeList');
+        nodeList.innerHTML = '';
+        for (const name of Object.keys(joints)) {
+          const el = document.createElement('div');
+          el.className = 'node-badge ok';
+          el.innerHTML = `<span>${name}</span><span>OK</span>`;
+          nodeList.appendChild(el);
+        }
+
+        const modes = getAnimModes(rigKind, file);
+        animMode = modes[0][0];
+        const btnWrap = document.getElementById('animButtons');
+        btnWrap.innerHTML = '';
+        modes.forEach(([id, label], idx) => {
+          const btn = document.createElement('button');
+          btn.textContent = label;
+          if (idx === 0) btn.classList.add('active');
+          btn.addEventListener('click', () => {
+            btnWrap.querySelectorAll('button').forEach((b) => b.classList.remove('active'));
+            btn.classList.add('active');
+            animMode = id;
+          });
+          btnWrap.appendChild(btn);
+        });
+
+        camera.position.set(...cfg.cam);
+        controls.target.set(...cfg.target);
+        controls.update();
+      }
+
+      selectEl.addEventListener('change', (e) => switchModel(e.target.value));
+      document.getElementById('chkRotate').addEventListener('change', (e) => { autoRotate = e.target.checked; });
+      document.getElementById('chkGrid').addEventListener('change', (e) => {
+        showGrid = e.target.checked;
+        if (activeGuides) activeGuides.visible = showGrid;
+      });
+      document.getElementById('chkPivots').addEventListener('change', (e) => {
+        showPivots = e.target.checked;
+        pivotHelpers.forEach((h) => (h.visible = showPivots));
+      });
+
+      function onResize() {
+        const dpr = Math.min(window.devicePixelRatio || 1, 2);
+        renderer.setPixelRatio(dpr);
+        renderer.setSize(window.innerWidth, window.innerHeight, false);
+        camera.aspect = window.innerWidth / window.innerHeight;
+        camera.updateProjectionMatrix();
+      }
+      window.addEventListener('resize', onResize);
+      onResize();
+
+      await switchModel(startModel);
+
+      const clock = new THREE.Clock();
+      function animate() {
+        requestAnimationFrame(animate);
+        const t = clock.getElapsedTime();
+        if (activeRoot) {
+          resetToRest(joints, rest);
+
+          if (rigKind === 'defense') {
+            if (animMode === 'idle') {
+              joints.Turret.rotation.y = Math.sin(t * 1.1) * 0.45;
+            } else {
+              joints.Turret.rotation.y = Math.sin(t * 1.8) * 0.95;
+              const cycle = (t * 1.35) % 1;
+              const kick = cycle < 0.25 ? Math.sin((cycle / 0.25) * Math.PI) * 0.26 : 0;
+              joints.Barrel.position.z = rest.Barrel.pos.z - kick;
+            }
+          } else if (rigKind === 'humanoid') {
+            const isDisco = currentFile === 'disco_zombie.glb';
+            if (animMode === 'idle') {
+              if (joints.Head) joints.Head.rotation.y = Math.sin(t * 1.5) * 0.08;
+              if (isDisco) {
+                joints.Arm_L.rotation.z = Math.sin(t * 4) * 0.10;
+                joints.Arm_R.rotation.z = Math.sin(t * 4) * 0.10;
+              }
+            } else if (animMode === 'walk') {
+              const swing = Math.sin(t * 9) * 0.65;
+              joints.Leg_L.rotation.x = swing;
+              joints.Leg_R.rotation.x = -swing;
+              joints.Body.position.y = Math.abs(Math.sin(t * 9)) * 0.07;
+              if (isDisco) {
+                const sway = Math.sin(t * 6) * 0.14;
+                joints.Arm_L.rotation.z = sway;
+                joints.Arm_R.rotation.z = sway;
+                joints.Head.rotation.z = -sway * 0.7;
+              } else {
+                joints.Arm_R.rotation.x = -swing * 0.55;
+                if (currentFile !== 'archery_senior.glb') joints.Arm_L.rotation.x = swing * 0.55;
+              }
+            } else if (animMode === 'attack') {
+              const wave = Math.max(0, Math.sin(t * 7));
+              if (isDisco) {
+                joints.Body.rotation.x = wave * 0.22;
+              } else if (currentFile === 'archery_senior.glb') {
+                joints.Arm_R.rotation.x = -0.8 - wave * 0.5;
+                joints.Arm_L.rotation.x = -0.18;
+              } else {
+                joints.Arm_R.rotation.x = -wave * 1.4;
+                joints.Arm_L.rotation.x = -wave * 0.85;
+              }
+            }
+          } else if (rigKind === 'quadruped') {
+            if (animMode === 'idle') {
+              joints.Jaw.rotation.x = 0.14 + Math.abs(Math.sin(t * 2.4)) * 0.14;
+              joints.Tail.rotation.y = Math.sin(t * 10) * 0.35;
+            } else if (animMode === 'walk') {
+              const sw = Math.sin(t * 11) * 0.65;
+              joints.Leg_FL.rotation.x = sw;
+              joints.Leg_BR.rotation.x = sw;
+              joints.Leg_FR.rotation.x = -sw;
+              joints.Leg_BL.rotation.x = -sw;
+              joints.Body.position.y = Math.abs(Math.sin(t * 11)) * 0.11;
+              joints.Tail.rotation.y = Math.sin(t * 12) * 0.45;
+            } else if (animMode === 'attack') {
+              const snap = Math.max(0, Math.sin(t * 8));
+              joints.Jaw.rotation.x = snap * 0.80;
+              joints.Head.rotation.x = -snap * 0.12;
+            }
+          } else if (rigKind === 'drone') {
+            const spd = animMode === 'fire' ? 32 : 20;
+            for (const r of ['Rotor_FL', 'Rotor_FR', 'Rotor_BL', 'Rotor_BR']) {
+              if (joints[r]) joints[r].rotation.y = t * spd;
+            }
+            joints.Body.position.y = 0.14 + Math.sin(t * 4.5) * 0.08;
+            if (joints.Turret) joints.Turret.rotation.y = Math.sin(t * 1.6) * 0.6;
+          } else if (rigKind === 'trap') {
+            if (animMode === 'hidden') {
+              joints.Spikes.position.y = -0.34;
+            } else {
+              const pop = Math.max(0, Math.sin(t * 2.8));
+              joints.Spikes.position.y = -0.32 + pop * 0.38;
+            }
+          } else if (rigKind === 'spell') {
+            joints.Body.position.y = Math.sin(t * 3.5) * 0.06;
+            joints.Ring_A.rotation.y = t * 2.8;
+            joints.Ring_A.rotation.z = t * 1.4;
+            if (joints.Ring_B) {
+              joints.Ring_B.rotation.x = -t * 2.5;
+              joints.Ring_B.rotation.y = -t * 1.8;
+            }
+          }
+
+          if (autoRotate) {
+            activeRoot.rotation.y = t * 0.42;
+          }
+        }
+        controls.update();
+        renderer.render(scene, camera);
+      }
+      animate();
+    }
+
+    async function runGalleryMode(batch) {
+      document.getElementById('hudPanel').style.display = 'none';
+      document.getElementById('quadLabels').classList.add('visible');
+      document.getElementById('divV').style.display = 'block';
+      document.getElementById('divH').style.display = 'block';
+
+      const BATCHES = {
+        1: [
+          {
+            file: 'campus_tesla.glb',
+            label: '1. campus_tesla (校园电击岗亭)',
+            cam: [2.75, 2.25, 3.05],
+            target: [0, 1.12, 0],
+            pose: (j, r) => {
+              if (j.Turret) j.Turret.rotation.y = 0.42;
+              if (j.Barrel) j.Barrel.position.z = r.Barrel.pos.z - 0.14;
+            }
+          },
+          {
+            file: 'tower_princess.glb',
+            label: '2. tower_princess (锦城一中副塔)',
+            cam: [4.15, 3.35, 4.55],
+            target: [0, 1.55, 0],
+            pose: (j) => {
+              if (j.Turret) j.Turret.rotation.y = -0.35;
+            }
+          },
+          {
+            file: 'tower_king.glb',
+            label: '3. tower_king (尊者主塔)',
+            cam: [4.95, 3.85, 5.25],
+            target: [0, 1.68, 0],
+            pose: (j, r) => {
+              if (j.Turret) j.Turret.rotation.y = 0.28;
+              if (j.Barrel) j.Barrel.position.z = r.Barrel.pos.z - 0.18;
+            }
+          },
+          {
+            file: 'hidden_spikes.glb',
+            label: '4. hidden_spikes (隐形地刺·弹出态)',
+            cam: [1.85, 1.35, 2.00],
+            target: [0, 0.22, 0],
+            pose: (j) => {
+              if (j.Spikes) j.Spikes.position.y = 0.04;
+            }
+          }
+        ],
+        2: [
+          {
+            file: 'disco_zombie.glb',
+            label: '1. disco_zombie (舞王僵尸)',
+            cam: [2.45, 1.75, 2.85],
+            target: [0, 0.96, 0],
+            pose: (j) => {
+              if (j.Leg_L) j.Leg_L.rotation.x = 0.25;
+              if (j.Leg_R) j.Leg_R.rotation.x = -0.25;
+              if (j.Head) j.Head.rotation.z = -0.06;
+            }
+          },
+          {
+            file: 'pe_juggernaut.glb',
+            label: '2. pe_juggernaut (体院重装生)',
+            cam: [2.25, 1.60, 2.55],
+            target: [0, 0.84, 0],
+            pose: (j) => {
+              if (j.Arm_R) j.Arm_R.rotation.x = -0.45;
+              if (j.Arm_L) j.Arm_L.rotation.x = 0.25;
+            }
+          },
+          {
+            file: 'archery_senior.glb',
+            label: '3. archery_senior (弓道社学姐)',
+            cam: [2.15, 1.55, 2.35],
+            target: [0, 0.80, 0.08],
+            pose: (j) => {
+              if (j.Arm_R) j.Arm_R.rotation.x = -0.75;
+            }
+          },
+          {
+            file: 'roller_charger.glb',
+            label: '4. roller_charger (轮滑冲锋手)',
+            cam: [2.15, 1.50, 2.40],
+            target: [0, 0.76, 0],
+            pose: (j) => {
+              if (j.Leg_L) j.Leg_L.rotation.x = 0.42;
+              if (j.Leg_R) j.Leg_R.rotation.x = -0.35;
+              if (j.Arm_L) j.Arm_L.rotation.x = -0.35;
+              if (j.Arm_R) j.Arm_R.rotation.x = 0.45;
+            }
+          }
+        ],
+        3: [
+          {
+            file: 'weak_wild_dog.glb',
+            label: '1. weak_wild_dog (削弱野狗·低面片)',
+            cam: [1.15, 0.80, 1.32],
+            target: [0, 0.36, 0.04],
+            pose: (j) => {
+              if (j.Jaw) j.Jaw.rotation.x = 0.52;
+              if (j.Leg_FL) j.Leg_FL.rotation.x = 0.35;
+              if (j.Leg_BR) j.Leg_BR.rotation.x = 0.35;
+              if (j.Leg_FR) j.Leg_FR.rotation.x = -0.30;
+              if (j.Leg_BL) j.Leg_BL.rotation.x = -0.30;
+            }
+          },
+          {
+            file: 'club_drone.glb',
+            label: '2. club_drone (社团侦察机)',
+            cam: [1.45, 1.05, 1.55],
+            target: [0, 0.32, 0],
+            pose: (j) => {
+              if (j.Turret) j.Turret.rotation.y = 0.45;
+              if (j.Rotor_FL) j.Rotor_FL.rotation.y = 0.4;
+              if (j.Rotor_FR) j.Rotor_FR.rotation.y = 0.9;
+            }
+          },
+          {
+            file: 'emp_pulse.glb',
+            label: '3. emp_pulse (电磁脉冲弹)',
+            cam: [1.22, 0.95, 1.36],
+            target: [0, 0.42, 0],
+            pose: () => {}
+          },
+          {
+            file: 'tower_king.glb',
+            label: '4. tower_king Rooftop Turret/Crown Close-Up',
+            cam: [2.25, 3.65, 2.15],
+            target: [0, 2.95, -0.05],
+            pose: (j, r) => {
+              if (j.Turret) j.Turret.rotation.y = 0.65;
+              if (j.Barrel) j.Barrel.position.z = r.Barrel.pos.z - 0.20;
+            }
+          }
+        ]
+      };
+
+      const items = BATCHES[batch] || BATCHES[1];
+      const meta = [];
+
+      const viewScenes = await Promise.all(
+        items.map(async (item, idx) => {
+          document.getElementById(`ql${idx}`).textContent = item.label;
+          const sc = new THREE.Scene();
+          sc.background = new THREE.Color(0x9bd6f2);
+          const cfg = CATALOG[item.file] || { radius: 0.8, plinth: 2.4 };
+          addCampusLights(sc, cfg.plinth * 1.1);
+          const { group: plinth } = createTurntablePlinth(cfg.plinth, cfg.radius, true);
+          sc.add(plinth);
+
+          const model = await loadGLB(item.file);
+          sc.add(model);
+          const joints = bindJoints(model);
+          const rest = saveRestTransforms(joints);
+          item.pose(joints, rest);
+          model.updateMatrixWorld(true);
+
+          const box = new THREE.Box3().setFromObject(model, true);
+          const size = new THREE.Vector3();
+          box.getSize(size);
+          meta.push({
+            file: item.file,
+            size: { x: +size.x.toFixed(4), y: +size.y.toFixed(4), z: +size.z.toFixed(4) },
+            minY: +box.min.y.toFixed(4),
+            bound: Object.keys(joints)
+          });
+
+          const cam = new THREE.PerspectiveCamera(32, 1, 0.05, 80);
+          cam.position.set(...item.cam);
+          cam.lookAt(...item.target);
+          return { sc, cam };
+        })
+      );
+
+      document.body.dataset.galleryMeta = JSON.stringify(meta);
+
+      function renderGallery() {
+        const w = window.innerWidth;
+        const h = window.innerHeight;
+        const dpr = Math.min(window.devicePixelRatio || 1, 2);
+        renderer.setPixelRatio(dpr);
+        renderer.setSize(w, h, false);
+        renderer.setScissorTest(true);
+
+        const hw = Math.floor(w / 2);
+        const hh = Math.floor(h / 2);
+        const rects = [
+          [0, hh, hw, h - hh],
+          [hw, hh, w - hw, h - hh],
+          [0, 0, hw, hh],
+          [hw, 0, w - hw, hh]
+        ];
+
+        viewScenes.forEach(({ sc, cam }, idx) => {
+          const [vx, vy, vw, vh] = rects[idx];
+          cam.aspect = vw / vh;
+          cam.updateProjectionMatrix();
+          renderer.setViewport(vx, vy, vw, vh);
+          renderer.setScissor(vx, vy, vw, vh);
+          renderer.render(sc, cam);
+        });
+        renderer.setScissorTest(false);
+        document.body.dataset.galleryReady = 'true';
+      }
+
+      window.addEventListener('resize', renderGallery);
+      renderGallery();
+    }
+  </script>
+</body>
+</html>
