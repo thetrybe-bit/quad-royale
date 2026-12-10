@@ -16,7 +16,9 @@ const SCRIPTS = [
   'build_roller_charger.mjs',
   'build_club_drone.mjs',
   'build_hidden_spikes.mjs',
-  'build_emp_pulse.mjs'
+  'build_emp_pulse.mjs',
+  'build_buyi_kennel.mjs',
+  'build_buyi_wild_dog.mjs'
 ];
 
 for (const script of SCRIPTS) {
