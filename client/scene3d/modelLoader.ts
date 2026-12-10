@@ -14,7 +14,9 @@ export const ALL_MODEL_IDS = [
   'weak_wild_dog',
   'club_drone',
   'hidden_spikes',
-  'emp_pulse'
+  'emp_pulse',
+  'buyi_kennel',
+  'buyi_wild_dog'
 ] as const;
 
 export interface JointRestTransform {
@@ -70,7 +72,15 @@ const ENEMY_COLOR_SWAPS: Record<string, TeamColorSwap[]> = {
   ],
   campus_tesla: [{ fromHex: 0x36475e, toHex: 0x7f1d1d }],
   pe_juggernaut: [{ fromHex: 0x283852, toHex: 0x7f1d1d }],
-  club_drone: [{ fromHex: 0x334155, toHex: 0x7f1d1d }]
+  club_drone: [{ fromHex: 0x334155, toHex: 0x7f1d1d }],
+  buyi_kennel: [
+    { fromHex: 0x1e3a8a, toHex: 0x7f1d1d },
+    { fromHex: 0x2563eb, toHex: 0xdc2626 }
+  ],
+  buyi_wild_dog: [
+    { fromHex: 0x1e3a8a, toHex: 0x7f1d1d },
+    { fromHex: 0x2563eb, toHex: 0xdc2626 }
+  ]
 };
 
 const JOINT_BINDINGS = [

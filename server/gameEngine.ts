@@ -1,4 +1,9 @@
-import { CARD_DEFS, validateDeck, WEAK_WILD_DOG_STATS } from '../shared/cards.js';
+import {
+  BUYI_WILD_DOG_STATS,
+  CARD_DEFS,
+  validateDeck,
+  WEAK_WILD_DOG_STATS
+} from '../shared/cards.js';
 import {
   ARENA_HEIGHT,
   ARENA_WIDTH,
@@ -62,6 +67,7 @@ interface InternalUnit {
   radius: number;
   facing: number;
   charging: boolean;
+  chargeOnEnemyHalf: boolean;
   chargeTime: number;
   chargeTimer: number;
   chargeProgress: number;
@@ -78,6 +84,7 @@ interface InternalUnit {
   summonTimer: number;
   summonInterval: number;
   summonCount: number;
+  summonUnitKind?: UnitKind;
   summonedOnDeploy: boolean;
   lifetime?: number;
   tags: CardTag[];
@@ -438,6 +445,7 @@ export class GameEngine {
       radius: stats.radius,
       facing: owner === 0 ? -Math.PI / 2 : Math.PI / 2,
       charging: false,
+      chargeOnEnemyHalf: Boolean(stats.chargeOnEnemyHalf),
       chargeTime: stats.chargeTime ?? 0,
       chargeTimer: 0,
       chargeProgress: 0,
@@ -454,6 +462,7 @@ export class GameEngine {
       summonTimer: stats.summonInterval ?? 0,
       summonInterval: stats.summonInterval ?? 0,
       summonCount: stats.summonCount ?? 0,
+      summonUnitKind: stats.summonUnitKind,
       summonedOnDeploy: false,
       lifetime: stats.lifetime,
       tags: [...stats.tags],
@@ -466,34 +475,36 @@ export class GameEngine {
     return unit;
   }
 
-  private summonWeakDogs(summoner: InternalUnit): void {
-    const count = summoner.summonCount || 3;
+  private summonUnits(summoner: InternalUnit): void {
+    const spawnStats =
+      summoner.summonUnitKind === 'buyi_wild_dog' ? BUYI_WILD_DOG_STATS : WEAK_WILD_DOG_STATS;
+    const count = Math.max(1, summoner.summonCount || 1);
     const forwardY = summoner.owner === 0 ? -0.9 : 0.9;
-    const offsets: [number, number][] = [
-      [-0.85, forwardY * 0.5],
-      [0, forwardY],
-      [0.85, forwardY * 0.5]
-    ];
+    const offsets: [number, number][] =
+      count === 1
+        ? [[0, summoner.owner === 0 ? -1.15 : 1.15]]
+        : [
+            [-0.85, forwardY * 0.5],
+            [0, forwardY],
+            [0.85, forwardY * 0.5]
+          ];
+
     let spawned = 0;
     for (let i = 0; i < count; i++) {
       const [ox, oy] = offsets[i % offsets.length];
-      const u = this.spawnUnit(
-        summoner.owner,
-        WEAK_WILD_DOG_STATS,
-        summoner.x + ox,
-        summoner.y + oy
-      );
+      const u = this.spawnUnit(summoner.owner, spawnStats, summoner.x + ox, summoner.y + oy);
       if (u) spawned++;
     }
     if (spawned > 0) {
+      const isBuyi = spawnStats.kind === 'buyi_wild_dog';
       this.emitVfx('summon_burst', summoner.x, summoner.y, {
         radius: 1.5,
-        color: '#10b981',
+        color: isBuyi ? '#3b82f6' : '#10b981',
         ttl: 0.75
       });
       this.emitVfx('callout', summoner.x, summoner.y - 0.9, {
-        text: `召唤野狗 ×${spawned}`,
-        color: '#34d399',
+        text: isBuyi ? '派出布依野狗!' : `召唤野狗 ×${spawned}`,
+        color: isBuyi ? '#60a5fa' : '#34d399',
         ttl: 1.15
       });
     }
@@ -558,7 +569,7 @@ export class GameEngine {
         if (u.slowTimer === 0) u.slowFactor = 1;
       }
 
-      if (u.kind === 'wild_dog' || u.kind === 'weak_wild_dog') {
+      if (u.kind === 'wild_dog' || u.kind === 'weak_wild_dog' || u.kind === 'buyi_wild_dog') {
         u.bitePhase += dt * 11;
       }
       if (u.kind === 'disco_zombie') {
@@ -567,9 +578,9 @@ export class GameEngine {
 
       if (u.deployTimer > 0) {
         u.deployTimer = Math.max(0, u.deployTimer - dt);
-        if (u.deployTimer === 0 && u.kind === 'disco_zombie' && !u.summonedOnDeploy) {
+        if (u.deployTimer === 0 && u.summonInterval > 0 && u.summonCount > 0 && !u.summonedOnDeploy) {
           u.summonedOnDeploy = true;
-          this.summonWeakDogs(u);
+          this.summonUnits(u);
           u.summonTimer = u.summonInterval;
         }
         continue;
@@ -582,10 +593,10 @@ export class GameEngine {
       }
 
       // Periodic summoner
-      if (u.kind === 'disco_zombie' && u.summonInterval > 0 && u.stunTimer <= 0) {
+      if (u.summonInterval > 0 && u.summonCount > 0 && u.stunTimer <= 0) {
         u.summonTimer -= dt;
         if (u.summonTimer <= 0) {
-          this.summonWeakDogs(u);
+          this.summonUnits(u);
           u.summonTimer = u.summonInterval;
         }
       }
@@ -594,6 +605,10 @@ export class GameEngine {
         u.charging = false;
         u.chargeTimer = 0;
         u.chargeProgress = 0;
+        continue;
+      }
+
+      if (u.damage <= 0 || u.range <= 0) {
         continue;
       }
 
@@ -688,8 +703,17 @@ export class GameEngine {
     const d = Math.hypot(dx, dy);
     if (d < 0.001) return;
 
-    // Charger buildup
-    if (u.chargeTime > 0 && u.slowTimer <= 0) {
+    // Charger buildup (time-based or enemy-half sprint trigger)
+    if (u.chargeOnEnemyHalf) {
+      const inEnemyHalf = u.owner === 0 ? u.y < RIVER_MIN_Y : u.y > RIVER_MAX_Y;
+      if (inEnemyHalf && u.slowTimer <= 0) {
+        u.charging = true;
+        u.chargeProgress = 1;
+      } else {
+        u.charging = false;
+        u.chargeProgress = 0;
+      }
+    } else if (u.chargeTime > 0 && u.slowTimer <= 0) {
       u.chargeTimer = Math.min(u.chargeTime, u.chargeTimer + dt);
       u.chargeProgress = u.chargeTimer / u.chargeTime;
       if (u.chargeTimer >= u.chargeTime) {
@@ -707,6 +731,14 @@ export class GameEngine {
     u.y += (dy / d) * stepDist;
     u.facing = Math.atan2(dy, dx);
     this.clampUnitBounds(u);
+
+    if (u.chargeOnEnemyHalf) {
+      const inEnemyHalfAfter = u.owner === 0 ? u.y < RIVER_MIN_Y : u.y > RIVER_MAX_Y;
+      if (inEnemyHalfAfter && u.slowTimer <= 0) {
+        u.charging = true;
+        u.chargeProgress = 1;
+      }
+    }
   }
 
   private clampUnitBounds(u: InternalUnit): void {
@@ -897,10 +929,19 @@ export class GameEngine {
 
     // Melee hit
     this.applyDamage(target.kind, target.id, dmg);
-    if (u.kind === 'wild_dog' || u.kind === 'weak_wild_dog') {
+    if (
+      u.kind === 'wild_dog' ||
+      u.kind === 'weak_wild_dog' ||
+      u.kind === 'buyi_wild_dog'
+    ) {
       this.emitVfx('bite_slash', target.x, target.y, {
         radius: 0.55,
-        color: u.kind === 'wild_dog' ? '#fbbf24' : '#34d399',
+        color:
+          u.kind === 'buyi_wild_dog'
+            ? '#60a5fa'
+            : u.kind === 'wild_dog'
+              ? '#fbbf24'
+              : '#34d399',
         ttl: 0.28
       });
     }

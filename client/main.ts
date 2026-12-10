@@ -2,6 +2,7 @@ import './styles.css';
 import { GameEngine } from '../server/gameEngine.js';
 import {
   ALL_CARD_IDS,
+  BUYI_WILD_DOG_STATS,
   CARD_DEFS,
   DEFAULT_DECK,
   WEAK_WILD_DOG_STATS
@@ -30,11 +31,13 @@ const CARD_MINI_TAG: Record<CardId, string> = {
   pe_juggernaut: '拆塔',
   archery_senior: '防空',
   emp_pulse: '盲排雷',
-  campus_tesla: '电击塔'
+  campus_tesla: '电击塔',
+  buyi_kennel: '召冲锋狗'
 };
 
 const SPLASH_TIPS: string[] = [
-  '隐形地刺能直接打断轮滑冲锋手并造成双倍暴击',
+  '隐形地刺能直接打断轮滑冲锋手与过河冲刺的布依野狗并造成双倍暴击',
+  '布依狗窝落地起每5.8秒派出只拆建筑的布依野狗，过半场即触发高速冲刺',
   '舞王僵尸落地就会召唤 3 只削弱野狗',
   '社团侦察机飞过河道可自动反隐排雷',
   '电磁脉冲弹即使看不见地刺也能盲扫排雷',
@@ -57,6 +60,9 @@ function cardArtUrl(id: CardId): string {
 
 function formatMiniStat(card: CardDef): string {
   if (card.unit) {
+    if (card.unit.damage <= 0 && card.unit.summonInterval) {
+      return `生命 ${card.unit.hp} · 每${card.unit.summonInterval}s出狗`;
+    }
     return `生命 ${card.unit.hp} · 攻 ${card.unit.damage}`;
   }
   if (card.trap) {
@@ -76,13 +82,16 @@ function buildSpecGridHtml(card: CardDef): string {
   const cells: string[] = [];
   if (card.unit) {
     const u = card.unit;
-    const dps = Math.round(u.damage / u.attackInterval);
     const targetLabel =
       u.targets === 'buildings' ? '仅建筑 / 防御塔' : u.targets === 'both' ? '地面与空中' : '仅地面单位';
     cells.push(specCell('生命值', String(u.hp)));
-    cells.push(specCell('单次伤害 / DPS', `${u.damage} / ${dps}`));
-    cells.push(specCell('攻击间隔', `${u.attackInterval}s`));
-    cells.push(specCell('射程', String(u.range)));
+    if (u.damage > 0) {
+      const dps = Math.round(u.damage / u.attackInterval);
+      cells.push(specCell('单次伤害 / DPS', `${u.damage} / ${dps}`));
+      cells.push(specCell('攻击间隔', `${u.attackInterval}s`));
+      cells.push(specCell('射程', String(u.range)));
+      cells.push(specCell('攻击目标', targetLabel));
+    }
     if (u.moveSpeed > 0) {
       cells.push(specCell('移速', String(u.moveSpeed)));
     }
@@ -95,15 +104,24 @@ function buildSpecGridHtml(card: CardDef): string {
     if (u.detectRadius) {
       cells.push(specCell('反隐半径', String(u.detectRadius)));
     }
-    cells.push(specCell('攻击目标', targetLabel));
     if (u.summonCount && u.summonInterval) {
-      cells.push(
-        specCell(
-          '伴随召唤',
-          `${u.summonCount}只削弱野狗 (HP ${WEAK_WILD_DOG_STATS.hp}/攻 ${WEAK_WILD_DOG_STATS.damage}/每${u.summonInterval}s)`,
-          true
-        )
-      );
+      if (u.summonUnitKind === 'buyi_wild_dog') {
+        cells.push(
+          specCell(
+            '召唤布依野狗',
+            `每${u.summonInterval}s出${u.summonCount}只 (HP ${BUYI_WILD_DOG_STATS.hp}/攻 ${BUYI_WILD_DOG_STATS.damage}/过半场${BUYI_WILD_DOG_STATS.chargeSpeedMultiplier}×冲刺)`,
+            true
+          )
+        );
+      } else {
+        cells.push(
+          specCell(
+            '伴随召唤',
+            `${u.summonCount}只削弱野狗 (HP ${WEAK_WILD_DOG_STATS.hp}/攻 ${WEAK_WILD_DOG_STATS.damage}/每${u.summonInterval}s)`,
+            true
+          )
+        );
+      }
     }
   } else if (card.trap) {
     const t = card.trap;
@@ -764,6 +782,7 @@ class GameClient {
     const laneX = this.previewToggleIdx % 2 === 0 ? 4.0 : 14.0;
     const showcaseCards: CardId[] = [
       'wild_dog',
+      'buyi_kennel',
       'pe_juggernaut',
       'disco_zombie',
       'roller_charger',
@@ -954,6 +973,23 @@ class GameClient {
       </div>
     `;
     this.encyListEl.appendChild(weakRow);
+
+    const buyiRow = document.createElement('div');
+    buyiRow.className = 'ency-item';
+    buyiRow.innerHTML = `
+      <img src="/art/sprites/buyi_wild_dog.png" alt="布依野狗" />
+      <div class="ency-item-body">
+        <div class="ency-item-title">布依野狗（布依狗窝召唤物）</div>
+        <div class="spec-grid">
+          ${specCell('生命值', String(BUYI_WILD_DOG_STATS.hp))}
+          ${specCell('攻击伤害', `${BUYI_WILD_DOG_STATS.damage} (冲锋 ${Math.round(BUYI_WILD_DOG_STATS.damage * (BUYI_WILD_DOG_STATS.chargeDamageMultiplier ?? 1.5))})`)}
+          ${specCell('攻击间隔', `${BUYI_WILD_DOG_STATS.attackInterval}s`)}
+          ${specCell('移速 / 过河冲刺', `${BUYI_WILD_DOG_STATS.moveSpeed} / ${BUYI_WILD_DOG_STATS.chargeSpeedMultiplier}×`)}
+        </div>
+        <div>由【布依狗窝】每隔 ${CARD_DEFS.buyi_kennel.unit?.summonInterval ?? 5.8} 秒派出 1 只；只攻击建筑与防御塔，越过河道进入敌方半场立即高速冲刺。</div>
+      </div>
+    `;
+    this.encyListEl.appendChild(buyiRow);
 
     const princessTpl = TOWER_TEMPLATES_SIDE_0.find((t) => t.role === 'princess_left')!;
     const kingTpl = TOWER_TEMPLATES_SIDE_0.find((t) => t.role === 'king')!;

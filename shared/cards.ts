@@ -15,6 +15,24 @@ export const WEAK_WILD_DOG_STATS: UnitStats = {
   tags: ['ground']
 };
 
+export const BUYI_WILD_DOG_STATS: UnitStats = {
+  kind: 'buyi_wild_dog',
+  name: '布依野狗',
+  layer: 'ground',
+  hp: 200,
+  damage: 52,
+  attackInterval: 0.6,
+  range: 0.9,
+  moveSpeed: 2.15,
+  targets: 'buildings',
+  radius: 0.42,
+  deployTime: 0.25,
+  tags: ['ground', 'charger'],
+  chargeOnEnemyHalf: true,
+  chargeSpeedMultiplier: 1.6,
+  chargeDamageMultiplier: 1.5
+};
+
 export const CARD_DEFS: Record<CardId, CardDef> = {
   wild_dog: {
     id: 'wild_dog',
@@ -253,6 +271,35 @@ export const CARD_DEFS: Record<CardId, CardDef> = {
       projectileStyle: 'emp_bolt',
       lifetime: 32
     }
+  },
+  buyi_kennel: {
+    id: 'buyi_kennel',
+    name: '布依狗窝',
+    cost: 3,
+    kind: 'building',
+    rarity: 'rare',
+    summary: '3费民俗召唤建筑：落地即出并周期派出只拆建筑的【布依野狗】，过河进入敌方半场触发冲刺！',
+    counterTip: '既能中场拉扯拆塔单位，又能持续磨血；惧怕电磁脉冲弹（1.6倍伤）与桥头隐形地刺（2倍破冲锋）。',
+    accentColor: '#2563eb',
+    tags: ['building', 'summoner'],
+    unit: {
+      kind: 'buyi_kennel',
+      name: '布依狗窝',
+      layer: 'building',
+      hp: 640,
+      damage: 0,
+      attackInterval: 1.0,
+      range: 0,
+      moveSpeed: 0,
+      targets: 'buildings',
+      radius: 0.85,
+      deployTime: 1.0,
+      tags: ['building', 'summoner'],
+      lifetime: 28,
+      summonInterval: 5.8,
+      summonCount: 1,
+      summonUnitKind: 'buyi_wild_dog'
+    }
   }
 };
 
@@ -265,7 +312,8 @@ export const ALL_CARD_IDS: CardId[] = [
   'pe_juggernaut',
   'archery_senior',
   'emp_pulse',
-  'campus_tesla'
+  'campus_tesla',
+  'buyi_kennel'
 ];
 
 export const DEFAULT_DECK: CardId[] = [

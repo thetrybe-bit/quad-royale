@@ -58,3 +58,10 @@
 1. `shared/types.ts`：`CardId` 增加 `'buyi_kennel'`，`UnitKind` 增加 `'buyi_wild_dog'`，以及 `UnitStats` 增加 `summonUnitKind?: UnitKind`（允许建筑指定召唤单位类型）和过半场冲刺字段。
 2. `server/gameEngine.ts`：建筑定时召唤 `buyi_wild_dog`，以及单位越过河道进入敌方半场时激活冲刺状态。
 3. `shared/cards.ts`：注册 `buyi_kennel` 卡牌定义及 `BUYI_WILD_DOG_STATS`。
+
+---
+
+## 6. 平衡调优记录（实装版）
+结合现有 3 费卡牌（`roller_charger`、`archery_senior`）与 4 费建筑（`campus_tesla` HP 960 / 32s）及主流解牌阈值，实装前微调如下：
+- **布依狗窝 (`buyi_kennel`)**：HP 由 `720` 微调为 **`640`**，存在时长 **`28s`**，召唤间隔 **`5.8s`**（满寿命自然产出 **5 波**，更容易被 4 费 `emp_pulse` 压掉一半产量）。
+- **布依野狗 (`buyi_wild_dog`)**：HP 由 `190` 微调为 **`200`**，基础移速 **`2.15`**，过半场冲刺 **`1.6×`** + 首击 **`1.5×`（78 伤）**。卡在公主塔（`78` 伤）精准 **3 下击杀** 阈值（无干扰单只稳定打出 1 下冲刺咬塔，总磨血约 390），同时可被 4 费 `emp_pulse`（210 伤）与 2 费 `hidden_spikes` 破冲锋（300 伤）一击秒杀。

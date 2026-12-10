@@ -117,6 +117,13 @@ export class VoxelUnitRig {
       case 'weak_wild_dog':
         this.buildDog(true, teamColor);
         break;
+      case 'buyi_wild_dog':
+        this.buildDog(false, teamColor);
+        this.attachChargeAura(0.42, 0.56);
+        break;
+      case 'buyi_kennel':
+        this.buildBuyiKennel(teamColor);
+        break;
       case 'disco_zombie':
         this.buildDiscoZombie(teamColor);
         break;
@@ -170,7 +177,7 @@ export class VoxelUnitRig {
     this.bodyGroup.add(rig.root);
     this.proceduralGroup.visible = false;
 
-    if (this.kind === 'campus_tesla') {
+    if (this.kind === 'campus_tesla' || this.kind === 'buyi_kennel') {
       this.bodyGroup.rotation.y = this.owner === 0 ? Math.PI : 0;
     }
   }
@@ -322,6 +329,35 @@ export class VoxelUnitRig {
     this.proceduralGroup.add(ball);
   }
 
+  private attachChargeAura(innerRadius: number, outerRadius: number): void {
+    const auraGeo = new THREE.RingGeometry(innerRadius, outerRadius, 24);
+    auraGeo.rotateX(-Math.PI / 2);
+    const auraMat = new THREE.MeshBasicMaterial({
+      color: PALETTE.gold,
+      transparent: true,
+      opacity: 0.9,
+      side: THREE.DoubleSide
+    });
+    this.ownedGeos.push(auraGeo);
+    this.ownedMats.push(auraMat);
+    this.chargeAura = new THREE.Mesh(auraGeo, auraMat);
+    this.chargeAura.position.y = 0.08;
+    this.chargeAura.visible = false;
+    this.group.add(this.chargeAura);
+  }
+
+  private buildBuyiKennel(teamColor: number): void {
+    const base = makeBox(1.5, 0.24, 1.5, PALETTE.plinthStone);
+    base.position.y = 0.12;
+    const cabin = makeBox(1.16, 0.84, 1.12, PALETTE.barkWood);
+    cabin.position.y = 0.66;
+    const curtain = makeBox(0.56, 0.56, 0.1, teamColor);
+    curtain.position.set(0, 0.58, 0.56);
+    const roof = makeBox(1.46, 0.34, 1.38, PALETTE.slate);
+    roof.position.y = 1.24;
+    this.proceduralGroup.add(base, cabin, curtain, roof);
+  }
+
   private buildRollerCharger(teamColor: number): void {
     const jacket = teamColor;
 
@@ -363,20 +399,7 @@ export class VoxelUnitRig {
       this.proceduralGroup.add(pivot);
     }
 
-    const auraGeo = new THREE.RingGeometry(0.55, 0.72, 24);
-    auraGeo.rotateX(-Math.PI / 2);
-    const auraMat = new THREE.MeshBasicMaterial({
-      color: PALETTE.gold,
-      transparent: true,
-      opacity: 0.9,
-      side: THREE.DoubleSide
-    });
-    this.ownedGeos.push(auraGeo);
-    this.ownedMats.push(auraMat);
-    this.chargeAura = new THREE.Mesh(auraGeo, auraMat);
-    this.chargeAura.position.y = 0.08;
-    this.chargeAura.visible = false;
-    this.group.add(this.chargeAura);
+    this.attachChargeAura(0.55, 0.72);
   }
 
   private buildClubDrone(teamColor: number, detectRadius: number): void {
@@ -572,7 +595,7 @@ export class VoxelUnitRig {
 
     if (u.layer !== 'building') {
       this.bodyGroup.rotation.y = Math.atan2(Math.cos(u.facing), Math.sin(u.facing));
-    } else if (this.kind === 'campus_tesla') {
+    } else if (this.kind === 'campus_tesla' || this.kind === 'buyi_kennel') {
       this.bodyGroup.rotation.y = this.owner === 0 ? Math.PI : 0;
     }
 
@@ -617,7 +640,11 @@ export class VoxelUnitRig {
     const rig = this.glbRig!;
     this.resetGlbJoints(rig);
 
-    if (this.kind === 'wild_dog' || this.kind === 'weak_wild_dog') {
+    if (
+      this.kind === 'wild_dog' ||
+      this.kind === 'weak_wild_dog' ||
+      this.kind === 'buyi_wild_dog'
+    ) {
       this.bodyGroup.position.y = 0;
       if (rig.legFL) rig.legFL.rotation.x += legSwing;
       if (rig.legBR) rig.legBR.rotation.x += legSwing;
@@ -625,6 +652,9 @@ export class VoxelUnitRig {
       if (rig.legBL) rig.legBL.rotation.x -= legSwing;
       if (rig.body) {
         rig.body.position.y += isMoving ? Math.abs(Math.sin(this.walkPhase)) * 0.11 : 0;
+        if (this.kind === 'buyi_wild_dog' && u.charging) {
+          rig.body.rotation.x += 0.14;
+        }
       }
       if (rig.jaw) {
         rig.jaw.rotation.x +=
@@ -636,6 +666,8 @@ export class VoxelUnitRig {
       if (rig.tail) {
         rig.tail.rotation.y += Math.sin(timeSec * 12) * 0.45;
       }
+    } else if (this.kind === 'buyi_kennel') {
+      this.bodyGroup.position.y = 0;
     } else if (this.kind === 'disco_zombie') {
       this.bodyGroup.position.y = 0;
       if (rig.legL) rig.legL.rotation.x += legSwing;
@@ -723,11 +755,17 @@ export class VoxelUnitRig {
     this.legBL.rotation.x = -legSwing;
     this.legBR.rotation.x = legSwing;
 
-    if (this.kind === 'wild_dog' || this.kind === 'weak_wild_dog') {
+    if (
+      this.kind === 'wild_dog' ||
+      this.kind === 'weak_wild_dog' ||
+      this.kind === 'buyi_wild_dog'
+    ) {
       this.jawPivot.rotation.x =
         u.attackAnim > 0 ? atkWave * 0.85 : 0.08 + Math.abs(Math.sin(u.bitePhase)) * 0.15;
       this.tailPivot.rotation.y = Math.sin(timeSec * 12) * 0.45;
       this.bodyGroup.position.y = isMoving ? Math.abs(Math.sin(this.walkPhase)) * 0.14 : 0;
+    } else if (this.kind === 'buyi_kennel') {
+      this.bodyGroup.position.y = 0;
     } else if (this.kind === 'disco_zombie') {
       const sway = Math.sin(u.dancePhase) * 0.14;
       this.armL.rotation.z = sway;

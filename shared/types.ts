@@ -9,9 +9,10 @@ export type CardId =
   | 'pe_juggernaut'
   | 'archery_senior'
   | 'emp_pulse'
-  | 'campus_tesla';
+  | 'campus_tesla'
+  | 'buyi_kennel';
 
-export type UnitKind = CardId | 'weak_wild_dog';
+export type UnitKind = CardId | 'weak_wild_dog' | 'buyi_wild_dog';
 
 export type CardKind = 'unit' | 'building' | 'trap' | 'spell';
 
@@ -55,6 +56,8 @@ export interface UnitStats {
   lifetime?: number;
   summonInterval?: number;
   summonCount?: number;
+  summonUnitKind?: UnitKind;
+  chargeOnEnemyHalf?: boolean;
 }
 
 export interface TrapStats {

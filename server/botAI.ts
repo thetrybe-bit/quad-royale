@@ -268,7 +268,9 @@ export class BotAI {
     // Ground threat defense
     let defOrder: CardId[];
     if (threat.kind === 'pe_juggernaut') {
-      defOrder = ['campus_tesla', 'wild_dog', 'archery_senior', 'club_drone', 'roller_charger'];
+      defOrder = ['campus_tesla', 'buyi_kennel', 'wild_dog', 'archery_senior', 'club_drone', 'roller_charger'];
+    } else if (threat.kind === 'buyi_wild_dog') {
+      defOrder = ['campus_tesla', 'wild_dog', 'archery_senior', 'club_drone', 'buyi_kennel'];
     } else if (threat.kind === 'disco_zombie' || threat.kind === 'archery_senior') {
       defOrder = ['wild_dog', 'roller_charger', 'club_drone', 'archery_senior', 'campus_tesla'];
     } else {
@@ -278,12 +280,13 @@ export class BotAI {
         'archery_senior',
         'campus_tesla',
         'roller_charger',
-        'pe_juggernaut'
+        'pe_juggernaut',
+        'buyi_kennel'
       ];
     }
 
     for (const cid of defOrder) {
-      if (cid === 'campus_tesla') {
+      if (cid === 'campus_tesla' || cid === 'buyi_kennel') {
         const ty = this.side === 1 ? 11.2 : 20.8;
         if (this.tryPlay(engine, snap, cid, 9.0, ty)) return true;
         continue;
@@ -404,6 +407,7 @@ export class BotAI {
     const pushOrder: CardId[] = [
       'pe_juggernaut',
       'disco_zombie',
+      'buyi_kennel',
       'roller_charger',
       'club_drone',
       'archery_senior',
@@ -415,6 +419,11 @@ export class BotAI {
       if (cid === 'campus_tesla') {
         const ty = this.side === 1 ? 11.2 : 20.8;
         if (this.tryPlay(engine, snap, cid, 9.0, ty)) return true;
+        continue;
+      }
+      if (cid === 'buyi_kennel') {
+        const ty = this.side === 1 ? 10.6 : 21.4;
+        if (this.tryPlay(engine, snap, cid, laneX, ty)) return true;
         continue;
       }
 

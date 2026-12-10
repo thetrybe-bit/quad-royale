@@ -736,7 +736,12 @@ export class ArenaRenderer3D {
       check.ok ? 0x5ac8fa : 0xff453a
     );
 
-    const r = card.spell?.radius ?? card.trap?.triggerRadius ?? card.unit?.range ?? 1.2;
+    const unitRadiusOrRange = card.unit
+      ? card.unit.range > 0
+        ? card.unit.range
+        : card.unit.radius + 0.35
+      : undefined;
+    const r = card.spell?.radius ?? card.trap?.triggerRadius ?? unitRadiusOrRange ?? 1.2;
     this.previewRing.position.set(pos.x, 0.1, pos.z);
     this.previewRing.scale.set(r, r, 1);
     (this.previewRing.material as THREE.MeshBasicMaterial).color.setHex(
@@ -863,11 +868,15 @@ export class ArenaRenderer3D {
             ? 2.3
             : u.kind === 'campus_tesla'
               ? 2.4
-              : u.kind === 'pe_juggernaut'
-                ? 1.95
-                : u.kind === 'wild_dog' || u.kind === 'weak_wild_dog'
-                  ? 1.35
-                  : 1.8;
+              : u.kind === 'buyi_kennel'
+                ? 2.35
+                : u.kind === 'pe_juggernaut'
+                  ? 1.95
+                  : u.kind === 'wild_dog' ||
+                      u.kind === 'weak_wild_dog' ||
+                      u.kind === 'buyi_wild_dog'
+                    ? 1.35
+                    : 1.8;
       const top = this.worldToScreen(wx, wy, elev);
       const isMine = u.owner === snap.mySide;
 
