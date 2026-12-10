@@ -15,6 +15,8 @@ export type UnitKind = CardId | 'weak_wild_dog';
 
 export type CardKind = 'unit' | 'building' | 'trap' | 'spell';
 
+export type CardRarity = 'common' | 'rare' | 'epic' | 'legendary';
+
 export type LayerType = 'ground' | 'air' | 'building';
 
 export type TargetMode = 'ground' | 'both' | 'buildings';
@@ -88,6 +90,7 @@ export interface CardDef {
   name: string;
   cost: number;
   kind: CardKind;
+  rarity: CardRarity;
   summary: string;
   counterTip: string;
   accentColor: string;
@@ -220,6 +223,7 @@ export interface GameStateSnapshot {
 }
 
 export type ClientMessage =
+  | { type: 'HELLO'; sessionId: string }
   | { type: 'START_BOT'; deck?: CardId[]; infiniteElixir?: boolean }
   | { type: 'SET_INFINITE_ELIXIR'; enabled: boolean }
   | { type: 'QUICK_MATCH'; deck?: CardId[] }
@@ -230,9 +234,11 @@ export type ClientMessage =
   | { type: 'LEAVE_ROOM' };
 
 export type ServerMessage =
+  | { type: 'SESSION_READY'; sessionId: string; resumed: boolean }
+  | { type: 'OPPONENT_STATUS'; connected: boolean; graceSeconds?: number }
   | { type: 'ROOM_CREATED'; roomCode: string }
   | { type: 'MATCH_WAITING'; mode: 'quick' | 'room'; roomCode?: string }
-  | { type: 'MATCH_STARTED'; mySide: Side; mode: 'bot' | 'pvp'; roomCode?: string }
+  | { type: 'MATCH_STARTED'; mySide: Side; mode: 'bot' | 'pvp'; roomCode?: string; resumed?: boolean }
   | { type: 'STATE_SNAPSHOT'; snapshot: GameStateSnapshot }
   | { type: 'PLAY_REJECTED'; reason: string }
   | { type: 'MATCH_ENDED'; winner: Side | 'draw'; crowns: [number, number]; reason: string }

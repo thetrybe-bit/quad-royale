@@ -14,13 +14,14 @@ import type {
 } from '../../shared/types.js';
 import { buildCampusMap, type CampusMapHandle } from './campusMap.js';
 import {
+  disposeLoadedJointRig,
   getCachedModelSync,
   instantiateCustomModel,
   preloadAllCustomModels,
   tryLoadCustomModel,
   type LoadedJointRig
 } from './modelLoader.js';
-import { makeBox, PALETTE, worldToThree } from './palette.js';
+import { getVoxelMat, makeBox, PALETTE, worldToThree } from './palette.js';
 import { TOWER_VISUAL_SCALE, VoxelTowerRig } from './voxelTowers.js';
 import { VoxelTrapRig, VoxelUnitRig } from './voxelUnits.js';
 
@@ -32,8 +33,12 @@ export interface DeployPreview {
   worldY: number;
 }
 
+const MAX_PARTICLES = 180;
+
 interface Particle3D {
   mesh: THREE.Mesh;
+  active: boolean;
+  baseSize: number;
   vx: number;
   vy: number;
   vz: number;
@@ -46,6 +51,7 @@ interface Particle3D {
 interface ProjectileEntry {
   group: THREE.Group;
   empRig?: LoadedJointRig;
+  disposed?: boolean;
 }
 
 export class ArenaRenderer3D {
@@ -68,7 +74,8 @@ export class ArenaRenderer3D {
   private unitRigs = new Map<string, VoxelUnitRig>();
   private trapRigs = new Map<string, VoxelTrapRig>();
   private projMeshes = new Map<string, ProjectileEntry>();
-  private particles: Particle3D[] = [];
+  private particlePool: Particle3D[] = [];
+  private particleGeo = new THREE.BoxGeometry(1, 1, 1);
   private seenVfxIds = new Set<string>();
 
   // 3D Deploy Overlay Groups
@@ -261,20 +268,40 @@ export class ArenaRenderer3D {
   }
 
   public resetMatchState(): void {
-    for (const rig of this.towerRigs.values()) this.scene.remove(rig.group);
-    for (const rig of this.unitRigs.values()) this.scene.remove(rig.group);
-    for (const rig of this.trapRigs.values()) this.scene.remove(rig.group);
-    for (const entry of this.projMeshes.values()) this.scene.remove(entry.group);
-    for (const pt of this.particles) this.scene.remove(pt.mesh);
+    for (const rig of this.towerRigs.values()) {
+      this.scene.remove(rig.group);
+      rig.dispose();
+    }
+    for (const rig of this.unitRigs.values()) {
+      this.scene.remove(rig.group);
+      rig.dispose();
+    }
+    for (const rig of this.trapRigs.values()) {
+      this.scene.remove(rig.group);
+      rig.dispose();
+    }
+    for (const entry of this.projMeshes.values()) {
+      this.disposeProjectile(entry);
+    }
+    for (const pt of this.particlePool) {
+      pt.active = false;
+      pt.mesh.visible = false;
+    }
 
     this.towerRigs.clear();
     this.unitRigs.clear();
     this.trapRigs.clear();
     this.projMeshes.clear();
-    this.particles = [];
     this.seenVfxIds.clear();
     this.shakeTimer = 0;
     this.shakeIntensity = 0;
+  }
+
+  private disposeProjectile(entry: ProjectileEntry): void {
+    entry.disposed = true;
+    this.scene.remove(entry.group);
+    disposeLoadedJointRig(entry.empRig);
+    entry.empRig = undefined;
   }
 
   public triggerShake(intensity: number, duration = 0.25): void {
@@ -402,6 +429,7 @@ export class ArenaRenderer3D {
     for (const [id, rig] of this.towerRigs.entries()) {
       if (!active.has(id)) {
         this.scene.remove(rig.group);
+        rig.dispose();
         this.towerRigs.delete(id);
       }
     }
@@ -422,6 +450,7 @@ export class ArenaRenderer3D {
     for (const [id, rig] of this.unitRigs.entries()) {
       if (!active.has(id)) {
         this.scene.remove(rig.group);
+        rig.dispose();
         this.unitRigs.delete(id);
       }
     }
@@ -442,6 +471,7 @@ export class ArenaRenderer3D {
     for (const [id, rig] of this.trapRigs.entries()) {
       if (!active.has(id)) {
         this.scene.remove(rig.group);
+        rig.dispose();
         this.trapRigs.delete(id);
       }
     }
@@ -481,7 +511,7 @@ export class ArenaRenderer3D {
     }
     for (const [id, entry] of this.projMeshes.entries()) {
       if (!active.has(id)) {
-        this.scene.remove(entry.group);
+        this.disposeProjectile(entry);
         this.projMeshes.delete(id);
       }
     }
@@ -498,7 +528,7 @@ export class ArenaRenderer3D {
       g.add(orb);
 
       const attachEmp = (tpl: THREE.Group) => {
-        if (entry.empRig) return;
+        if (entry.disposed || entry.empRig) return;
         const rig = instantiateCustomModel(tpl, 'emp_pulse', true);
         rig.root.position.y = -0.42;
         orb.visible = false;
@@ -510,7 +540,7 @@ export class ArenaRenderer3D {
         attachEmp(cached);
       } else {
         void tryLoadCustomModel('emp_pulse').then((tpl) => {
-          if (tpl && this.projMeshes.get(p.id) === entry) attachEmp(tpl);
+          if (tpl && !entry.disposed && this.projMeshes.get(p.id) === entry) attachEmp(tpl);
         });
       }
     } else if (p.style === 'soccer') {
@@ -536,6 +566,38 @@ export class ArenaRenderer3D {
     return entry;
   }
 
+  private acquireParticleSlot(color: number): Particle3D | null {
+    const mat = getVoxelMat(color, { roughness: 0.85, metalness: 0.05 });
+    for (const slot of this.particlePool) {
+      if (!slot.active) {
+        slot.mesh.material = mat;
+        return slot;
+      }
+    }
+    if (this.particlePool.length < MAX_PARTICLES) {
+      const mesh = new THREE.Mesh(this.particleGeo, mat);
+      mesh.castShadow = false;
+      mesh.receiveShadow = false;
+      mesh.visible = false;
+      this.scene.add(mesh);
+      const slot: Particle3D = {
+        mesh,
+        active: false,
+        baseSize: 1,
+        vx: 0,
+        vy: 0,
+        vz: 0,
+        gravity: 9.5,
+        life: 0,
+        maxLife: 1,
+        vRot: 0
+      };
+      this.particlePool.push(slot);
+      return slot;
+    }
+    return null;
+  }
+
   private spawnParticleBurst(
     origin: THREE.Vector3,
     count: number,
@@ -546,23 +608,24 @@ export class ArenaRenderer3D {
     gravity = 9.5
   ): void {
     for (let i = 0; i < count; i++) {
-      if (this.particles.length >= 180) break;
-      const mesh = makeBox(size, size, size, color, { castShadow: false });
-      mesh.position.copy(origin);
-      this.scene.add(mesh);
+      const slot = this.acquireParticleSlot(color);
+      if (!slot) break;
+      slot.active = true;
+      slot.baseSize = size;
+      slot.mesh.position.copy(origin);
+      slot.mesh.rotation.set(0, 0, 0);
+      slot.mesh.scale.setScalar(size);
+      slot.mesh.visible = true;
 
       const angle = Math.random() * Math.PI * 2;
       const spd = speed * (0.45 + Math.random() * 0.7);
-      this.particles.push({
-        mesh,
-        vx: Math.cos(angle) * spd,
-        vy: 1.5 + Math.random() * speed * 0.7,
-        vz: Math.sin(angle) * spd,
-        gravity,
-        life,
-        maxLife: life,
-        vRot: (Math.random() - 0.5) * 10
-      });
+      slot.vx = Math.cos(angle) * spd;
+      slot.vy = 1.5 + Math.random() * speed * 0.7;
+      slot.vz = Math.sin(angle) * spd;
+      slot.gravity = gravity;
+      slot.life = life;
+      slot.maxLife = life;
+      slot.vRot = (Math.random() - 0.5) * 10;
     }
   }
 
@@ -592,11 +655,12 @@ export class ArenaRenderer3D {
   }
 
   private updateParticles(dt: number): void {
-    const alive: Particle3D[] = [];
-    for (const p of this.particles) {
+    for (const p of this.particlePool) {
+      if (!p.active) continue;
       p.life -= dt;
       if (p.life <= 0) {
-        this.scene.remove(p.mesh);
+        p.active = false;
+        p.mesh.visible = false;
         continue;
       }
       p.vy -= p.gravity * dt;
@@ -605,11 +669,9 @@ export class ArenaRenderer3D {
       p.mesh.position.z += p.vz * dt;
       p.mesh.rotation.x += p.vRot * dt;
       p.mesh.rotation.y += p.vRot * dt;
-      const s = Math.max(0.05, p.life / p.maxLife);
+      const s = p.baseSize * Math.max(0.05, p.life / p.maxLife);
       p.mesh.scale.setScalar(s);
-      alive.push(p);
     }
-    this.particles = alive;
   }
 
   private updateDeployMask(snap: GameStateSnapshot, selectedCard: CardId | null): void {

@@ -7,32 +7,184 @@ export interface IntroTrackConfig {
   delayMs?: number;
 }
 
+export type BgmTrackId = 'lobby' | 'battle' | 'overtime' | 'win' | 'lose';
+
+export interface BgmTrackConfig {
+  src: string | string[];
+  volume: number;
+  loop: boolean;
+}
+
+export interface SfxConfig {
+  src: string | string[];
+  volume: number;
+  pitchSemitones?: number;
+  pitchJitter?: number;
+  cooldownMs?: number;
+}
+
 export interface AudioManifest {
   intro: {
+    splashSrc?: string;
     jingle: IntroTrackConfig;
     bark: IntroTrackConfig;
   };
+  bgm: Record<BgmTrackId, BgmTrackConfig>;
+  sfx: Record<string, SfxConfig>;
 }
+
+const DEFAULT_SFX: Record<string, SfxConfig> = {
+  princess_fire: {
+    src: '/audio/sfx/towers/princess_fire.mp3',
+    volume: 0.62,
+    pitchSemitones: 1.0,
+    pitchJitter: 0.65,
+    cooldownMs: 70
+  },
+  princess_hit: {
+    src: '/audio/sfx/towers/princess_hit.mp3',
+    volume: 0.44,
+    pitchSemitones: 0.5,
+    pitchJitter: 0.8,
+    cooldownMs: 60
+  },
+  king_fire: {
+    src: '/audio/sfx/towers/princess_fire.mp3',
+    volume: 0.76,
+    pitchSemitones: -3.5,
+    pitchJitter: 0.5,
+    cooldownMs: 90
+  },
+  king_hit: {
+    src: '/audio/sfx/towers/princess_hit.mp3',
+    volume: 0.56,
+    pitchSemitones: -3.0,
+    pitchJitter: 0.6,
+    cooldownMs: 70
+  }
+};
 
 const DEFAULT_MANIFEST: AudioManifest = {
   intro: {
+    splashSrc: '',
     jingle: {
       src: '/audio/intro/jingle.mp3',
       volume: 1.0,
-      pitchSemitones: -5,
+      pitchSemitones: -4,
       trimStart: 0,
       trimEnd: null
     },
     bark: {
       src: '/audio/intro/bark.mp3',
-      delayMs: 2200,
+      delayMs: 3590,
       volume: 1.05,
       pitchSemitones: 0,
       trimStart: 0,
       trimEnd: null
     }
-  }
+  },
+  bgm: {
+    lobby: { src: ['/audio/bgm/lobby.mp3', '/audio/bgm/lobby_2.mp3'], volume: 0.42, loop: true },
+    battle: { src: '/audio/bgm/battle.mp3', volume: 0.4, loop: true },
+    overtime: { src: '/audio/bgm/overtime.mp3', volume: 0.46, loop: true },
+    win: { src: '/audio/bgm/win.mp3', volume: 0.55, loop: false },
+    lose: { src: '/audio/bgm/lose.mp3', volume: 0.5, loop: false }
+  },
+  sfx: DEFAULT_SFX
 };
+
+function mergeSfxTrack(base: SfxConfig | undefined, raw?: Partial<SfxConfig> | null): SfxConfig | null {
+  if (!raw || typeof raw !== 'object') {
+    return base ? { ...base, src: Array.isArray(base.src) ? [...base.src] : base.src } : null;
+  }
+  let mergedSrc: string | string[] = base
+    ? Array.isArray(base.src)
+      ? [...base.src]
+      : base.src
+    : '';
+  if (typeof raw.src === 'string' && raw.src.trim()) {
+    mergedSrc = raw.src.trim();
+  } else if (Array.isArray(raw.src)) {
+    const valid = normalizeSrcList(raw.src);
+    if (valid.length > 0) mergedSrc = valid;
+  }
+  if (!mergedSrc || (Array.isArray(mergedSrc) && mergedSrc.length === 0)) {
+    return null;
+  }
+  return {
+    src: mergedSrc,
+    volume:
+      typeof raw.volume === 'number' && Number.isFinite(raw.volume)
+        ? raw.volume
+        : (base?.volume ?? 0.6),
+    pitchSemitones:
+      typeof raw.pitchSemitones === 'number' && Number.isFinite(raw.pitchSemitones)
+        ? raw.pitchSemitones
+        : (base?.pitchSemitones ?? 0),
+    pitchJitter:
+      typeof raw.pitchJitter === 'number' && Number.isFinite(raw.pitchJitter)
+        ? Math.max(0, raw.pitchJitter)
+        : (base?.pitchJitter ?? 0),
+    cooldownMs:
+      typeof raw.cooldownMs === 'number' && Number.isFinite(raw.cooldownMs)
+        ? Math.max(0, raw.cooldownMs)
+        : (base?.cooldownMs ?? 60)
+  };
+}
+
+function mergeSfxMap(raw?: Record<string, Partial<SfxConfig>> | null): Record<string, SfxConfig> {
+  const out: Record<string, SfxConfig> = {};
+  for (const [k, def] of Object.entries(DEFAULT_SFX)) {
+    out[k] = { ...def, src: Array.isArray(def.src) ? [...def.src] : def.src };
+  }
+  if (raw && typeof raw === 'object') {
+    for (const [k, item] of Object.entries(raw)) {
+      const merged = mergeSfxTrack(out[k], item);
+      if (merged) out[k] = merged;
+    }
+  }
+  return out;
+}
+
+function normalizeSrcList(src: string | string[]): string[] {
+  const arr = Array.isArray(src) ? src : [src];
+  const seen = new Set<string>();
+  const out: string[] = [];
+  for (const item of arr) {
+    if (typeof item === 'string') {
+      const trimmed = item.trim();
+      if (trimmed && !seen.has(trimmed)) {
+        seen.add(trimmed);
+        out.push(trimmed);
+      }
+    }
+  }
+  return out;
+}
+
+function mergeBgmTrack(
+  base: BgmTrackConfig,
+  raw?: Partial<BgmTrackConfig> | null
+): BgmTrackConfig {
+  if (!raw || typeof raw !== 'object') {
+    return {
+      ...base,
+      src: Array.isArray(base.src) ? [...base.src] : base.src
+    };
+  }
+  let mergedSrc: string | string[] = Array.isArray(base.src) ? [...base.src] : base.src;
+  if (typeof raw.src === 'string' && raw.src.trim()) {
+    mergedSrc = raw.src.trim();
+  } else if (Array.isArray(raw.src)) {
+    const valid = normalizeSrcList(raw.src);
+    if (valid.length > 0) mergedSrc = valid;
+  }
+  return {
+    src: mergedSrc,
+    volume: typeof raw.volume === 'number' && Number.isFinite(raw.volume) ? raw.volume : base.volume,
+    loop: typeof raw.loop === 'boolean' ? raw.loop : base.loop
+  };
+}
 
 function mergeTrack(
   base: IntroTrackConfig,
@@ -63,9 +215,18 @@ function mergeTrack(
   };
 }
 
+interface BgmSlot {
+  audio: HTMLAudioElement;
+  src: string;
+  source: MediaElementAudioSourceNode;
+  gain: GainNode;
+  pauseTimer: ReturnType<typeof setTimeout> | null;
+}
+
 export class SoundEngine {
   private ctx: AudioContext | null = null;
   public muted = false;
+  public bgmMuted = false;
 
   private manifest: AudioManifest | null = null;
   private bufferCache = new Map<string, AudioBuffer | null>();
@@ -73,6 +234,16 @@ export class SoundEngine {
   private activeIntroTimers: ReturnType<typeof setTimeout>[] = [];
   private noiseBuffer: AudioBuffer | null = null;
   private barkShaperCurve: Float32Array<ArrayBuffer> | null = null;
+
+  private bgmAvailability = new Map<string, boolean>();
+  private bgmSlots = new Map<string, BgmSlot>();
+  private activeBgmTrack: BgmTrackId | null = null;
+  private activeBgmSrc: string | null = null;
+  private desiredBgmTrack: BgmTrackId | null = null;
+  private desiredBgmSrc: string | null = null;
+  private lastPickedBgmSrc = new Map<BgmTrackId, string>();
+  private sfxLastPlayed = new Map<string, number>();
+  private sfxPreloaded = false;
 
   private getOrCreateCtx(): AudioContext | null {
     if (!this.ctx && typeof window !== 'undefined') {
@@ -126,9 +297,18 @@ export class SoundEngine {
         const raw = (await res.json()) as Partial<AudioManifest> | null;
         this.manifest = {
           intro: {
+            splashSrc: typeof raw?.intro?.splashSrc === 'string' ? raw.intro.splashSrc.trim() : '',
             jingle: mergeTrack(DEFAULT_MANIFEST.intro.jingle, raw?.intro?.jingle),
             bark: mergeTrack(DEFAULT_MANIFEST.intro.bark, raw?.intro?.bark)
-          }
+          },
+          bgm: {
+            lobby: mergeBgmTrack(DEFAULT_MANIFEST.bgm.lobby, raw?.bgm?.lobby),
+            battle: mergeBgmTrack(DEFAULT_MANIFEST.bgm.battle, raw?.bgm?.battle),
+            overtime: mergeBgmTrack(DEFAULT_MANIFEST.bgm.overtime, raw?.bgm?.overtime),
+            win: mergeBgmTrack(DEFAULT_MANIFEST.bgm.win, raw?.bgm?.win),
+            lose: mergeBgmTrack(DEFAULT_MANIFEST.bgm.lose, raw?.bgm?.lose)
+          },
+          sfx: mergeSfxMap(raw?.sfx)
         };
         return this.manifest;
       }
@@ -137,39 +317,467 @@ export class SoundEngine {
     }
     this.manifest = {
       intro: {
+        splashSrc: DEFAULT_MANIFEST.intro.splashSrc,
         jingle: { ...DEFAULT_MANIFEST.intro.jingle },
         bark: { ...DEFAULT_MANIFEST.intro.bark }
-      }
+      },
+      bgm: {
+        lobby: { ...DEFAULT_MANIFEST.bgm.lobby },
+        battle: { ...DEFAULT_MANIFEST.bgm.battle },
+        overtime: { ...DEFAULT_MANIFEST.bgm.overtime },
+        win: { ...DEFAULT_MANIFEST.bgm.win },
+        lose: { ...DEFAULT_MANIFEST.bgm.lose }
+      },
+      sfx: mergeSfxMap(null)
     };
     return this.manifest;
   }
 
+  public async preloadSfx(forceReload = false): Promise<void> {
+    if (this.sfxPreloaded && !forceReload) return;
+    this.sfxPreloaded = true;
+    const manifest = await this.loadManifest(forceReload);
+    const urls = new Set<string>();
+    for (const cfg of Object.values(manifest.sfx)) {
+      for (const u of normalizeSrcList(cfg.src)) {
+        urls.add(u);
+      }
+    }
+    await Promise.all(Array.from(urls).map((u) => this.loadAudioBuffer(u, forceReload)));
+  }
+
+  public playSfx(
+    id: string,
+    opts?: {
+      pan?: number;
+      volumeScale?: number;
+      pitchOffset?: number;
+      fallback?: () => void;
+    }
+  ): void {
+    if (this.muted) return;
+    const cfg = this.manifest?.sfx[id] ?? DEFAULT_MANIFEST.sfx[id];
+    if (!cfg) {
+      opts?.fallback?.();
+      return;
+    }
+
+    const nowMs = typeof performance !== 'undefined' ? performance.now() : Date.now();
+    const cooldown = cfg.cooldownMs ?? 60;
+    const lastMs = this.sfxLastPlayed.get(id) ?? -Infinity;
+    if (nowMs - lastMs < cooldown) return;
+    this.sfxLastPlayed.set(id, nowMs);
+
+    const candidates = normalizeSrcList(cfg.src);
+    if (candidates.length === 0) {
+      opts?.fallback?.();
+      return;
+    }
+
+    const chosen = candidates[Math.floor(Math.random() * candidates.length)];
+    if (!this.bufferCache.has(chosen)) {
+      void this.loadAudioBuffer(chosen);
+      opts?.fallback?.();
+      return;
+    }
+
+    const buffer = this.bufferCache.get(chosen);
+    if (!buffer) {
+      opts?.fallback?.();
+      return;
+    }
+
+    const ctx = this.ensureCtx();
+    if (!ctx) return;
+
+    const now = ctx.currentTime;
+    const source = ctx.createBufferSource();
+    source.buffer = buffer;
+
+    const jitter = cfg.pitchJitter ?? 0;
+    const semitones =
+      (cfg.pitchSemitones ?? 0) +
+      (opts?.pitchOffset ?? 0) +
+      (jitter > 0 ? (Math.random() * 2 - 1) * jitter : 0);
+    source.playbackRate.value = Math.min(4, Math.max(0.25, Math.pow(2, semitones / 12)));
+
+    const gain = ctx.createGain();
+    gain.gain.setValueAtTime(Math.max(0, cfg.volume * (opts?.volumeScale ?? 1)), now);
+
+    source.connect(gain);
+    if (typeof ctx.createStereoPanner === 'function') {
+      const panner = ctx.createStereoPanner();
+      panner.pan.value = Math.max(-0.8, Math.min(0.8, opts?.pan ?? 0));
+      gain.connect(panner);
+      panner.connect(ctx.destination);
+    } else {
+      gain.connect(ctx.destination);
+    }
+    source.start(now);
+  }
+
+  public playTowerFire(
+    role: 'king' | 'princess_left' | 'princess_right',
+    opts?: { pan?: number; isMine?: boolean }
+  ): void {
+    const isKing = role === 'king';
+    this.playSfx(isKing ? 'king_fire' : 'princess_fire', {
+      pan: opts?.pan,
+      volumeScale: opts?.isMine === false ? 0.74 : 1.0,
+      fallback: () => this.playSynthCannonFire(isKing, opts?.pan)
+    });
+  }
+
+  public playTowerHit(
+    role: 'king' | 'princess_left' | 'princess_right',
+    opts?: { pan?: number; isMine?: boolean }
+  ): void {
+    const isKing = role === 'king';
+    this.playSfx(isKing ? 'king_hit' : 'princess_hit', {
+      pan: opts?.pan,
+      volumeScale: opts?.isMine === false ? 0.74 : 1.0,
+      fallback: () => this.playSynthCannonHit(isKing, opts?.pan)
+    });
+  }
+
+  private playSynthCannonFire(isKing: boolean, pan = 0): void {
+    const ctx = this.ensureCtx();
+    if (!ctx) return;
+    const now = ctx.currentTime;
+
+    const out = ctx.createGain();
+    out.gain.setValueAtTime(isKing ? 0.22 : 0.16, now);
+    if (typeof ctx.createStereoPanner === 'function') {
+      const panner = ctx.createStereoPanner();
+      panner.pan.value = Math.max(-0.8, Math.min(0.8, pan));
+      out.connect(panner);
+      panner.connect(ctx.destination);
+    } else {
+      out.connect(ctx.destination);
+    }
+
+    const osc = ctx.createOscillator();
+    const oscGain = ctx.createGain();
+    osc.type = 'triangle';
+    osc.frequency.setValueAtTime(isKing ? 120 : 155, now);
+    osc.frequency.exponentialRampToValueAtTime(isKing ? 38 : 48, now + 0.16);
+    oscGain.gain.setValueAtTime(0.001, now);
+    oscGain.gain.linearRampToValueAtTime(0.85, now + 0.008);
+    oscGain.gain.exponentialRampToValueAtTime(0.001, now + 0.2);
+    osc.connect(oscGain);
+    oscGain.connect(out);
+    osc.start(now);
+    osc.stop(now + 0.22);
+
+    const noise = ctx.createBufferSource();
+    noise.buffer = this.getNoiseBuffer(ctx);
+    const lp = ctx.createBiquadFilter();
+    lp.type = 'lowpass';
+    lp.frequency.setValueAtTime(isKing ? 900 : 1200, now);
+    lp.frequency.exponentialRampToValueAtTime(240, now + 0.18);
+    const ng = ctx.createGain();
+    ng.gain.setValueAtTime(0.55, now);
+    ng.gain.exponentialRampToValueAtTime(0.001, now + 0.19);
+    noise.connect(lp);
+    lp.connect(ng);
+    ng.connect(out);
+    noise.start(now);
+    noise.stop(now + 0.21);
+  }
+
+  private playSynthCannonHit(isKing: boolean, pan = 0): void {
+    const ctx = this.ensureCtx();
+    if (!ctx) return;
+    const now = ctx.currentTime;
+    const osc = ctx.createOscillator();
+    const lp = ctx.createBiquadFilter();
+    const gain = ctx.createGain();
+    osc.type = 'sine';
+    osc.frequency.setValueAtTime(isKing ? 95 : 120, now);
+    osc.frequency.exponentialRampToValueAtTime(36, now + 0.12);
+    lp.type = 'lowpass';
+    lp.frequency.setValueAtTime(600, now);
+    gain.gain.setValueAtTime(isKing ? 0.14 : 0.1, now);
+    gain.gain.exponentialRampToValueAtTime(0.001, now + 0.14);
+    osc.connect(lp);
+    lp.connect(gain);
+    if (typeof ctx.createStereoPanner === 'function') {
+      const panner = ctx.createStereoPanner();
+      panner.pan.value = Math.max(-0.8, Math.min(0.8, pan));
+      gain.connect(panner);
+      panner.connect(ctx.destination);
+    } else {
+      gain.connect(ctx.destination);
+    }
+    osc.start(now);
+    osc.stop(now + 0.15);
+  }
+
+  private async checkAudioAvailable(src: string): Promise<boolean> {
+    if (this.bgmAvailability.has(src)) {
+      return this.bgmAvailability.get(src) ?? false;
+    }
+    try {
+      const res = await fetch(src, { method: 'HEAD' });
+      const ct = (res.headers.get('content-type') ?? '').toLowerCase();
+      const ok = res.ok && !ct.includes('text/html');
+      this.bgmAvailability.set(src, ok);
+      return ok;
+    } catch {
+      this.bgmAvailability.set(src, false);
+      return false;
+    }
+  }
+
+  private getLastPickedBgmSrc(track: BgmTrackId): string | null {
+    const inMem = this.lastPickedBgmSrc.get(track);
+    if (inMem) return inMem;
+    try {
+      const saved = window.localStorage.getItem(`campus_royale_last_bgm_${track}`);
+      return saved || null;
+    } catch {
+      return null;
+    }
+  }
+
+  private setLastPickedBgmSrc(track: BgmTrackId, src: string): void {
+    this.lastPickedBgmSrc.set(track, src);
+    try {
+      window.localStorage.setItem(`campus_royale_last_bgm_${track}`, src);
+    } catch {
+      // Ignore storage quota or private browsing errors
+    }
+  }
+
+  private pickBgmSrc(track: BgmTrackId, available: string[]): string {
+    if (available.length === 1) {
+      this.setLastPickedBgmSrc(track, available[0]);
+      return available[0];
+    }
+    const last = this.getLastPickedBgmSrc(track);
+    const candidates = last ? available.filter((s) => s !== last) : available;
+    const pool = candidates.length > 0 ? candidates : available;
+    const chosen = pool[Math.floor(Math.random() * pool.length)];
+    this.setLastPickedBgmSrc(track, chosen);
+    return chosen;
+  }
+
+  private getOrCreateBgmSlot(src: string, loop: boolean, ctx: AudioContext): BgmSlot {
+    const existing = this.bgmSlots.get(src);
+    if (existing) {
+      existing.audio.loop = loop;
+      return existing;
+    }
+
+    const audio = new Audio(src);
+    audio.loop = loop;
+    audio.preload = 'auto';
+    const source = ctx.createMediaElementSource(audio);
+    const gain = ctx.createGain();
+    gain.gain.setValueAtTime(0, ctx.currentTime);
+    source.connect(gain);
+    gain.connect(ctx.destination);
+
+    const slot: BgmSlot = {
+      audio,
+      src,
+      source,
+      gain,
+      pauseTimer: null
+    };
+    this.bgmSlots.set(src, slot);
+    return slot;
+  }
+
+  private fadeOutActiveBgm(fadeOutMs: number): void {
+    const prevSrc = this.activeBgmSrc;
+    this.activeBgmTrack = null;
+    this.activeBgmSrc = null;
+    if (!prevSrc) return;
+
+    const slot = this.bgmSlots.get(prevSrc);
+    if (!slot) return;
+    if (slot.pauseTimer) {
+      clearTimeout(slot.pauseTimer);
+      slot.pauseTimer = null;
+    }
+
+    const ctx = this.getOrCreateCtx();
+    if (ctx) {
+      const now = ctx.currentTime;
+      const fadeSec = Math.max(0.02, fadeOutMs / 1000);
+      slot.gain.gain.cancelScheduledValues(now);
+      slot.gain.gain.setValueAtTime(slot.gain.gain.value, now);
+      slot.gain.gain.linearRampToValueAtTime(0, now + fadeSec);
+    }
+
+    slot.pauseTimer = setTimeout(() => {
+      slot.pauseTimer = null;
+      slot.audio.pause();
+    }, Math.max(20, fadeOutMs) + 40);
+  }
+
+  public async playBgm(
+    track: BgmTrackId,
+    opts?: {
+      fadeInMs?: number;
+      fadeOutMs?: number;
+      keepCurrentIfMissing?: boolean;
+      restart?: boolean;
+      resumeCurrent?: boolean;
+    }
+  ): Promise<boolean> {
+    const manifest = await this.loadManifest();
+    const cfg = manifest.bgm[track];
+    const candidates = normalizeSrcList(cfg.src);
+    const checks = await Promise.all(
+      candidates.map(async (src) => ((await this.checkAudioAvailable(src)) ? src : null))
+    );
+    const available = checks.filter((s): s is string => s !== null);
+
+    if (available.length === 0) {
+      if (opts?.keepCurrentIfMissing) return false;
+      this.desiredBgmTrack = track;
+      this.desiredBgmSrc = null;
+      this.fadeOutActiveBgm(opts?.fadeOutMs ?? 400);
+      return false;
+    }
+
+    let targetSrc: string;
+    if (
+      opts?.resumeCurrent &&
+      this.desiredBgmTrack === track &&
+      this.desiredBgmSrc &&
+      available.includes(this.desiredBgmSrc)
+    ) {
+      targetSrc = this.desiredBgmSrc;
+    } else if (
+      this.activeBgmTrack === track &&
+      this.activeBgmSrc &&
+      available.includes(this.activeBgmSrc) &&
+      !opts?.restart
+    ) {
+      targetSrc = this.activeBgmSrc;
+    } else {
+      targetSrc = this.pickBgmSrc(track, available);
+    }
+
+    this.desiredBgmTrack = track;
+    this.desiredBgmSrc = targetSrc;
+    if (this.muted || this.bgmMuted) {
+      if (this.activeBgmSrc && this.activeBgmSrc !== targetSrc) {
+        this.fadeOutActiveBgm(opts?.fadeOutMs ?? 200);
+      }
+      return true;
+    }
+
+    await this.unlockAudio();
+    const ctx = this.ensureCtx();
+    if (!ctx) return false;
+
+    const slot = this.getOrCreateBgmSlot(targetSrc, cfg.loop, ctx);
+    if (slot.pauseTimer) {
+      clearTimeout(slot.pauseTimer);
+      slot.pauseTimer = null;
+    }
+
+    const now = ctx.currentTime;
+    const fadeInSec = Math.max(0.04, (opts?.fadeInMs ?? 700) / 1000);
+
+    if (this.activeBgmSrc === targetSrc && !slot.audio.paused && !opts?.restart) {
+      slot.gain.gain.cancelScheduledValues(now);
+      slot.gain.gain.setValueAtTime(slot.gain.gain.value, now);
+      slot.gain.gain.linearRampToValueAtTime(cfg.volume, now + fadeInSec);
+      this.activeBgmTrack = track;
+      return true;
+    }
+
+    if (this.activeBgmSrc && this.activeBgmSrc !== targetSrc) {
+      this.fadeOutActiveBgm(opts?.fadeOutMs ?? 450);
+    }
+
+    if (!cfg.loop || opts?.restart || slot.audio.paused) {
+      try {
+        slot.audio.currentTime = 0;
+      } catch {
+        // Ignore seek errors before metadata load
+      }
+    }
+
+    const wasPaused = slot.audio.paused;
+    try {
+      await slot.audio.play();
+    } catch {
+      return false;
+    }
+
+    const t = ctx.currentTime;
+    const startVal = wasPaused ? 0.0001 : Math.max(0.0001, slot.gain.gain.value);
+    slot.gain.gain.cancelScheduledValues(t);
+    slot.gain.gain.setValueAtTime(startVal, t);
+    slot.gain.gain.linearRampToValueAtTime(cfg.volume, t + fadeInSec);
+
+    this.activeBgmTrack = track;
+    this.activeBgmSrc = targetSrc;
+    return true;
+  }
+
+  public stopBgm(fadeOutMs = 350, clearDesired = true): void {
+    if (clearDesired) {
+      this.desiredBgmTrack = null;
+      this.desiredBgmSrc = null;
+    }
+    this.fadeOutActiveBgm(fadeOutMs);
+  }
+
+  public setMuted(muted: boolean): void {
+    this.muted = muted;
+    this.syncBgmMuteState();
+  }
+
+  public setBgmMuted(muted: boolean): void {
+    this.bgmMuted = muted;
+    this.syncBgmMuteState();
+  }
+
+  private syncBgmMuteState(): void {
+    if (this.muted || this.bgmMuted) {
+      this.fadeOutActiveBgm(160);
+    } else if (this.desiredBgmTrack) {
+      void this.playBgm(this.desiredBgmTrack, { fadeInMs: 450, resumeCurrent: true });
+    }
+  }
+
   private async loadAudioBuffer(src: string, forceReload = false): Promise<AudioBuffer | null> {
-    if (!forceReload && this.bufferCache.has(src)) {
-      return this.bufferCache.get(src) ?? null;
+    const trimmed = src.trim();
+    if (!trimmed) {
+      return null;
+    }
+    if (!forceReload && this.bufferCache.has(trimmed)) {
+      return this.bufferCache.get(trimmed) ?? null;
     }
     const ctx = this.getOrCreateCtx();
     if (!ctx) return null;
 
     try {
-      const res = await fetch(src, {
+      const res = await fetch(trimmed, {
         cache: forceReload ? 'no-store' : 'default'
       });
       const contentType = (res.headers.get('content-type') ?? '').toLowerCase();
       if (!res.ok || contentType.includes('text/html')) {
-        this.bufferCache.set(src, null);
+        this.bufferCache.set(trimmed, null);
         return null;
       }
       const arrayBuf = await res.arrayBuffer();
       if (arrayBuf.byteLength === 0) {
-        this.bufferCache.set(src, null);
+        this.bufferCache.set(trimmed, null);
         return null;
       }
       const decoded = await ctx.decodeAudioData(arrayBuf.slice(0));
-      this.bufferCache.set(src, decoded);
+      this.bufferCache.set(trimmed, decoded);
       return decoded;
     } catch {
-      this.bufferCache.set(src, null);
+      this.bufferCache.set(trimmed, null);
       return null;
     }
   }
@@ -261,7 +869,9 @@ export class SoundEngine {
     barkDelayMs: number;
     usedCustomJingle: boolean;
     usedCustomBark: boolean;
-    stage1DurationMs: number;
+    stage1CutMs: number;
+    totalDurationMs: number;
+    beatScale: number;
   }> {
     this.stopSplashIntro();
 
@@ -269,17 +879,19 @@ export class SoundEngine {
     const manifest = await this.loadManifest(forceReload);
     const jingleCfg = manifest.intro.jingle;
     const barkCfg = manifest.intro.bark;
+    const splashSrc = (manifest.intro.splashSrc ?? '').trim();
 
     const [splashBuf, jingleBuf, barkBuf] = await Promise.all([
-      this.loadAudioBuffer('/audio/intro/splash.mp3', forceReload),
+      splashSrc ? this.loadAudioBuffer(splashSrc, forceReload) : Promise.resolve(null),
       this.loadAudioBuffer(jingleCfg.src, forceReload),
       this.loadAudioBuffer(barkCfg.src, forceReload)
     ]);
 
-    const barkDelayMs = Math.max(200, barkCfg.delayMs ?? 2200);
+    const barkDelayMs = Math.max(200, barkCfg.delayMs ?? 2150);
 
     if (splashBuf) {
-      const stage1DurationMs = Math.max(1200, Math.round(splashBuf.duration * 1000) + 250);
+      const totalMs = Math.max(2400, Math.round(splashBuf.duration * 1000));
+      const stage1CutMs = Math.min(2400, Math.round(totalMs * 0.48));
       if (!this.muted) {
         await this.unlockAudio();
         this.playBuffer(splashBuf, {
@@ -293,31 +905,42 @@ export class SoundEngine {
         barkDelayMs,
         usedCustomJingle: true,
         usedCustomBark: true,
-        stage1DurationMs
+        stage1CutMs,
+        totalDurationMs: totalMs,
+        beatScale: 1.0
       };
     }
 
     const usedCustomJingle = Boolean(jingleBuf);
     const usedCustomBark = Boolean(barkBuf);
-    const stage1DurationMs =
-      !jingleBuf && !barkBuf
-        ? barkDelayMs + 1080
-        : Math.max(
-            1200,
-            Math.round(
-              Math.max(
-                jingleBuf ? this.getEffectiveDurationMs(jingleBuf, jingleCfg) : 2300,
-                barkDelayMs + (barkBuf ? this.getEffectiveDurationMs(barkBuf, barkCfg) : 950)
-              ) + 250
-            )
-          );
+    const jingleRate = Math.min(4, Math.max(0.25, Math.pow(2, jingleCfg.pitchSemitones / 12)));
+    const beatScale = usedCustomJingle
+      ? Number((Math.pow(2, -4 / 12) / jingleRate).toFixed(3))
+      : 1.0;
+    const stage1CutMs = jingleBuf
+      ? Math.max(1200, Math.round((1.79 / jingleRate) * 1000))
+      : 2100;
+
+    const jingleEndMs = jingleBuf ? this.getEffectiveDurationMs(jingleBuf, jingleCfg) : 2100;
+    const barkEndMs = barkDelayMs + (barkBuf ? this.getEffectiveDurationMs(barkBuf, barkCfg) : 950);
+    const totalDurationMs = Math.max(
+      stage1CutMs + 1800,
+      Math.round(Math.max(jingleEndMs, barkEndMs) - 180)
+    );
 
     if (this.muted) {
       const timer = setTimeout(() => {
         opts?.onBarkTrigger?.();
       }, barkDelayMs);
       this.activeIntroTimers.push(timer);
-      return { barkDelayMs, usedCustomJingle, usedCustomBark, stage1DurationMs };
+      return {
+        barkDelayMs,
+        usedCustomJingle,
+        usedCustomBark,
+        stage1CutMs,
+        totalDurationMs,
+        beatScale
+      };
     }
 
     await this.unlockAudio();
@@ -327,7 +950,7 @@ export class SoundEngine {
       if (jingleBuf) {
         this.playBuffer(jingleBuf, jingleCfg);
       } else {
-        this.playSynthSupercellJingle(jingleCfg.pitchSemitones, jingleCfg.volume);
+        this.playSynthCampusFanfare(jingleCfg.pitchSemitones, jingleCfg.volume);
       }
     }
 
@@ -342,10 +965,20 @@ export class SoundEngine {
     }, barkDelayMs);
     this.activeIntroTimers.push(barkTimer);
 
-    return { barkDelayMs, usedCustomJingle, usedCustomBark, stage1DurationMs };
+    return {
+      barkDelayMs,
+      usedCustomJingle,
+      usedCustomBark,
+      stage1CutMs,
+      totalDurationMs,
+      beatScale
+    };
   }
 
-  private playSynthSupercellJingle(pitchSemitones: number, volume: number): void {
+  /**
+   * Original WebAudio campus chime + bell fanfare synced to the 4-character logo reveal.
+   */
+  private playSynthCampusFanfare(pitchSemitones: number, volume: number): void {
     const ctx = this.ensureCtx();
     if (!ctx) return;
 
@@ -363,10 +996,10 @@ export class SoundEngine {
     dryBus.connect(master);
     this.trackIntroNode(dryBus);
 
-    // Feedforward shimmer echo taps
+    // Light courtyard stereo-feel delay taps
     const echoSpecs = [
-      { delay: 0.15, lpFreq: 2400, gain: 0.24 },
-      { delay: 0.31, lpFreq: 1700, gain: 0.13 }
+      { delay: 0.14, lpFreq: 2600, gain: 0.22 },
+      { delay: 0.29, lpFreq: 1850, gain: 0.11 }
     ];
     for (const tap of echoSpecs) {
       const delayNode = ctx.createDelay(1.0);
@@ -387,134 +1020,121 @@ export class SoundEngine {
       this.trackIntroNode(tapGain);
     }
 
-    // Phase 1 (0.00s - 0.38s * tScale): Warm low-mid punch + bubbly ascending flourish
+    // Beat 1: Crisp snare/kick campus punch
     const thumpOsc = ctx.createOscillator();
     const thumpGain = ctx.createGain();
     thumpOsc.type = 'triangle';
-    thumpOsc.frequency.setValueAtTime(165 * rate, now);
-    thumpOsc.frequency.exponentialRampToValueAtTime(Math.max(28, 62 * rate), now + 0.2);
+    thumpOsc.frequency.setValueAtTime(185 * rate, now);
+    thumpOsc.frequency.exponentialRampToValueAtTime(Math.max(32, 68 * rate), now + 0.18);
     thumpGain.gain.setValueAtTime(0.001, now);
-    thumpGain.gain.linearRampToValueAtTime(0.6, now + 0.014);
-    thumpGain.gain.exponentialRampToValueAtTime(0.001, now + 0.22);
+    thumpGain.gain.linearRampToValueAtTime(0.55, now + 0.012);
+    thumpGain.gain.exponentialRampToValueAtTime(0.001, now + 0.2);
     thumpOsc.connect(thumpGain);
     thumpGain.connect(dryBus);
     thumpOsc.start(now);
-    thumpOsc.stop(now + 0.24);
+    thumpOsc.stop(now + 0.22);
     this.trackIntroNode(thumpOsc);
     this.trackIntroNode(thumpGain);
 
-    const flourishNotes = [523.25, 659.25, 783.99, 1046.5];
-    const flourishTimes = [0.02, 0.08, 0.14, 0.21];
-    flourishNotes.forEach((baseFreq, idx) => {
-      const t0 = now + flourishTimes[idx] * tScale;
+    // Phase 1 (0.02s - 0.36s): 4-note ascending campus bell arpeggio (D5 -> F#5 -> A5 -> D6)
+    const chimeNotes = [587.33, 739.99, 880.0, 1174.66];
+    const chimeTimes = [0.02, 0.12, 0.22, 0.34];
+    chimeNotes.forEach((baseFreq, idx) => {
+      const t0 = now + chimeTimes[idx] * tScale;
       const f = baseFreq * rate;
 
       const carrier = ctx.createOscillator();
-      const harmonic = ctx.createOscillator();
-      const mod = ctx.createOscillator();
-      const modGain = ctx.createGain();
-      const harmGain = ctx.createGain();
+      const overtone = ctx.createOscillator();
+      const overGain = ctx.createGain();
       const noteGain = ctx.createGain();
 
-      carrier.type = 'sine';
+      carrier.type = 'triangle';
       carrier.frequency.setValueAtTime(f, t0);
 
-      harmonic.type = 'triangle';
-      harmonic.frequency.setValueAtTime(f * 2, t0);
-      harmGain.gain.setValueAtTime(0.24, t0);
-
-      mod.type = 'sine';
-      mod.frequency.setValueAtTime(f * 3.01, t0);
-      modGain.gain.setValueAtTime(f * 0.62, t0);
-      modGain.gain.exponentialRampToValueAtTime(1, t0 + 0.13);
+      overtone.type = 'sine';
+      overtone.frequency.setValueAtTime(f * 2, t0);
+      overGain.gain.setValueAtTime(0.28, t0);
 
       noteGain.gain.setValueAtTime(0.0001, t0);
-      noteGain.gain.linearRampToValueAtTime(idx === 3 ? 0.38 : 0.3, t0 + 0.01);
-      noteGain.gain.exponentialRampToValueAtTime(0.001, t0 + 0.45);
+      noteGain.gain.linearRampToValueAtTime(idx === 3 ? 0.42 : 0.3, t0 + 0.01);
+      noteGain.gain.exponentialRampToValueAtTime(0.001, t0 + 0.44);
 
-      mod.connect(modGain);
-      modGain.connect(carrier.frequency);
       carrier.connect(noteGain);
-      harmonic.connect(harmGain);
-      harmGain.connect(noteGain);
+      overtone.connect(overGain);
+      overGain.connect(noteGain);
       noteGain.connect(dryBus);
 
       const stopAt = t0 + 0.47;
-      mod.start(t0);
       carrier.start(t0);
-      harmonic.start(t0);
-      mod.stop(stopAt);
+      overtone.start(t0);
       carrier.stop(stopAt);
-      harmonic.stop(stopAt);
+      overtone.stop(stopAt);
 
-      this.trackIntroNode(mod);
-      this.trackIntroNode(modGain);
       this.trackIntroNode(carrier);
-      this.trackIntroNode(harmonic);
-      this.trackIntroNode(harmGain);
+      this.trackIntroNode(overtone);
+      this.trackIntroNode(overGain);
       this.trackIntroNode(noteGain);
     });
 
-    // Phase 2 (0.48s - 0.96s * tScale): Bouncy melodic chime hook (E6 -> D6 -> C6 -> G5)
-    const hookNotes = [1318.5, 1174.66, 1046.5, 783.99];
-    const hookTimes = [0.48, 0.62, 0.76, 0.9];
-    hookNotes.forEach((baseFreq, idx) => {
-      const t0 = now + hookTimes[idx] * tScale;
+    // Phase 2 (0.50s - 0.90s): Playful campus marimba turnaround (B5 -> A5 -> F#5)
+    const bounceNotes = [987.77, 880.0, 739.99];
+    const bounceTimes = [0.5, 0.64, 0.78];
+    bounceNotes.forEach((baseFreq, idx) => {
+      const t0 = now + bounceTimes[idx] * tScale;
       const f = baseFreq * rate;
-      const decay = idx === 3 ? 0.48 : 0.36;
+      const decay = 0.34;
 
-      const bodyOsc = ctx.createOscillator();
+      const woodOsc = ctx.createOscillator();
       const bellOsc = ctx.createOscillator();
       const bellGain = ctx.createGain();
       const noteGain = ctx.createGain();
 
-      bodyOsc.type = 'sine';
-      bodyOsc.frequency.setValueAtTime(f * 0.5, t0);
+      woodOsc.type = 'sine';
+      woodOsc.frequency.setValueAtTime(f * 0.5, t0);
 
       bellOsc.type = 'triangle';
       bellOsc.frequency.setValueAtTime(f, t0);
-      bellGain.gain.setValueAtTime(0.7, t0);
+      bellGain.gain.setValueAtTime(0.62, t0);
 
       noteGain.gain.setValueAtTime(0.0001, t0);
-      noteGain.gain.linearRampToValueAtTime(0.32, t0 + 0.012);
+      noteGain.gain.linearRampToValueAtTime(0.28, t0 + 0.012);
       noteGain.gain.exponentialRampToValueAtTime(0.001, t0 + decay);
 
-      bodyOsc.connect(noteGain);
+      woodOsc.connect(noteGain);
       bellOsc.connect(bellGain);
       bellGain.connect(noteGain);
       noteGain.connect(dryBus);
 
       const stopAt = t0 + decay + 0.03;
-      bodyOsc.start(t0);
+      woodOsc.start(t0);
       bellOsc.start(t0);
-      bodyOsc.stop(stopAt);
+      woodOsc.stop(stopAt);
       bellOsc.stop(stopAt);
 
-      this.trackIntroNode(bodyOsc);
+      this.trackIntroNode(woodOsc);
       this.trackIntroNode(bellOsc);
       this.trackIntroNode(bellGain);
       this.trackIntroNode(noteGain);
     });
 
-    // Phase 3 (1.06s - 2.30s * tScale): Iconic triumphant resolving shimmer chord
-    const chordStart = now + 1.06 * tScale;
-    const chordEnd = now + 2.3 * tScale;
-    const padEnd = now + 2.25 * tScale;
+    // Phase 3 (0.98s - 2.08s): Triumphant resolving D-major-9th campus chord
+    const chordStart = now + 0.98 * tScale;
+    const chordEnd = now + 2.08 * tScale;
+    const padEnd = now + 2.02 * tScale;
 
-    // Warm sub-bass root pad (C3 + C4 through 900Hz lowpass)
     const padLp = ctx.createBiquadFilter();
     padLp.type = 'lowpass';
-    padLp.frequency.setValueAtTime(900, chordStart);
+    padLp.frequency.setValueAtTime(950, chordStart);
     const padGain = ctx.createGain();
     padGain.gain.setValueAtTime(0.0001, chordStart);
-    padGain.gain.linearRampToValueAtTime(0.28, chordStart + 0.09);
+    padGain.gain.linearRampToValueAtTime(0.28, chordStart + 0.08);
     padGain.gain.exponentialRampToValueAtTime(0.0008, padEnd);
     padLp.connect(padGain);
     padGain.connect(dryBus);
     this.trackIntroNode(padLp);
     this.trackIntroNode(padGain);
 
-    [130.81, 261.63].forEach((baseFreq) => {
+    [146.83, 293.66].forEach((baseFreq) => {
       const osc = ctx.createOscillator();
       osc.type = 'triangle';
       osc.frequency.setValueAtTime(baseFreq * rate, chordStart);
@@ -524,12 +1144,11 @@ export class SoundEngine {
       this.trackIntroNode(osc);
     });
 
-    // Sparkling resolving chord with dual detuned chorus (±6 cents) + bell chime attack
-    const chordFreqs = [523.25, 783.99, 1046.5, 1318.5, 1567.98];
+    const chordFreqs = [587.33, 739.99, 880.0, 1174.66, 1318.51];
     chordFreqs.forEach((baseFreq, idx) => {
       const f = baseFreq * rate;
 
-      [-6, 6].forEach((detuneCents) => {
+      [-5, 5].forEach((detuneCents) => {
         const osc = ctx.createOscillator();
         const g = ctx.createGain();
         osc.type = 'triangle';
@@ -537,7 +1156,7 @@ export class SoundEngine {
         osc.detune.setValueAtTime(detuneCents, chordStart);
 
         g.gain.setValueAtTime(0.0001, chordStart);
-        g.gain.linearRampToValueAtTime(0.095, chordStart + 0.055);
+        g.gain.linearRampToValueAtTime(0.09, chordStart + 0.05);
         g.gain.exponentialRampToValueAtTime(0.0008, chordEnd);
 
         osc.connect(g);
@@ -548,18 +1167,17 @@ export class SoundEngine {
         this.trackIntroNode(g);
       });
 
-      // Bell chime attack accent on chord onset
       const chimeOsc = ctx.createOscillator();
       const chimeGain = ctx.createGain();
       chimeOsc.type = 'sine';
       chimeOsc.frequency.setValueAtTime(f, chordStart);
       chimeGain.gain.setValueAtTime(0.0001, chordStart);
-      chimeGain.gain.linearRampToValueAtTime(idx >= 3 ? 0.16 : 0.12, chordStart + 0.012);
-      chimeGain.gain.exponentialRampToValueAtTime(0.001, chordStart + 0.55);
+      chimeGain.gain.linearRampToValueAtTime(idx >= 3 ? 0.16 : 0.11, chordStart + 0.012);
+      chimeGain.gain.exponentialRampToValueAtTime(0.001, chordStart + 0.52);
       chimeOsc.connect(chimeGain);
       chimeGain.connect(dryBus);
       chimeOsc.start(chordStart);
-      chimeOsc.stop(chordStart + 0.58);
+      chimeOsc.stop(chordStart + 0.55);
       this.trackIntroNode(chimeOsc);
       this.trackIntroNode(chimeGain);
     });
@@ -784,7 +1402,29 @@ export class SoundEngine {
   }
 
   public playBite(): void {
-    this.tone(420, 260, 0.06, 'sawtooth', 0.04);
+    const nowMs = typeof performance !== 'undefined' ? performance.now() : Date.now();
+    const lastMs = this.sfxLastPlayed.get('__bite') ?? -Infinity;
+    if (nowMs - lastMs < 130) return;
+    this.sfxLastPlayed.set('__bite', nowMs);
+
+    const ctx = this.ensureCtx();
+    if (!ctx) return;
+    const now = ctx.currentTime;
+    const osc = ctx.createOscillator();
+    const lp = ctx.createBiquadFilter();
+    const gain = ctx.createGain();
+    osc.type = 'triangle';
+    osc.frequency.setValueAtTime(240, now);
+    osc.frequency.exponentialRampToValueAtTime(110, now + 0.05);
+    lp.type = 'lowpass';
+    lp.frequency.setValueAtTime(900, now);
+    gain.gain.setValueAtTime(0.035, now);
+    gain.gain.exponentialRampToValueAtTime(0.001, now + 0.05);
+    osc.connect(lp);
+    lp.connect(gain);
+    gain.connect(ctx.destination);
+    osc.start(now);
+    osc.stop(now + 0.055);
   }
 
   public playCrown(): void {

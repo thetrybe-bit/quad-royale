@@ -6,13 +6,15 @@ import {
   DEFAULT_DECK,
   WEAK_WILD_DOG_STATS
 } from '../shared/cards.js';
-import { TICK_DT, TOWER_TEMPLATES_SIDE_0 } from '../shared/constants.js';
+import { ARENA_WIDTH, TICK_DT, TOWER_TEMPLATES_SIDE_0 } from '../shared/constants.js';
 import type {
   CardDef,
   CardId,
   ClientMessage,
   GameStateSnapshot,
-  ServerMessage
+  ServerMessage,
+  Side,
+  TowerRole
 } from '../shared/types.js';
 import { SoundEngine } from './audio.js';
 import { svgIcon } from './icons.js';
@@ -36,7 +38,7 @@ const SPLASH_TIPS: string[] = [
   '舞王僵尸落地就会召唤 3 只削弱野狗',
   '社团侦察机飞过河道可自动反隐排雷',
   '电磁脉冲弹即使看不见地刺也能盲扫排雷',
-  '提示：把 jingle.mp3 和 bark.mp3 放进 public/audio/intro/ 即可替换开机配音'
+  '野狗血薄但攻速极快，适合低费拉扯与切后排'
 ];
 
 interface HandSlotDom {
@@ -134,10 +136,21 @@ class GameClient {
   private selectedSlot: number | null = null;
   private preview: DeployPreview | null = null;
   private seenVfxIds = new Set<string>();
+  private prevTowerAttackAnim = new Map<string, number>();
+  private trackedTowerShots = new Map<
+    string,
+    { role: TowerRole; owner: Side; lastProgress: number; targetX: number }
+  >();
   private lastMode: 'bot' | 'quick' | 'room' = 'bot';
   private currentMatchMode: 'bot' | 'pvp' = 'bot';
   private localInfiniteElixir = this.loadInfiniteElixirPref();
   private lanUrls: string[] = [];
+  private resolvedLanUrl = '';
+  private wsConnected = false;
+  private apiReachable = false;
+  private sessionId = this.loadOrCreateSessionId();
+  private inActiveMatch = false;
+  private reconnectTimer: ReturnType<typeof setTimeout> | null = null;
 
   // Offline 3D Map Showcase / Turret Attack Preview Sandbox
   private previewMode = false;
@@ -192,7 +205,15 @@ class GameClient {
   private battleAvgCostEl = document.getElementById('battle-avg-cost')!;
   private battleDeckStripEl = document.getElementById('battle-deck-strip')!;
   private inspectorEl = document.getElementById('card-inspector')!;
-  private lanBannerEl = document.getElementById('lan-banner')!;
+  private onlineStatusPillEl = document.getElementById('online-status-pill')!;
+  private onlineStatusTextEl = document.getElementById('online-status-text')!;
+  private arenaTitleEl = document.getElementById('arena-title')!;
+  private devPanelOverlayEl = document.getElementById('dev-panel-overlay')!;
+  private devPanelBtn = document.getElementById('btn-dev-panel') as HTMLButtonElement;
+  private closeDevPanelBtn = document.getElementById('btn-close-dev-panel') as HTMLButtonElement;
+  private devLanStatusEl = document.getElementById('dev-lan-status')!;
+  private devLanUrlEl = document.getElementById('dev-lan-url')!;
+  private copyLanBtn = document.getElementById('btn-copy-lan') as HTMLButtonElement;
   private splashOverlayEl = document.getElementById('splash-overlay')!;
   private splashGateEl = document.getElementById('splash-gate')!;
   private splashStageLogoEl = document.getElementById('splash-stage-logo')!;
@@ -200,7 +221,7 @@ class GameClient {
   private splashProgressFillEl = document.getElementById('splash-progress-fill')!;
   private splashProgressPctEl = document.getElementById('splash-progress-pct')!;
   private splashTipEl = document.getElementById('splash-tip')!;
-  private splashSkipBtn = document.getElementById('btn-splash-skip') as HTMLButtonElement;
+  private lobbyBgmBtn = document.getElementById('btn-lobby-bgm') as HTMLButtonElement;
   private replaySplashBtn = document.getElementById('btn-replay-splash') as HTMLButtonElement;
 
   constructor() {
@@ -239,6 +260,7 @@ class GameClient {
 
     this.initHandSlots();
     this.syncInfiniteToggleUi();
+    this.syncOnlineStatus();
     this.bindUI();
     void this.initSplash();
     this.renderDeckBuilder();
@@ -398,7 +420,49 @@ class GameClient {
     });
 
     document.getElementById('btn-preview-3d')!.addEventListener('click', () => {
+      this.closeDevPanel();
       this.startPreviewMode();
+    });
+
+    this.devPanelBtn.addEventListener('click', () => {
+      this.openDevPanel();
+    });
+
+    this.closeDevPanelBtn.addEventListener('click', () => {
+      this.closeDevPanel();
+    });
+
+    this.devPanelOverlayEl.addEventListener('click', (e) => {
+      if (e.target === this.devPanelOverlayEl) {
+        this.closeDevPanel();
+      }
+    });
+
+    window.addEventListener('keydown', (e) => {
+      if (e.key === 'Escape' && !this.devPanelOverlayEl.classList.contains('hidden')) {
+        this.closeDevPanel();
+      }
+    });
+
+    this.bindArenaTitleLongPress();
+
+    this.copyLanBtn.addEventListener('click', () => {
+      const targetUrl = this.resolvedLanUrl || window.location.origin;
+      if (navigator.clipboard?.writeText) {
+        void navigator.clipboard
+          .writeText(targetUrl)
+          .then(() => this.showToast('已复制局域网地址'))
+          .catch(() => this.showToast(`请手动复制：${targetUrl}`));
+      } else {
+        this.showToast(`局域网地址：${targetUrl}`);
+      }
+    });
+
+    document.addEventListener('click', (e) => {
+      const target = e.target as HTMLElement | null;
+      if (!target?.closest('.deck-card')) {
+        this.clearBattleCardLift();
+      }
     });
 
     document.getElementById('btn-preview-fire')!.addEventListener('click', () => {
@@ -407,6 +471,10 @@ class GameClient {
 
     document.getElementById('btn-preview-reset')!.addEventListener('click', () => {
       this.renderer.resetPreviewCamera();
+    });
+
+    document.querySelector<HTMLImageElement>('.arena-hero-art')?.addEventListener('error', (e) => {
+      (e.currentTarget as HTMLImageElement).classList.add('hidden');
     });
 
     document.getElementById('btn-preview-back')!.addEventListener('click', () => {
@@ -463,12 +531,22 @@ class GameClient {
       this.switchLobbyTab('deck');
     });
 
-    document.getElementById('mute-btn')!.addEventListener('click', (e) => {
-      this.sound.muted = !this.sound.muted;
-      (e.currentTarget as HTMLButtonElement).innerHTML = svgIcon(
-        this.sound.muted ? 'volumeOff' : 'volumeOn'
-      );
+    document.getElementById('mute-btn')!.addEventListener('click', () => {
+      this.sound.setMuted(!this.sound.muted);
+      this.syncAudioButtons();
     });
+
+    this.lobbyBgmBtn.addEventListener('click', () => {
+      if (this.sound.muted) {
+        this.sound.setMuted(false);
+        this.sound.setBgmMuted(false);
+      } else {
+        this.sound.setBgmMuted(!this.sound.bgmMuted);
+      }
+      this.syncAudioButtons();
+    });
+
+    this.syncAudioButtons();
 
     document.getElementById('leave-btn')!.addEventListener('click', () => {
       this.send({ type: 'LEAVE_ROOM' });
@@ -478,10 +556,6 @@ class GameClient {
     document.getElementById('btn-back-lobby')!.addEventListener('click', () => {
       this.send({ type: 'LEAVE_ROOM' });
       this.returnToLobby();
-    });
-
-    this.splashSkipBtn.addEventListener('click', () => {
-      this.finishSplash(true);
     });
 
     this.replaySplashBtn.addEventListener('click', () => {
@@ -501,6 +575,17 @@ class GameClient {
     });
   }
 
+  private syncAudioButtons(): void {
+    const muteBtn = document.getElementById('mute-btn');
+    if (muteBtn) {
+      muteBtn.innerHTML = svgIcon(this.sound.muted ? 'volumeOff' : 'volumeOn');
+    }
+    const bgmOff = this.sound.muted || this.sound.bgmMuted;
+    this.lobbyBgmBtn.classList.toggle('is-muted', bgmOff);
+    this.lobbyBgmBtn.setAttribute('aria-pressed', String(!bgmOff));
+    this.lobbyBgmBtn.innerHTML = `${svgIcon(bgmOff ? 'volumeOff' : 'volumeOn')}<span>${bgmOff ? '静音' : '音乐'}</span>`;
+  }
+
   private clearSplashTimers(): void {
     for (const timer of this.splashTimers) {
       clearTimeout(timer);
@@ -517,7 +602,6 @@ class GameClient {
     this.splashOverlayEl.classList.remove('hidden', 'exiting');
     this.splashStageLogoEl.classList.add('hidden');
     this.splashStageLoadingEl.classList.add('hidden');
-    this.splashSkipBtn.classList.add('hidden');
 
     const unlocked = await this.sound.unlockAudio();
     if (unlocked) {
@@ -549,44 +633,54 @@ class GameClient {
     const runId = ++this.splashRunId;
     this.clearSplashTimers();
     this.splashActive = true;
+    this.sound.stopBgm(220, true);
 
     this.splashGateEl.classList.add('hidden');
-    this.splashSkipBtn.classList.add('hidden');
     this.splashOverlayEl.classList.remove('hidden', 'exiting');
 
     this.splashStageLoadingEl.classList.add('hidden');
-    this.splashStageLoadingEl.classList.remove('active');
+    this.splashStageLoadingEl.classList.remove('active', 'bark-accent');
     this.splashProgressFillEl.style.width = '0%';
     this.splashProgressPctEl.textContent = '0%';
     this.splashTipEl.textContent = SPLASH_TIPS[Math.floor(Math.random() * SPLASH_TIPS.length)];
 
-    this.splashStageLogoEl.classList.remove('hidden', 'active', 'fade-out');
+    this.splashStageLogoEl.classList.remove('hidden', 'active', 'blackout', 'fade-out');
 
-    const info = await this.sound.playSplashIntro({ forceReload });
+    const info = await this.sound.playSplashIntro({
+      forceReload,
+      onBarkTrigger: () => {
+        if (this.splashRunId !== runId || !this.splashActive) return;
+        this.splashStageLoadingEl.classList.add('bark-accent');
+      }
+    });
 
     if (this.splashRunId !== runId || !this.splashActive) return;
 
+    this.splashStageLogoEl.style.setProperty('--beat-scale', String(info.beatScale));
     void this.splashStageLogoEl.offsetWidth;
     this.splashStageLogoEl.classList.add('active');
 
+    const blackoutMs = Math.max(900, info.stage1CutMs - 260);
     this.scheduleSplashTimer(() => {
       if (this.splashRunId !== runId || !this.splashActive) return;
-      this.splashSkipBtn.classList.remove('hidden');
-    }, 550);
+      this.splashStageLogoEl.classList.add('blackout');
+    }, blackoutMs);
 
-    const loadingStartMs = info.stage1DurationMs;
+    const cutMs = info.stage1CutMs;
+    const loadSpan = Math.max(1200, info.totalDurationMs - cutMs);
     this.scheduleSplashTimer(() => {
       if (this.splashRunId !== runId || !this.splashActive) return;
-      this.splashStageLogoEl.classList.add('fade-out');
+      this.splashStageLogoEl.classList.add('hidden');
       this.splashStageLoadingEl.classList.remove('hidden');
       void this.splashStageLoadingEl.offsetWidth;
       this.splashStageLoadingEl.classList.add('active');
 
       const steps: Array<[number, number]> = [
-        [40, 22],
-        [360, 56],
-        [740, 86],
-        [1120, 100]
+        [30, 16],
+        [Math.round(loadSpan * 0.22), 48],
+        [Math.round(loadSpan * 0.46), 76],
+        [Math.round(loadSpan * 0.68), 92],
+        [Math.round(loadSpan * 0.88), 100]
       ];
       for (const [delay, pct] of steps) {
         this.scheduleSplashTimer(() => {
@@ -595,40 +689,51 @@ class GameClient {
           this.splashProgressPctEl.textContent = `${pct}%`;
         }, delay);
       }
-    }, loadingStartMs);
-
-    this.scheduleSplashTimer(() => {
-      if (this.splashRunId !== runId || !this.splashActive) return;
-      this.splashStageLogoEl.classList.add('hidden');
-    }, loadingStartMs + 360);
+    }, cutMs);
 
     this.scheduleSplashTimer(() => {
       if (this.splashRunId !== runId || !this.splashActive) return;
       this.finishSplash(false);
-    }, loadingStartMs + 1420);
+    }, info.totalDurationMs);
   }
 
-  private finishSplash(immediate = false): void {
+  private finishSplash(stopAudio = false): void {
     if (!this.splashActive && this.splashOverlayEl.classList.contains('hidden')) return;
     this.splashRunId++;
     this.splashActive = false;
     this.clearSplashTimers();
-    this.sound.stopSplashIntro();
-    this.splashSkipBtn.classList.add('hidden');
+    if (stopAudio) {
+      this.sound.stopSplashIntro();
+    }
+    if (!this.lobbyOverlay.classList.contains('hidden')) {
+      void this.sound.playBgm('lobby', { fadeInMs: 900 });
+    }
+    void this.sound.preloadSfx();
     this.splashOverlayEl.classList.add('exiting');
-    const exitDelay = immediate ? 180 : 360;
     setTimeout(() => {
       if (this.splashActive) return;
       this.splashOverlayEl.classList.add('hidden');
       this.splashOverlayEl.classList.remove('exiting');
-    }, exitDelay);
+    }, 360);
+  }
+
+  private resetCombatAudioState(): void {
+    this.seenVfxIds.clear();
+    this.prevTowerAttackAnim.clear();
+    this.trackedTowerShots.clear();
+  }
+
+  private arenaXToPan(x: number, mySide: Side): number {
+    const norm = ((x / ARENA_WIDTH) * 2 - 1) * (mySide === 0 ? 1 : -1);
+    return Math.max(-0.42, Math.min(0.42, norm * 0.42));
   }
 
   private startPreviewMode(): void {
     this.previewMode = true;
     this.selectedSlot = null;
     this.preview = null;
-    this.seenVfxIds.clear();
+    this.resetCombatAudioState();
+    void this.sound.preloadSfx();
     this.renderer.resetMatchState();
     this.renderer.setMySide(0);
     this.renderer.setPreviewOrbit(true);
@@ -650,6 +755,7 @@ class GameClient {
       if (!this.previewEngine) return;
       this.previewEngine.step(TICK_DT);
       this.snapshot = this.previewEngine.getSnapshot(0);
+      this.triggerVfxAudio(this.snapshot);
     }, 50);
   }
 
@@ -675,6 +781,7 @@ class GameClient {
   private stopPreviewMode(): void {
     this.previewMode = false;
     this.previewEngine = null;
+    this.resetCombatAudioState();
     if (this.previewTickTimer) {
       clearInterval(this.previewTickTimer);
       this.previewTickTimer = null;
@@ -733,10 +840,31 @@ class GameClient {
     this.battleDeckStripEl.innerHTML = '';
     for (const id of this.deck) {
       const card = CARD_DEFS[id];
-      const mini = document.createElement('div');
-      mini.className = 'mini-strip-card';
-      mini.innerHTML = `<span class="mini-strip-cost">${card.cost}</span><img src="${cardArtUrl(id)}" alt="${card.name}" />`;
-      this.battleDeckStripEl.appendChild(mini);
+      const cardBtn = document.createElement('button');
+      cardBtn.type = 'button';
+      cardBtn.className = `deck-card rarity-${card.rarity}`;
+      cardBtn.dataset.cardId = card.id;
+      cardBtn.setAttribute('aria-label', `${card.name}，${card.cost}圣水`);
+      cardBtn.innerHTML = `
+        ${this.buildElixirDropBadgeHtml(card.cost)}
+        <div class="deck-card-frame">
+          <div class="deck-card-art">
+            <img src="${cardArtUrl(id)}" alt="${card.name}" />
+          </div>
+          <div class="deck-card-footer">
+            <span class="deck-card-name">${card.name}</span>
+          </div>
+        </div>
+      `;
+      cardBtn.addEventListener('click', (e) => {
+        e.stopPropagation();
+        const alreadyLifted = cardBtn.classList.contains('card-lifted');
+        this.clearBattleCardLift();
+        if (!alreadyLifted) {
+          cardBtn.classList.add('card-lifted');
+        }
+      });
+      this.battleDeckStripEl.appendChild(cardBtn);
     }
 
     this.deckGridEl.innerHTML = '';
@@ -746,7 +874,7 @@ class GameClient {
       const active = this.deck.includes(id);
       const item = document.createElement('button');
       item.type = 'button';
-      item.className = `deck-item${active ? ' selected' : ''}`;
+      item.className = `deck-item rarity-${card.rarity}${active ? ' selected' : ''}`;
       item.dataset.kind = card.kind;
       item.innerHTML = `
         <div class="deck-item-thumb">
@@ -797,7 +925,7 @@ class GameClient {
     for (const id of ALL_CARD_IDS) {
       const card = CARD_DEFS[id];
       const row = document.createElement('div');
-      row.className = 'ency-item';
+      row.className = `ency-item rarity-${card.rarity}`;
       row.innerHTML = `
         <img src="${cardArtUrl(id)}" alt="${card.name}" />
         <div class="ency-item-body">
@@ -866,24 +994,60 @@ class GameClient {
   private async fetchLanInfo(): Promise<void> {
     try {
       const res = await fetch('/api/info');
-      if (!res.ok) return;
+      if (!res.ok) {
+        this.apiReachable = false;
+        this.syncOnlineStatus();
+        return;
+      }
       const data = (await res.json()) as { lanUrls: string[]; port: number };
       this.lanUrls = data.lanUrls ?? [];
-      if (this.lanUrls.length > 0) {
-        this.lanBannerEl.innerHTML = `<span class="lan-dot" aria-hidden="true"></span><span>局域网联机就绪 · ${this.lanUrls[0]}</span>`;
-      } else {
-        this.lanBannerEl.innerHTML = `<span class="lan-dot" aria-hidden="true"></span><span>本机服务运行中 · http://localhost:${data.port}</span>`;
-      }
+      this.apiReachable = true;
+      this.resolvedLanUrl =
+        this.lanUrls.length > 0 ? this.lanUrls[0] : `http://localhost:${data.port}`;
+      this.devLanStatusEl.textContent =
+        this.lanUrls.length > 0 ? '局域网联机就绪' : '本机服务运行中';
+      this.devLanUrlEl.textContent = this.resolvedLanUrl;
+      this.syncOnlineStatus();
     } catch {
-      this.lanBannerEl.innerHTML = `<span class="lan-dot" aria-hidden="true"></span><span>本地开发模式（等待服务端连接）</span>`;
+      this.apiReachable = false;
+      this.resolvedLanUrl = window.location.origin;
+      this.devLanStatusEl.textContent = '本地开发模式（等待服务端连接）';
+      this.devLanUrlEl.textContent = this.resolvedLanUrl;
+      this.syncOnlineStatus();
+    }
+  }
+
+  private loadOrCreateSessionId(): string {
+    const key = 'campus_royale_session_id';
+    try {
+      const existing = window.sessionStorage.getItem(key);
+      if (existing && existing.trim()) return existing;
+      const generated =
+        typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
+          ? crypto.randomUUID()
+          : `sess_${Date.now()}_${Math.random().toString(36).slice(2, 10)}`;
+      window.sessionStorage.setItem(key, generated);
+      return generated;
+    } catch {
+      return `sess_${Date.now()}_${Math.random().toString(36).slice(2, 10)}`;
     }
   }
 
   private connectWs(): void {
+    if (this.reconnectTimer) {
+      clearTimeout(this.reconnectTimer);
+      this.reconnectTimer = null;
+    }
     const proto = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
     const url = `${proto}//${window.location.host}/ws`;
     const ws = new WebSocket(url);
     this.ws = ws;
+
+    ws.onopen = () => {
+      this.wsConnected = true;
+      this.syncOnlineStatus();
+      this.send({ type: 'HELLO', sessionId: this.sessionId });
+    };
 
     ws.onmessage = (ev) => {
       const msg = JSON.parse(ev.data) as ServerMessage;
@@ -891,8 +1055,89 @@ class GameClient {
     };
 
     ws.onclose = () => {
-      setTimeout(() => this.connectWs(), 1500);
+      this.wsConnected = false;
+      this.syncOnlineStatus();
+      if (this.inActiveMatch) {
+        this.showToast('网络断开，正在尝试重连对局…');
+      }
+      if (!this.reconnectTimer) {
+        this.reconnectTimer = setTimeout(() => {
+          this.reconnectTimer = null;
+          this.connectWs();
+        }, 1500);
+      }
     };
+  }
+
+  private openDevPanel(): void {
+    this.devPanelOverlayEl.classList.remove('hidden');
+  }
+
+  private closeDevPanel(): void {
+    this.devPanelOverlayEl.classList.add('hidden');
+  }
+
+  private syncOnlineStatus(): void {
+    const online = this.wsConnected || this.apiReachable;
+    this.onlineStatusPillEl.classList.toggle('is-online', online);
+    this.onlineStatusPillEl.classList.toggle('is-offline', !online);
+    this.onlineStatusTextEl.textContent = online ? '在线' : '离线';
+  }
+
+  private clearBattleCardLift(): void {
+    this.battleDeckStripEl
+      .querySelectorAll<HTMLElement>('.deck-card.card-lifted')
+      .forEach((el) => el.classList.remove('card-lifted'));
+  }
+
+  private buildElixirDropBadgeHtml(cost: number): string {
+    return `
+      <span class="elixir-drop-badge" aria-hidden="true">
+        <svg viewBox="0 0 24 30">
+          <path d="M12 1.5C12 1.5 2.5 12.2 2.5 19a9.5 9.5 0 0 0 19 0C21.5 12.2 12 1.5 12 1.5Z" fill="url(#elixir-drop-grad)" stroke="#42076B" stroke-width="2" stroke-linejoin="round"/>
+          <path d="M8.5 15.5c-.9 1.6-1 3.7-.1 5.2" stroke="rgba(255,255,255,0.72)" stroke-width="2" stroke-linecap="round" fill="none"/>
+        </svg>
+        <span class="elixir-drop-num">${cost}</span>
+      </span>
+    `;
+  }
+
+  private bindArenaTitleLongPress(): void {
+    let timer: ReturnType<typeof setTimeout> | null = null;
+    let startX = 0;
+    let startY = 0;
+
+    const cancel = (): void => {
+      if (timer) {
+        clearTimeout(timer);
+        timer = null;
+      }
+    };
+
+    this.arenaTitleEl.addEventListener('pointerdown', (e) => {
+      if (e.button !== 0 && e.pointerType === 'mouse') return;
+      cancel();
+      startX = e.clientX;
+      startY = e.clientY;
+      timer = setTimeout(() => {
+        timer = null;
+        this.openDevPanel();
+      }, 550);
+    });
+
+    this.arenaTitleEl.addEventListener('pointermove', (e) => {
+      if (!timer) return;
+      if (Math.hypot(e.clientX - startX, e.clientY - startY) > 10) {
+        cancel();
+      }
+    });
+
+    this.arenaTitleEl.addEventListener('pointerup', cancel);
+    this.arenaTitleEl.addEventListener('pointercancel', cancel);
+    this.arenaTitleEl.addEventListener('pointerleave', cancel);
+    this.arenaTitleEl.addEventListener('contextmenu', (e) => {
+      e.preventDefault();
+    });
   }
 
   private send(msg: ClientMessage): void {
@@ -905,6 +1150,26 @@ class GameClient {
 
   private handleServerMessage(msg: ServerMessage): void {
     switch (msg.type) {
+      case 'SESSION_READY': {
+        this.sessionId = msg.sessionId;
+        if (!msg.resumed && this.inActiveMatch) {
+          this.inActiveMatch = false;
+          this.showToast('对局已结束，已返回大厅');
+          this.returnToLobby();
+        }
+        break;
+      }
+      case 'OPPONENT_STATUS': {
+        if (!msg.connected) {
+          this.showEventBanner(
+            `对手网络波动，等待重连（${msg.graceSeconds ?? 18}秒）`,
+            false
+          );
+        } else {
+          this.showToast('对手已重新连接');
+        }
+        break;
+      }
       case 'ROOM_CREATED': {
         const codeEl = document.getElementById('waiting-room-code')!;
         codeEl.textContent = msg.roomCode;
@@ -912,6 +1177,7 @@ class GameClient {
         break;
       }
       case 'MATCH_WAITING': {
+        this.closeDevPanel();
         this.lobbyOverlay.classList.add('hidden');
         this.waitingOverlay.classList.remove('hidden');
         const title = document.getElementById('waiting-title')!;
@@ -929,12 +1195,31 @@ class GameClient {
         break;
       }
       case 'MATCH_STARTED': {
+        this.closeDevPanel();
         this.stopPreviewMode();
+        this.inActiveMatch = true;
         this.currentMatchMode = msg.mode;
+        void this.sound.preloadSfx();
+        this.renderer.setMySide(msg.mySide);
+        this.lobbyOverlay.classList.add('hidden');
+        this.waitingOverlay.classList.add('hidden');
+        this.resultOverlay.classList.add('hidden');
+        this.hudTop.classList.remove('hidden');
+        this.hudBottom.classList.remove('hidden');
+        this.matchInfiniteBtn.classList.toggle('hidden', msg.mode !== 'bot');
+        this.syncInfiniteToggleUi();
+        this.renderer.resize();
+
+        if (msg.resumed) {
+          this.showToast('已恢复对局连接');
+          void this.sound.playBgm('battle', { fadeInMs: 350, resumeCurrent: true });
+          break;
+        }
+
         this.snapshot = null;
         this.selectedSlot = null;
         this.preview = null;
-        this.seenVfxIds.clear();
+        this.resetCombatAudioState();
         this.prevMyCrowns = 0;
         this.prevEnemyCrowns = 0;
         this.prevElixirFloor = -1;
@@ -946,21 +1231,13 @@ class GameClient {
           dom.affordable = false;
         }
         this.renderer.resetMatchState();
-        this.renderer.setMySide(msg.mySide);
-        this.lobbyOverlay.classList.add('hidden');
-        this.waitingOverlay.classList.add('hidden');
-        this.resultOverlay.classList.add('hidden');
-        this.hudTop.classList.remove('hidden');
-        this.hudBottom.classList.remove('hidden');
-        this.matchInfiniteBtn.classList.toggle('hidden', msg.mode !== 'bot');
-        this.syncInfiniteToggleUi();
-        this.renderer.resize();
         this.showEventBanner(
           msg.mode === 'bot' && this.localInfiniteElixir
             ? '1阶 · 摩登都市校园 — 无限圣水开战!'
             : '1阶 · 摩登都市校园 — 开战!',
           false
         );
+        void this.sound.playBgm('battle', { fadeInMs: 500, fadeOutMs: 450, restart: true });
         break;
       }
       case 'STATE_SNAPSHOT': {
@@ -974,6 +1251,7 @@ class GameClient {
         break;
       }
       case 'MATCH_ENDED': {
+        this.inActiveMatch = false;
         const mySide = this.snapshot?.mySide ?? 0;
         const badge = document.getElementById('result-badge')!;
         const title = document.getElementById('result-title')!;
@@ -985,12 +1263,16 @@ class GameClient {
           badge.className = 'result-badge draw';
           badge.textContent = '平局';
           title.textContent = msg.reason || '势均力敌 · 平局收场';
-          this.sound.playEnd(false);
+          void this.sound.playBgm('lose', { fadeInMs: 100, fadeOutMs: 300, restart: true }).then((played) => {
+            if (!played) this.sound.playEnd(false);
+          });
         } else if (msg.winner === mySide) {
           badge.className = 'result-badge win';
           badge.textContent = '胜利';
           title.textContent = msg.reason;
-          this.sound.playEnd(true);
+          void this.sound.playBgm('win', { fadeInMs: 100, fadeOutMs: 300, restart: true }).then((played) => {
+            if (!played) this.sound.playEnd(true);
+          });
         } else {
           badge.className = 'result-badge lose';
           badge.textContent = '惜败';
@@ -1000,7 +1282,9 @@ class GameClient {
               : msg.reason.includes('皇冠')
                 ? '皇冠数量落后 · 对局结束'
                 : msg.reason;
-          this.sound.playEnd(false);
+          void this.sound.playBgm('lose', { fadeInMs: 100, fadeOutMs: 300, restart: true }).then((played) => {
+            if (!played) this.sound.playEnd(false);
+          });
         }
         crowns.innerHTML = `<span class="rc-side blue">我方 ${myC}</span><span class="rc-sep">:</span><span class="rc-side red">${enemyC} 对手</span>`;
         this.resultOverlay.classList.remove('hidden');
@@ -1025,6 +1309,58 @@ class GameClient {
     }
     if (this.seenVfxIds.size > 400) {
       this.seenVfxIds.clear();
+    }
+
+    // Tower cannon firing detection
+    for (const t of snap.towers) {
+      const prev = this.prevTowerAttackAnim.get(t.id) ?? 0;
+      if (!t.destroyed && t.attackAnim > prev + 0.05) {
+        this.sound.playTowerFire(t.role, {
+          pan: this.arenaXToPan(t.x, snap.mySide),
+          isMine: t.owner === snap.mySide
+        });
+      }
+      this.prevTowerAttackAnim.set(t.id, t.attackAnim);
+    }
+
+    // Tower cannonball impact detection
+    const activeShotIds = new Set<string>();
+    for (const p of snap.projectiles) {
+      if (p.style !== 'tower_shot') continue;
+      activeShotIds.add(p.id);
+      const tracked = this.trackedTowerShots.get(p.id);
+      if (!tracked) {
+        let role: TowerRole = 'princess_left';
+        let bestDist = Infinity;
+        for (const t of snap.towers) {
+          if (t.owner !== p.owner || t.destroyed) continue;
+          const d = Math.hypot(t.x - p.x, t.y - p.y);
+          if (d < bestDist) {
+            bestDist = d;
+            role = t.role;
+          }
+        }
+        this.trackedTowerShots.set(p.id, {
+          role,
+          owner: p.owner,
+          lastProgress: p.progress,
+          targetX: p.targetX
+        });
+      } else {
+        tracked.lastProgress = p.progress;
+        tracked.targetX = p.targetX;
+      }
+    }
+    for (const [id, shot] of this.trackedTowerShots.entries()) {
+      if (!activeShotIds.has(id)) {
+        this.trackedTowerShots.delete(id);
+        if (shot.lastProgress >= 0.4) {
+          this.sound.playTowerHit(shot.role, {
+            pan: this.arenaXToPan(shot.targetX, snap.mySide),
+            isMine: shot.owner === snap.mySide
+          });
+        }
+      }
     }
   }
 
@@ -1060,6 +1396,7 @@ class GameClient {
       if (!this.announcedOvertime) {
         this.announcedOvertime = true;
         this.showEventBanner('加时赛 · 突然死亡', true);
+        void this.sound.playBgm('overtime', { fadeInMs: 400, fadeOutMs: 350, keepCurrentIfMissing: true });
       }
     } else if (snap.doubleElixir) {
       this.phasePill.textContent = '双倍 ×2';
@@ -1069,6 +1406,7 @@ class GameClient {
       if (!this.announcedDouble) {
         this.announcedDouble = true;
         this.showEventBanner('最后 1 分钟 · 双倍圣水 ×2', false);
+        void this.sound.playBgm('overtime', { fadeInMs: 400, fadeOutMs: 350, keepCurrentIfMissing: true });
       }
     } else {
       this.phasePill.classList.add('hidden');
@@ -1190,7 +1528,9 @@ class GameClient {
   }
 
   private returnToLobby(): void {
+    this.inActiveMatch = false;
     this.stopPreviewMode();
+    this.resetCombatAudioState();
     const showcase = new GameEngine(DEFAULT_DECK, DEFAULT_DECK, { skipShuffle: true });
     this.snapshot = showcase.getSnapshot(0);
     this.selectedSlot = null;
@@ -1202,9 +1542,11 @@ class GameClient {
     this.matchInfiniteBtn.classList.add('hidden');
     this.waitingOverlay.classList.add('hidden');
     this.resultOverlay.classList.add('hidden');
+    this.closeDevPanel();
     this.lobbyOverlay.classList.remove('hidden');
     this.renderer.resetMatchState();
     this.renderer.resize();
+    void this.sound.playBgm('lobby', { fadeInMs: 700, fadeOutMs: 350 });
   }
 
   private showToast(msg: string): void {

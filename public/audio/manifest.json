@@ -15,5 +15,65 @@
       "trimStart": 0,
       "trimEnd": null
     }
+  },
+  "bgm": {
+    "lobby": {
+      "src": [
+        "/audio/bgm/lobby.mp3",
+        "/audio/bgm/lobby_2.mp3"
+      ],
+      "volume": 0.42,
+      "loop": true
+    },
+    "battle": {
+      "src": "/audio/bgm/battle.mp3",
+      "volume": 0.40,
+      "loop": true
+    },
+    "overtime": {
+      "src": "/audio/bgm/overtime.mp3",
+      "volume": 0.46,
+      "loop": true
+    },
+    "win": {
+      "src": "/audio/bgm/win.mp3",
+      "volume": 0.55,
+      "loop": false
+    },
+    "lose": {
+      "src": "/audio/bgm/lose.mp3",
+      "volume": 0.50,
+      "loop": false
+    }
+  },
+  "sfx": {
+    "princess_fire": {
+      "src": "/audio/sfx/towers/princess_fire.mp3",
+      "volume": 0.62,
+      "pitchSemitones": 1.0,
+      "pitchJitter": 0.65,
+      "cooldownMs": 70
+    },
+    "princess_hit": {
+      "src": "/audio/sfx/towers/princess_hit.mp3",
+      "volume": 0.44,
+      "pitchSemitones": 0.5,
+      "pitchJitter": 0.8,
+      "cooldownMs": 60
+    },
+    "king_fire": {
+      "src": "/audio/sfx/towers/princess_fire.mp3",
+      "volume": 0.76,
+      "pitchSemitones": -3.5,
+      "pitchJitter": 0.5,
+      "cooldownMs": 90
+    },
+    "king_hit": {
+      "src": "/audio/sfx/towers/princess_hit.mp3",
+      "volume": 0.56,
+      "pitchSemitones": -3.0,
+      "pitchJitter": 0.6,
+      "cooldownMs": 70
+    }
   }
 }

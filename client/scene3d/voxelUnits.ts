@@ -1,6 +1,7 @@
 import * as THREE from 'three';
 import type { Side, TrapSnapshot, UnitKind, UnitSnapshot } from '../../shared/types.js';
 import {
+  disposeLoadedJointRig,
   getCachedModelSync,
   instantiateCustomModel,
   tryLoadCustomModel,
@@ -36,6 +37,9 @@ export class VoxelUnitRig {
   private bodyGroup = new THREE.Group();
   private proceduralGroup = new THREE.Group();
   private glbRig: LoadedJointRig | null = null;
+  private disposed = false;
+  private ownedGeos: THREE.BufferGeometry[] = [];
+  private ownedMats: THREE.Material[] = [];
 
   private headPivot = new THREE.Group();
   private jawPivot = new THREE.Group();
@@ -97,6 +101,8 @@ export class VoxelUnitRig {
       opacity: 0.62,
       side: THREE.DoubleSide
     });
+    this.ownedGeos.push(ringGeo);
+    this.ownedMats.push(ringMat);
     const ringMesh = new THREE.Mesh(ringGeo, ringMat);
     ringMesh.position.y = 0.065;
     this.group.add(ringMesh);
@@ -136,10 +142,10 @@ export class VoxelUnitRig {
     // Stun halo stays visible regardless of procedural vs custom GLB
     const stunGeo = new THREE.RingGeometry(unit.radius * 0.65, unit.radius * 0.82, 20);
     stunGeo.rotateX(-Math.PI / 2);
-    this.stunRing = new THREE.Mesh(
-      stunGeo,
-      new THREE.MeshBasicMaterial({ color: PALETTE.purpleEmp, side: THREE.DoubleSide })
-    );
+    const stunMat = new THREE.MeshBasicMaterial({ color: PALETTE.purpleEmp, side: THREE.DoubleSide });
+    this.ownedGeos.push(stunGeo);
+    this.ownedMats.push(stunMat);
+    this.stunRing = new THREE.Mesh(stunGeo, stunMat);
     this.stunRing.position.y = 1.4;
     this.stunRing.visible = false;
     this.bodyGroup.add(this.stunRing);
@@ -152,13 +158,13 @@ export class VoxelUnitRig {
       this.attachGlb(cached);
     } else {
       void tryLoadCustomModel(unit.kind).then((tpl) => {
-        if (tpl) this.attachGlb(tpl);
+        if (tpl && !this.disposed) this.attachGlb(tpl);
       });
     }
   }
 
   private attachGlb(template: THREE.Group): void {
-    if (this.glbRig) return;
+    if (this.disposed || this.glbRig) return;
     const rig = instantiateCustomModel(template, this.kind, this.isMine);
     this.glbRig = rig;
     this.bodyGroup.add(rig.root);
@@ -167,6 +173,17 @@ export class VoxelUnitRig {
     if (this.kind === 'campus_tesla') {
       this.bodyGroup.rotation.y = this.owner === 0 ? Math.PI : 0;
     }
+  }
+
+  public dispose(): void {
+    if (this.disposed) return;
+    this.disposed = true;
+    disposeLoadedJointRig(this.glbRig);
+    this.glbRig = null;
+    for (const geo of this.ownedGeos) geo.dispose();
+    for (const mat of this.ownedMats) mat.dispose();
+    this.ownedGeos.length = 0;
+    this.ownedMats.length = 0;
   }
 
   private resetGlbJoints(rig: LoadedJointRig): void {
@@ -348,10 +365,15 @@ export class VoxelUnitRig {
 
     const auraGeo = new THREE.RingGeometry(0.55, 0.72, 24);
     auraGeo.rotateX(-Math.PI / 2);
-    this.chargeAura = new THREE.Mesh(
-      auraGeo,
-      new THREE.MeshBasicMaterial({ color: PALETTE.gold, transparent: true, opacity: 0.9, side: THREE.DoubleSide })
-    );
+    const auraMat = new THREE.MeshBasicMaterial({
+      color: PALETTE.gold,
+      transparent: true,
+      opacity: 0.9,
+      side: THREE.DoubleSide
+    });
+    this.ownedGeos.push(auraGeo);
+    this.ownedMats.push(auraMat);
+    this.chargeAura = new THREE.Mesh(auraGeo, auraMat);
     this.chargeAura.position.y = 0.08;
     this.chargeAura.visible = false;
     this.group.add(this.chargeAura);
@@ -392,15 +414,15 @@ export class VoxelUnitRig {
 
     const radGeo = new THREE.RingGeometry(detectRadius - 0.1, detectRadius, 48);
     radGeo.rotateX(-Math.PI / 2);
-    this.radarRing = new THREE.Mesh(
-      radGeo,
-      new THREE.MeshBasicMaterial({
-        color: PALETTE.cyanGlow,
-        transparent: true,
-        opacity: 0.38,
-        side: THREE.DoubleSide
-      })
-    );
+    const radMat = new THREE.MeshBasicMaterial({
+      color: PALETTE.cyanGlow,
+      transparent: true,
+      opacity: 0.38,
+      side: THREE.DoubleSide
+    });
+    this.ownedGeos.push(radGeo);
+    this.ownedMats.push(radMat);
+    this.radarRing = new THREE.Mesh(radGeo, radMat);
     this.radarRing.position.y = 0.05;
     this.group.add(this.radarRing);
   }
@@ -749,6 +771,9 @@ export class VoxelTrapRig {
   public readonly group = new THREE.Group();
   private proceduralGroup = new THREE.Group();
   private glbRig: LoadedJointRig | null = null;
+  private disposed = false;
+  private ownedGeos: THREE.BufferGeometry[] = [];
+  private ownedMats: THREE.Material[] = [];
   private lastStealthDim: boolean | null = null;
   private plate: THREE.Mesh;
   private spikesGroup = new THREE.Group();
@@ -776,15 +801,15 @@ export class VoxelTrapRig {
 
     const ringGeo = new THREE.RingGeometry(trap.triggerRadius - 0.08, trap.triggerRadius, 32);
     ringGeo.rotateX(-Math.PI / 2);
-    this.ring = new THREE.Mesh(
-      ringGeo,
-      new THREE.MeshBasicMaterial({
-        color: isMine ? PALETTE.cyanGlow : PALETTE.redLight,
-        transparent: true,
-        opacity: 0.6,
-        side: THREE.DoubleSide
-      })
-    );
+    const ringMat = new THREE.MeshBasicMaterial({
+      color: isMine ? PALETTE.cyanGlow : PALETTE.redLight,
+      transparent: true,
+      opacity: 0.6,
+      side: THREE.DoubleSide
+    });
+    this.ownedGeos.push(ringGeo);
+    this.ownedMats.push(ringMat);
+    this.ring = new THREE.Mesh(ringGeo, ringMat);
     this.ring.position.y = 0.06;
     this.group.add(this.ring);
 
@@ -793,13 +818,13 @@ export class VoxelTrapRig {
       this.attachGlb(cached, trap, isMine);
     } else {
       void tryLoadCustomModel('hidden_spikes').then((tpl) => {
-        if (tpl) this.attachGlb(tpl, trap, isMine);
+        if (tpl && !this.disposed) this.attachGlb(tpl, trap, isMine);
       });
     }
   }
 
   private attachGlb(template: THREE.Group, trap: TrapSnapshot, isMine: boolean): void {
-    if (this.glbRig) return;
+    if (this.disposed || this.glbRig) return;
     const rig = instantiateCustomModel(template, 'hidden_spikes', isMine);
     this.glbRig = rig;
     this.proceduralGroup.visible = false;
@@ -810,6 +835,17 @@ export class VoxelTrapRig {
       rig.spikes.position.y = restY + (trap.revealed ? 0.02 : -0.34);
     }
     this.applyStealthOpacity(isMine && !trap.revealed);
+  }
+
+  public dispose(): void {
+    if (this.disposed) return;
+    this.disposed = true;
+    disposeLoadedJointRig(this.glbRig);
+    this.glbRig = null;
+    for (const geo of this.ownedGeos) geo.dispose();
+    for (const mat of this.ownedMats) mat.dispose();
+    this.ownedGeos.length = 0;
+    this.ownedMats.length = 0;
   }
 
   private applyStealthOpacity(dim: boolean): void {

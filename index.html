@@ -7,9 +7,24 @@
       content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover"
     />
     <title>校园皇室 · 都市校园实时对战</title>
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+    <link
+      href="https://fonts.googleapis.com/css2?family=Noto+Sans+SC:wght@400;500;700;900&family=ZCOOL+KuaiLe&display=swap"
+      rel="stylesheet"
+    />
     <link rel="stylesheet" href="/client/styles.css" />
   </head>
   <body>
+    <svg class="svg-defs-hidden" aria-hidden="true">
+      <defs>
+        <linearGradient id="elixir-drop-grad" x1="0" y1="0" x2="0" y2="1">
+          <stop offset="0%" stop-color="#FF88F7"/>
+          <stop offset="48%" stop-color="#E04CFF"/>
+          <stop offset="100%" stop-color="#8A1BD4"/>
+        </linearGradient>
+      </defs>
+    </svg>
     <div id="app-backdrop">
       <main id="game-shell">
         <header id="hud-top" class="hidden">
@@ -86,69 +101,142 @@
         </div>
 
         <section id="lobby-overlay" class="overlay">
+          <div class="lobby-ambient-fx" aria-hidden="true">
+            <span class="ambient-orb orb-1"></span>
+            <span class="ambient-orb orb-2"></span>
+            <span class="ambient-spark s1"></span>
+            <span class="ambient-spark s2"></span>
+            <span class="ambient-spark s3"></span>
+            <span class="ambient-spark s4"></span>
+            <span class="ambient-spark s5"></span>
+            <span class="ambient-spark s6"></span>
+            <span class="ambient-spark s7"></span>
+            <span class="ambient-spark s8"></span>
+          </div>
+
           <div id="tab-battle" class="lobby-panel active">
-            <div class="arena-hero">
-              <div class="arena-hero-glow" aria-hidden="true"></div>
-              <button id="btn-replay-splash" class="hero-replay-btn" type="button" title="重播开机动画与音效">
-                <svg class="ui-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-                  <polygon points="6 4 20 12 6 20 6 4" fill="currentColor" fill-opacity="0.22"/>
-                </svg>
-                <span>重播开机</span>
-              </button>
-              <div class="arena-hero-content">
-                <span class="arena-kicker">一阶竞技场</span>
-                <h1>摩登都市校园</h1>
-                <p>3 分钟快节奏实时推塔 · 8 张精选出战卡</p>
+            <div class="player-topbar">
+              <div class="player-profile">
+                <div class="player-avatar-wrap">
+                  <img src="/art/cards/wild_dog.png" alt="玩家头像" />
+                  <span class="player-level-badge">Lv.8</span>
+                </div>
+                <div class="player-meta">
+                  <span class="player-name">校园战术家</span>
+                  <div id="online-status-pill" class="online-status-pill" title="服务连接状态">
+                    <span class="online-dot" aria-hidden="true"></span>
+                    <span id="online-status-text">连接中</span>
+                  </div>
+                </div>
+              </div>
+              <div class="player-bar-right">
+                <div class="trophy-pill" title="当前奖杯数">
+                  <svg class="trophy-ico" viewBox="0 0 24 24" aria-hidden="true">
+                    <path d="M7 4h10v5a5 5 0 0 1-10 0V4Z" fill="#FFC83D" stroke="#7A3800" stroke-width="1.6" stroke-linejoin="round"/>
+                    <path d="M7 6H4.5a1.5 1.5 0 0 0-1.5 1.5v1A3.5 3.5 0 0 0 6.5 12H7M17 6h2.5A1.5 1.5 0 0 1 21 7.5v1a3.5 3.5 0 0 1-3.5 3.5H17" stroke="#FFC83D" stroke-width="1.8" stroke-linecap="round" fill="none"/>
+                    <path d="M12 14v4M8.5 20.5h7" stroke="#FFE48F" stroke-width="2" stroke-linecap="round"/>
+                    <path d="M9.5 6.5h2.5" stroke="#FFF9DF" stroke-width="1.4" stroke-linecap="round"/>
+                  </svg>
+                  <span class="trophy-count">1,280</span>
+                </div>
+                <button id="btn-dev-panel" class="topbar-gear-btn" type="button" title="设置与开发者面板" aria-label="设置与开发者面板">
+                  <svg class="ui-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                    <circle cx="12" cy="12" r="3"/>
+                    <path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09a1.65 1.65 0 0 0-1-1.51 1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09a1.65 1.65 0 0 0 1.51-1 1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33h.08a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51h.08a1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82v.08a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1Z"/>
+                  </svg>
+                </button>
               </div>
             </div>
 
-            <button id="btn-bot" class="btn-apple-primary" type="button">
-              <span class="btn-primary-label">立即开始人机对战</span>
-              <svg class="btn-primary-arrow" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-                <path d="M5 12h14M13 6l6 6-6 6"/>
-              </svg>
+            <div class="arena-hero">
+              <div class="arena-hero-fallback" aria-hidden="true">
+                <svg class="arena-silhouette" viewBox="0 0 400 160" preserveAspectRatio="none">
+                  <path d="M0 160V108h36V84h24v24h28V74l18-16 18 16v34h42V66h12V46l10-16 10 16v20h12v42h44V80h36v28h28V70h34v38h58v52H0Z" fill="#17244A" fill-opacity="0.78"/>
+                  <path d="M0 160V122h52v-14h48v14h74v-18h54v18h70v-12h48v12h54v38H0Z" fill="#101936" fill-opacity="0.92"/>
+                  <circle cx="188" cy="70" r="7" fill="#FFE48F" fill-opacity="0.72"/>
+                  <rect x="64" y="88" width="8" height="10" rx="1" fill="#FFC83D" fill-opacity="0.45"/>
+                  <rect x="262" y="90" width="9" height="11" rx="1" fill="#FFC83D" fill-opacity="0.45"/>
+                  <rect x="318" y="80" width="9" height="11" rx="1" fill="#FFC83D" fill-opacity="0.45"/>
+                </svg>
+              </div>
+              <img class="arena-hero-art" src="/art/arena-campus.png" alt="" aria-hidden="true" />
+              <div class="arena-hero-scrim" aria-hidden="true"></div>
+              <div class="hero-top-actions">
+                <button id="btn-lobby-bgm" class="hero-pill-btn" type="button" title="背景音乐开关" aria-label="背景音乐开关" aria-pressed="true">
+                  <svg class="ui-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                    <polygon points="11 5 6 9 3 9 3 15 6 15 11 19 11 5" fill="currentColor" fill-opacity="0.22"/>
+                    <path d="M15.5 8.5a5 5 0 0 1 0 7"/>
+                    <path d="M18.5 6a8.5 8.5 0 0 1 0 12"/>
+                  </svg>
+                  <span>音乐</span>
+                </button>
+                <button id="btn-replay-splash" class="hero-pill-btn" type="button" title="重播开机动画与音效">
+                  <svg class="ui-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                    <polygon points="6 4 20 12 6 20 6 4" fill="currentColor" fill-opacity="0.22"/>
+                  </svg>
+                  <span>重播开机</span>
+                </button>
+              </div>
+              <div class="arena-hero-content">
+                <span class="arena-kicker">一阶竞技场</span>
+                <h1 id="arena-title" class="arena-logo">摩登都市校园</h1>
+                <p class="arena-subtitle">3 分钟快节奏实时推塔 · 8 张精选出战卡</p>
+              </div>
+            </div>
+
+            <button id="btn-bot" class="btn-battle-cta" type="button">
+              <span class="btn-cta-clip" aria-hidden="true">
+                <span class="btn-cta-gloss"></span>
+                <span class="btn-cta-shine"></span>
+              </span>
+              <span class="btn-cta-content">
+                <svg class="btn-cta-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.3" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                  <path d="M14.5 17.5 3 6V3h3l11.5 11.5"/>
+                  <path d="M13 19l6-6"/>
+                  <path d="M16 16l4 4"/>
+                  <path d="M19 21l2-2"/>
+                  <path d="M9.5 17.5 21 6V3h-3L6.5 14.5"/>
+                  <path d="M11 19l-6-6"/>
+                </svg>
+                <span class="btn-cta-title">开始对战</span>
+                <span class="btn-cta-tag">人机</span>
+              </span>
             </button>
 
-            <div class="ios-group" role="group" aria-label="对战与模式选项">
-              <div class="ios-row">
-                <div class="ios-row-main">
-                  <span class="ios-row-title">本地无限圣水</span>
-                  <span class="ios-row-sub">人机练习自由满费出牌</span>
+            <div class="mode-cards-grid" role="group" aria-label="联机对战模式">
+              <button id="btn-quick" class="mode-card mode-card-quick" type="button">
+                <div class="mode-card-head">
+                  <span class="mode-card-icon quick" aria-hidden="true">
+                    <svg viewBox="0 0 24 24" fill="none">
+                      <circle cx="12" cy="12" r="8.5" stroke="#99C2FF" stroke-width="2" fill="rgba(59,108,255,0.28)"/>
+                      <circle cx="12" cy="12" r="4" stroke="#E0EEFF" stroke-width="1.8"/>
+                      <path d="M12 12 18 6" stroke="#FFC83D" stroke-width="2.3" stroke-linecap="round"/>
+                      <circle cx="12" cy="12" r="2" fill="#FFC83D"/>
+                    </svg>
+                  </span>
+                  <span class="mode-card-title">联机快速匹配</span>
                 </div>
-                <button
-                  id="btn-infinite-toggle"
-                  class="ios-switch"
-                  type="button"
-                  role="switch"
-                  aria-checked="false"
-                  aria-label="本地无限圣水"
-                ></button>
-              </div>
-
-              <button id="btn-preview-3d" class="ios-row ios-row-btn" type="button">
-                <span class="ios-row-main">
-                  <span class="ios-row-title">3D 沙盘与模型预览</span>
-                  <span class="ios-row-sub">检查全部 3D 兵种、建筑与开火动画</span>
-                </span>
-                <span class="ios-chevron" aria-hidden="true">›</span>
+                <div class="mode-card-foot">
+                  <span class="mode-card-sub">自动匹配局域网对手</span>
+                  <span class="mode-card-chip">PVP</span>
+                </div>
               </button>
 
-              <button id="btn-quick" class="ios-row ios-row-btn" type="button">
-                <span class="ios-row-main">
-                  <span class="ios-row-title">联机快速匹配</span>
-                  <span class="ios-row-sub">自动匹配局域网或在线对手</span>
-                </span>
-                <span class="ios-chevron" aria-hidden="true">›</span>
-              </button>
-
-              <div class="ios-row room-row-inline">
-                <div class="ios-row-main">
-                  <span class="ios-row-title">好友房间</span>
+              <div class="mode-card mode-card-room">
+                <div class="mode-card-head">
+                  <span class="mode-card-icon room" aria-hidden="true">
+                    <svg viewBox="0 0 24 24" fill="none">
+                      <rect x="4" y="4" width="16" height="16" rx="4" fill="rgba(224,76,255,0.26)" stroke="#F0A8FF" stroke-width="1.9"/>
+                      <path d="M9 17V9.5a2 2 0 0 1 2-2h2a2 2 0 0 1 2 2V17" fill="#E04CFF" fill-opacity="0.55" stroke="#FFF4FF" stroke-width="1.8" stroke-linejoin="round"/>
+                      <circle cx="13.2" cy="12.5" r="1.1" fill="#FFC83D"/>
+                    </svg>
+                  </span>
+                  <span class="mode-card-title">好友房间</span>
+                  <button id="btn-create-room" class="room-mini-btn create" type="button">创建</button>
                 </div>
-                <div class="room-inline-controls">
-                  <button id="btn-create-room" class="btn-pill-sm" type="button">创建</button>
-                  <input id="room-code-input" type="text" maxlength="6" placeholder="房号" aria-label="好友房间号" />
-                  <button id="btn-join-room" class="btn-pill-sm accent" type="button">加入</button>
+                <div class="room-join-bar">
+                  <input id="room-code-input" type="text" maxlength="6" placeholder="输入房号" aria-label="好友房间号" />
+                  <button id="btn-join-room" class="room-mini-btn join" type="button">加入</button>
                 </div>
               </div>
             </div>
@@ -157,16 +245,17 @@
               <div class="quick-deck-head">
                 <div class="quick-deck-title">
                   <span>当前出战卡组</span>
-                  <span id="battle-avg-cost" class="avg-pill">均费 3.6</span>
+                  <span class="avg-pill">
+                    <svg class="avg-elixir-ico" viewBox="0 0 24 30" aria-hidden="true">
+                      <path d="M12 1.5C12 1.5 2.5 12.2 2.5 19a9.5 9.5 0 0 0 19 0C21.5 12.2 12 1.5 12 1.5Z" fill="url(#elixir-drop-grad)" stroke="#42076B" stroke-width="2" stroke-linejoin="round"/>
+                      <path d="M8.5 15.5c-.9 1.6-1 3.7-.1 5.2" stroke="rgba(255,255,255,0.75)" stroke-width="2" stroke-linecap="round" fill="none"/>
+                    </svg>
+                    <span id="battle-avg-cost">均费 3.6</span>
+                  </span>
                 </div>
                 <button id="btn-go-deck" class="btn-text-link" type="button">调整卡组 ›</button>
               </div>
               <div id="battle-deck-strip" class="battle-deck-strip"></div>
-            </div>
-
-            <div id="lan-banner" class="lan-banner">
-              <span class="lan-dot" aria-hidden="true"></span>
-              <span>正在连接本地对战服务…</span>
             </div>
           </div>
 
@@ -178,7 +267,13 @@
               </div>
               <div class="deck-meta">
                 <span id="deck-count" class="meta-pill">8/8</span>
-                <span id="deck-avg-cost" class="meta-pill">均费 3.6</span>
+                <span class="meta-pill meta-pill-elixir">
+                  <svg class="avg-elixir-ico" viewBox="0 0 24 30" aria-hidden="true">
+                    <path d="M12 1.5C12 1.5 2.5 12.2 2.5 19a9.5 9.5 0 0 0 19 0C21.5 12.2 12 1.5 12 1.5Z" fill="url(#elixir-drop-grad)" stroke="#42076B" stroke-width="2" stroke-linejoin="round"/>
+                    <path d="M8.5 15.5c-.9 1.6-1 3.7-.1 5.2" stroke="rgba(255,255,255,0.75)" stroke-width="2" stroke-linecap="round" fill="none"/>
+                  </svg>
+                  <span id="deck-avg-cost">均费 3.6</span>
+                </span>
                 <button id="btn-reset-deck" class="btn-pill-sm" type="button">重置</button>
               </div>
             </div>
@@ -199,27 +294,29 @@
           <nav class="lobby-nav" data-active-index="0" aria-label="主导航">
             <div class="lobby-nav-indicator" aria-hidden="true"></div>
             <button class="lobby-tab active" data-tab="battle" type="button">
-              <svg class="ui-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-                <path d="M14.5 17.5 3 6V3h3l11.5 11.5"/>
-                <path d="M13 19l6-6"/>
-                <path d="M16 16l4 4"/>
-                <path d="M19 21l2-2"/>
-                <path d="M9.5 17.5 21 6V3h-3L6.5 14.5"/>
-                <path d="M11 19l-6-6"/>
+              <svg class="nav-ico" viewBox="0 0 24 24" aria-hidden="true">
+                <path d="M4.5 4.5 9 4l8.5 8.5-2.5 2.5L4.5 4.5Z" fill="#F4F1E8" stroke="#141B33" stroke-width="1.3" stroke-linejoin="round"/>
+                <path d="M19.5 4.5 15 4 6.5 12.5 9 15l10.5-10.5Z" fill="#FFC83D" stroke="#7A3800" stroke-width="1.3" stroke-linejoin="round"/>
+                <path d="M5 14.5 9.5 19M19 14.5 14.5 19" stroke="#FF9A1F" stroke-width="2.6" stroke-linecap="round"/>
+                <circle cx="5" cy="19" r="2" fill="#FF5A67" stroke="#141B33" stroke-width="1.1"/>
+                <circle cx="19" cy="19" r="2" fill="#FF5A67" stroke="#141B33" stroke-width="1.1"/>
               </svg>
               <span>对战</span>
             </button>
             <button class="lobby-tab" data-tab="deck" type="button">
-              <svg class="ui-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-                <rect x="3" y="5" width="12" height="16" rx="2.5"/>
-                <path d="M15 7h3.5A2.5 2.5 0 0 1 21 9.5v10a2.5 2.5 0 0 1-2.5 2.5H8"/>
+              <svg class="nav-ico" viewBox="0 0 24 24" aria-hidden="true">
+                <rect x="7" y="2.5" width="12.5" height="16.5" rx="2.8" transform="rotate(8 13.25 10.75)" fill="#3B6CFF" stroke="#D8E6FF" stroke-width="1.4"/>
+                <rect x="4" y="4.5" width="12.5" height="16.5" rx="2.8" fill="#E04CFF" stroke="#FFE4FF" stroke-width="1.5"/>
+                <path d="M10.25 9.2 11.4 11.5l2.5.4-1.8 1.8.4 2.5-2.25-1.2-2.25 1.2.4-2.5-1.8-1.8 2.5-.4 1.15-2.3Z" fill="#FFC83D" stroke="#42076B" stroke-width="1" stroke-linejoin="round"/>
               </svg>
               <span>卡组</span>
             </button>
             <button class="lobby-tab" data-tab="ency" type="button">
-              <svg class="ui-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-                <path d="M4 19.5A2.5 2.5 0 0 1 6.5 17H20"/>
-                <path d="M6.5 2H20v20H6.5A2.5 2.5 0 0 1 4 19.5v-15A2.5 2.5 0 0 1 6.5 2z"/>
+              <svg class="nav-ico" viewBox="0 0 24 24" aria-hidden="true">
+                <path d="M4.5 5A2.5 2.5 0 0 1 7 2.5h12.5v16H7A2.5 2.5 0 0 0 4.5 21V5Z" fill="#2EE59D" stroke="#0D3B32" stroke-width="1.4" stroke-linejoin="round"/>
+                <path d="M4.5 18.5A2.5 2.5 0 0 1 7 16h12.5v5H7a2.5 2.5 0 0 1-2.5-2.5Z" fill="#F4F1E8" stroke="#0D3B32" stroke-width="1.4"/>
+                <path d="M13 2.5v8l2-1.5 2 1.5v-8" fill="#FFC83D" stroke="#7A3800" stroke-width="1.1" stroke-linejoin="round"/>
+                <path d="M8.5 7.5h3M8.5 11h4" stroke="#0D3B32" stroke-width="1.7" stroke-linecap="round"/>
               </svg>
               <span>图鉴</span>
             </button>
@@ -242,9 +339,74 @@
             <h2 id="result-title">对局结束</h2>
             <div id="result-crowns" class="result-crowns">0 : 0</div>
             <div class="result-actions">
-              <button id="btn-rematch" class="btn-apple-primary compact" type="button">再来一局</button>
+              <button id="btn-rematch" class="btn-battle-cta compact" type="button">
+                <span class="btn-cta-clip" aria-hidden="true">
+                  <span class="btn-cta-gloss"></span>
+                  <span class="btn-cta-shine"></span>
+                </span>
+                <span class="btn-cta-content">
+                  <span class="btn-cta-title">再来一局</span>
+                </span>
+              </button>
               <button id="btn-back-lobby" class="btn-capsule wide" type="button">返回大厅</button>
             </div>
+          </div>
+        </section>
+
+        <section id="dev-panel-overlay" class="overlay modal-sheet hidden" role="dialog" aria-modal="true" aria-labelledby="dev-panel-title">
+          <div class="modal-card dev-modal-card">
+            <div class="dev-modal-head">
+              <div class="dev-modal-title-group">
+                <span class="dev-badge">DEV</span>
+                <h2 id="dev-panel-title">设置与开发者面板</h2>
+              </div>
+              <button id="btn-close-dev-panel" class="dev-close-btn" type="button" aria-label="关闭面板">
+                <svg class="ui-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.3" stroke-linecap="round" aria-hidden="true">
+                  <path d="M6 6 18 18M18 6 6 18"/>
+                </svg>
+              </button>
+            </div>
+
+            <div class="dev-section">
+              <div class="dev-section-label">调试功能</div>
+              <div class="dev-row">
+                <div class="dev-row-main">
+                  <span class="dev-row-title">本地无限圣水</span>
+                  <span class="dev-row-sub">人机练习自由满费出牌</span>
+                </div>
+                <button
+                  id="btn-infinite-toggle"
+                  class="game-switch"
+                  type="button"
+                  role="switch"
+                  aria-checked="false"
+                  aria-label="本地无限圣水"
+                >
+                  <span class="game-switch-thumb" aria-hidden="true"></span>
+                </button>
+              </div>
+
+              <button id="btn-preview-3d" class="dev-action-btn" type="button">
+                <span class="dev-row-main">
+                  <span class="dev-row-title">3D 沙盘与模型预览</span>
+                  <span class="dev-row-sub">检查全部 3D 兵种、建筑与开火动画</span>
+                </span>
+                <span class="dev-action-pill">进入预览</span>
+              </button>
+            </div>
+
+            <div class="dev-section">
+              <div class="dev-section-label">局域网与连接信息</div>
+              <div class="dev-lan-box">
+                <div class="dev-lan-meta">
+                  <span id="dev-lan-status" class="dev-lan-status">正在检测本地对战服务…</span>
+                  <code id="dev-lan-url" class="dev-lan-url">--</code>
+                </div>
+                <button id="btn-copy-lan" class="dev-copy-btn" type="button">复制</button>
+              </div>
+            </div>
+
+            <p class="dev-hint">提示：点击右上角齿轮或长按主标题可随时打开此面板</p>
           </div>
         </section>
 
@@ -272,31 +434,49 @@
           </div>
 
           <div id="splash-stage-logo" class="splash-stage-logo hidden">
-            <div class="splash-wordmark-square" aria-label="野狗战争">
-              <span>野</span>
-              <span>狗</span>
-              <span>战</span>
-              <span>争</span>
+            <div class="splash-vignette" aria-hidden="true"></div>
+            <div class="splash-aura" aria-hidden="true"></div>
+            <div class="splash-emblem-stage">
+              <svg class="splash-emblem-svg" viewBox="0 0 220 220" role="img" aria-label="野狗战争">
+                <defs>
+                  <linearGradient id="emblemInk" x1="0" y1="0" x2="0" y2="1">
+                    <stop offset="0%" stop-color="#ffffff"/>
+                    <stop offset="68%" stop-color="#f3f5f8"/>
+                    <stop offset="100%" stop-color="#d7dde6"/>
+                  </linearGradient>
+                  <linearGradient id="emblemGlintGrad" x1="0" y1="0" x2="1" y2="0">
+                    <stop offset="0%" stop-color="#ffffff" stop-opacity="0"/>
+                    <stop offset="50%" stop-color="#ffffff" stop-opacity="0.95"/>
+                    <stop offset="100%" stop-color="#ffffff" stop-opacity="0"/>
+                  </linearGradient>
+                  <mask id="emblemTextMask">
+                    <rect width="220" height="220" fill="#000000"/>
+                    <g class="emblem-mask-glyphs" fill="#ffffff" stroke="#ffffff" stroke-width="5.5" stroke-linejoin="round" paint-order="stroke fill" text-anchor="middle" dominant-baseline="central">
+                      <text x="60" y="61">野</text>
+                      <text x="160" y="61">狗</text>
+                      <text x="60" y="160">战</text>
+                      <text x="160" y="160">争</text>
+                    </g>
+                  </mask>
+                </defs>
+                <g class="emblem-glyphs" fill="url(#emblemInk)" stroke="url(#emblemInk)" stroke-width="5.5" stroke-linejoin="round" paint-order="stroke fill" text-anchor="middle" dominant-baseline="central">
+                  <text class="emblem-char c1" x="60" y="61">野</text>
+                  <text class="emblem-char c2" x="160" y="61">狗</text>
+                  <text class="emblem-char c3" x="60" y="160">战</text>
+                  <text class="emblem-char c4" x="160" y="160">争</text>
+                </g>
+                <g mask="url(#emblemTextMask)">
+                  <rect class="emblem-glint-rect" x="-160" y="-40" width="90" height="300" fill="url(#emblemGlintGrad)" transform="rotate(24 110 110)"/>
+                </g>
+              </svg>
             </div>
           </div>
 
           <div id="splash-stage-loading" class="splash-stage-loading hidden">
-            <div class="splash-loading-emblem">
-              <div class="splash-loading-crown" aria-hidden="true">
-                <svg viewBox="0 0 72 54" fill="none">
-                  <path d="M7 42h58l-5-27-14 12.5L36 8l-10 19.5L12 15 7 42Z" fill="url(#loadCrownGrad)" stroke="#fff0b3" stroke-width="2.2" stroke-linejoin="round"/>
-                  <rect x="9" y="45" width="54" height="5" rx="2.5" fill="#f59e0b"/>
-                  <defs>
-                    <linearGradient id="loadCrownGrad" x1="36" y1="8" x2="36" y2="42" gradientUnits="userSpaceOnUse">
-                      <stop stop-color="#fff7cc"/>
-                      <stop offset="0.5" stop-color="#fbbf24"/>
-                      <stop offset="1" stop-color="#b45309"/>
-                    </linearGradient>
-                  </defs>
-                </svg>
-              </div>
-              <div class="splash-loading-title">野狗战争</div>
-              <div class="splash-loading-arena">一阶竞技场 · 摩登都市校园</div>
+            <div class="splash-loading-bg" aria-hidden="true"></div>
+            <div class="splash-loading-flash" aria-hidden="true"></div>
+            <div class="splash-loading-poster-wrap">
+              <img class="splash-loading-art" src="/art/loading-splash.jpg" alt="野狗战争" />
             </div>
             <div class="splash-progress-wrap">
               <div class="splash-progress-head">
@@ -309,8 +489,6 @@
               <p id="splash-tip" class="splash-tip"></p>
             </div>
           </div>
-
-          <button id="btn-splash-skip" class="splash-skip-btn hidden" type="button">跳过</button>
         </section>
       </main>
     </div>

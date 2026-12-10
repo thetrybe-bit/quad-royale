@@ -478,6 +478,7 @@ export function getContactShadowTexture(): THREE.CanvasTexture {
 }
 
 const shadowGeoCache = new Map<string, THREE.PlaneGeometry>();
+const shadowMatCache = new Map<string, THREE.MeshBasicMaterial>();
 export function createContactShadow(
   radiusX: number,
   radiusZ: number,
@@ -491,12 +492,17 @@ export function createContactShadow(
     geo.rotateX(-Math.PI / 2);
     shadowGeoCache.set(key, geo);
   }
-  const mat = new THREE.MeshBasicMaterial({
-    map: getContactShadowTexture(),
-    transparent: true,
-    opacity,
-    depthWrite: false
-  });
+  const matKey = opacity.toFixed(2);
+  let mat = shadowMatCache.get(matKey);
+  if (!mat) {
+    mat = new THREE.MeshBasicMaterial({
+      map: getContactShadowTexture(),
+      transparent: true,
+      opacity,
+      depthWrite: false
+    });
+    shadowMatCache.set(matKey, mat);
+  }
   const mesh = new THREE.Mesh(geo, mat);
   mesh.position.y = y;
   mesh.castShadow = false;

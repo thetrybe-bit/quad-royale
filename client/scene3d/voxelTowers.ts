@@ -1,6 +1,7 @@
 import * as THREE from 'three';
 import type { TowerSnapshot } from '../../shared/types.js';
 import {
+  disposeLoadedJointRig,
   getCachedModelSync,
   instantiateCustomModel,
   tryLoadCustomModel,
@@ -31,6 +32,9 @@ export class VoxelTowerRig {
 
   private glbRig: LoadedJointRig | null = null;
   private glbMuzzleFlash: THREE.Mesh | null = null;
+  private disposed = false;
+  private ownedGeos: THREE.BufferGeometry[] = [];
+  private ownedMats: THREE.Material[] = [];
   private baseFacingYaw: number;
 
   private role: TowerSnapshot['role'];
@@ -82,15 +86,15 @@ export class VoxelTowerRig {
         ? new THREE.RingGeometry(1.62, 1.78, 40)
         : new THREE.RingGeometry(1.28, 1.42, 36);
     teamRingGeo.rotateX(-Math.PI / 2);
-    const teamRing = new THREE.Mesh(
-      teamRingGeo,
-      new THREE.MeshBasicMaterial({
-        color: isMine ? PALETTE.blueLight : PALETTE.redLight,
-        transparent: true,
-        opacity: 0.52,
-        side: THREE.DoubleSide
-      })
-    );
+    const teamRingMat = new THREE.MeshBasicMaterial({
+      color: isMine ? PALETTE.blueLight : PALETTE.redLight,
+      transparent: true,
+      opacity: 0.52,
+      side: THREE.DoubleSide
+    });
+    this.ownedGeos.push(teamRingGeo);
+    this.ownedMats.push(teamRingMat);
+    const teamRing = new THREE.Mesh(teamRingGeo, teamRingMat);
     teamRing.position.y = 0.064 / TOWER_VISUAL_SCALE;
     this.intactGroup.add(teamRing);
 
@@ -176,7 +180,7 @@ export class VoxelTowerRig {
       this.attachGlb(cached);
     } else {
       void tryLoadCustomModel(modelId).then((tpl) => {
-        if (tpl) this.attachGlb(tpl);
+        if (tpl && !this.disposed) this.attachGlb(tpl);
       });
     }
 
@@ -188,7 +192,7 @@ export class VoxelTowerRig {
   }
 
   private attachGlb(template: THREE.Group): void {
-    if (this.glbRig) return;
+    if (this.disposed || this.glbRig) return;
     const modelId = this.role === 'king' ? 'tower_king' : 'tower_princess';
     const rig = instantiateCustomModel(template, modelId, this.isMine);
     this.glbRig = rig;
@@ -206,6 +210,24 @@ export class VoxelTowerRig {
       flash.visible = false;
       rig.barrel.add(flash);
       this.glbMuzzleFlash = flash;
+    }
+  }
+
+  public dispose(): void {
+    if (this.disposed) return;
+    this.disposed = true;
+    disposeLoadedJointRig(this.glbRig);
+    this.glbRig = null;
+    for (const geo of this.ownedGeos) geo.dispose();
+    for (const mat of this.ownedMats) mat.dispose();
+    this.ownedGeos.length = 0;
+    this.ownedMats.length = 0;
+    for (const grp of [this.fallbackGroup, this.rubbleGroup]) {
+      grp.traverse((obj) => {
+        if (obj instanceof THREE.InstancedMesh) {
+          obj.dispose();
+        }
+      });
     }
   }
 
@@ -383,6 +405,8 @@ export class VoxelTowerRig {
       opacity: 0.65,
       side: THREE.DoubleSide
     });
+    this.ownedGeos.push(ringGeo);
+    this.ownedMats.push(ringMat);
     this.awakeRing = new THREE.Mesh(ringGeo, ringMat);
     this.awakeRing.position.y = 0.06;
     this.awakeRing.visible = false;

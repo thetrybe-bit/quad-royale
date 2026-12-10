@@ -8,8 +8,8 @@
 
 ### ✅ 允许协作者提交修改的区域
 PR 自动门禁 (`card-scope-guard`) 只放行以下路径的改动：
-- **`专门建模/`**：3D 建模构建脚本与 `.glb` 源文件（推荐使用 `专门建模/preview.html` 本地预览效果与关节）
-- **`public/models/`**：导出的线上 `.glb` 模型文件
+- **`tools/model-studio/`**：3D 建模构建脚本与本地预览工具（推荐使用 `tools/model-studio/preview.html` 本地预览效果与关节）
+- **`public/models/`**：线上 `.glb` 模型文件（构建脚本直接输出到此处，不保留重复副本）
 - **`public/art/cards/`**：卡牌 2D 头像立绘（`.png` / `.jpg`）
 - **`public/audio/`**：卡牌或角色专属音效素材
 - **`shared/cards.ts`**：现有卡牌的数值平衡、描述文案，或基于已有机制的新卡牌数值定义
@@ -51,7 +51,7 @@ PR 自动门禁 (`card-scope-guard`) 只放行以下路径的改动：
 
 1. 点击仓库右上角 **Fork**，将仓库克隆到你自己的 GitHub 账号下并 `git clone` 到本地。
 2. 新建一个专属开发分支（例如 `git checkout -b art/new-ice-dog`），**不要直接在 `main` 上改**。
-3. 在 `专门建模/` 调试好模型，复制导出 `.glb` 到 `public/models/`，更新卡面/文档后在本地运行验证：
+3. 在 `tools/model-studio/` 调试并执行构建脚本直接输出 `.glb` 到 `public/models/`，更新卡面/文档后在本地运行验证：
    ```bash
    npm install
    npm run typecheck

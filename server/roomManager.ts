@@ -1,12 +1,20 @@
-import type { WebSocket } from 'ws';
+import crypto from 'node:crypto';
 import { validateDeck } from '../shared/cards.js';
 import { TICK_DT, TICK_HZ } from '../shared/constants.js';
 import type { CardId, ClientMessage, ServerMessage, Side } from '../shared/types.js';
 import { BotAI } from './botAI.js';
 import { GameEngine } from './gameEngine.js';
 
+export const DEFAULT_DISCONNECT_GRACE_MS = 18_000;
+
+export interface SocketLike {
+  readonly readyState: number;
+  send(data: string): void;
+}
+
 interface ClientMeta {
-  ws: WebSocket;
+  ws: SocketLike;
+  sessionId: string;
   roomId?: string;
   side?: Side;
   deck: CardId[];
@@ -19,27 +27,53 @@ interface GameRoom {
   engine: GameEngine;
   bot?: BotAI;
   clients: [ClientMeta | null, ClientMeta | null];
+  sessionIds: [string | null, string | null];
+  disconnectTimers: [ReturnType<typeof setTimeout> | null, ReturnType<typeof setTimeout> | null];
   timer?: ReturnType<typeof setInterval>;
   endedNotified: boolean;
 }
 
+function generateSessionId(): string {
+  return crypto.randomUUID();
+}
+
+function sanitizeSessionId(raw: unknown): string | null {
+  if (typeof raw !== 'string') return null;
+  const trimmed = raw.trim();
+  if (!trimmed || trimmed.length > 64) return null;
+  return trimmed;
+}
+
 export class RoomManager {
-  private clients = new Map<WebSocket, ClientMeta>();
+  private clients = new Map<SocketLike, ClientMeta>();
   private rooms = new Map<string, GameRoom>();
+  private sessionToRoom = new Map<string, { roomId: string; side: Side }>();
   private waitingQuick: ClientMeta | null = null;
   private waitingPrivate = new Map<string, ClientMeta>();
   private nextRoomNum = 1;
+  private disconnectGraceMs: number;
 
-  public addClient(ws: WebSocket): void {
-    this.clients.set(ws, { ws, deck: validateDeck() });
+  constructor(opts?: { disconnectGraceMs?: number }) {
+    this.disconnectGraceMs = opts?.disconnectGraceMs ?? DEFAULT_DISCONNECT_GRACE_MS;
   }
 
-  public removeClient(ws: WebSocket): void {
+  public addClient(ws: SocketLike): void {
+    this.clients.set(ws, {
+      ws,
+      sessionId: generateSessionId(),
+      deck: validateDeck()
+    });
+  }
+
+  public removeClient(ws: SocketLike): void {
     const meta = this.clients.get(ws);
     if (!meta) return;
     this.cleanupClientWaiting(meta);
-    this.leaveActiveRoom(meta, true);
     this.clients.delete(ws);
+
+    if (meta.roomId && meta.side !== undefined) {
+      this.handleUnexpectedDisconnect(meta);
+    }
   }
 
   public getStats(): { activeRooms: number; onlinePlayers: number } {
@@ -49,7 +83,17 @@ export class RoomManager {
     };
   }
 
-  public handleMessage(ws: WebSocket, raw: string): void {
+  public disposeAll(): void {
+    for (const room of [...this.rooms.values()]) {
+      this.destroyRoom(room);
+    }
+    this.waitingQuick = null;
+    this.waitingPrivate.clear();
+    this.sessionToRoom.clear();
+    this.clients.clear();
+  }
+
+  public handleMessage(ws: SocketLike, raw: string): void {
     const meta = this.clients.get(ws);
     if (!meta) return;
 
@@ -62,6 +106,10 @@ export class RoomManager {
     }
 
     switch (msg.type) {
+      case 'HELLO': {
+        this.handleHello(meta, msg.sessionId);
+        break;
+      }
       case 'START_BOT': {
         this.cleanupClientWaiting(meta);
         this.leaveActiveRoom(meta, true);
@@ -137,6 +185,149 @@ export class RoomManager {
     }
   }
 
+  private handleHello(meta: ClientMeta, rawSessionId: unknown): void {
+    const sid = sanitizeSessionId(rawSessionId) ?? meta.sessionId;
+    meta.sessionId = sid;
+
+    const binding = this.sessionToRoom.get(sid);
+    if (!binding) {
+      this.send(meta.ws, { type: 'SESSION_READY', sessionId: sid, resumed: false });
+      return;
+    }
+
+    const room = this.rooms.get(binding.roomId);
+    if (!room || room.endedNotified || room.sessionIds[binding.side] !== sid) {
+      this.sessionToRoom.delete(sid);
+      this.send(meta.ws, { type: 'SESSION_READY', sessionId: sid, resumed: false });
+      return;
+    }
+
+    const side = binding.side;
+    const prevTimer = room.disconnectTimers[side];
+    if (prevTimer) {
+      clearTimeout(prevTimer);
+      room.disconnectTimers[side] = null;
+    }
+
+    const prevClient = room.clients[side];
+    if (prevClient && prevClient !== meta) {
+      prevClient.roomId = undefined;
+      prevClient.side = undefined;
+    }
+
+    room.clients[side] = meta;
+    meta.roomId = room.id;
+    meta.side = side;
+
+    this.send(meta.ws, { type: 'SESSION_READY', sessionId: sid, resumed: true });
+    this.send(meta.ws, {
+      type: 'MATCH_STARTED',
+      mySide: side,
+      mode: room.mode,
+      roomCode: room.code,
+      resumed: true
+    });
+    this.send(meta.ws, {
+      type: 'STATE_SNAPSHOT',
+      snapshot: room.engine.getSnapshot(side)
+    });
+
+    if (room.mode === 'pvp') {
+      const otherSide: Side = side === 0 ? 1 : 0;
+      const other = room.clients[otherSide];
+      if (other && other.ws.readyState === 1) {
+        this.send(other.ws, { type: 'OPPONENT_STATUS', connected: true });
+      }
+    }
+  }
+
+  private handleUnexpectedDisconnect(meta: ClientMeta): void {
+    const roomId = meta.roomId;
+    const side = meta.side;
+    meta.roomId = undefined;
+    meta.side = undefined;
+    if (!roomId || side === undefined) return;
+
+    const room = this.rooms.get(roomId);
+    if (!room) return;
+
+    if (room.endedNotified) {
+      if (room.clients[side] === meta) {
+        room.clients[side] = null;
+      }
+      if (!room.clients[0] && !room.clients[1]) {
+        this.destroyRoom(room);
+      }
+      return;
+    }
+
+    if (room.clients[side] === meta) {
+      room.clients[side] = null;
+    }
+
+    const prevTimer = room.disconnectTimers[side];
+    if (prevTimer) {
+      clearTimeout(prevTimer);
+    }
+
+    room.disconnectTimers[side] = setTimeout(() => {
+      this.handleDisconnectTimeout(room.id, side);
+    }, this.disconnectGraceMs);
+
+    if (room.mode === 'pvp') {
+      const otherSide: Side = side === 0 ? 1 : 0;
+      const other = room.clients[otherSide];
+      if (other && other.ws.readyState === 1) {
+        this.send(other.ws, {
+          type: 'OPPONENT_STATUS',
+          connected: false,
+          graceSeconds: Math.max(1, Math.round(this.disconnectGraceMs / 1000))
+        });
+      }
+    }
+  }
+
+  private handleDisconnectTimeout(roomId: string, side: Side): void {
+    const room = this.rooms.get(roomId);
+    if (!room) return;
+    room.disconnectTimers[side] = null;
+
+    // Player already reconnected before timeout fired
+    if (room.clients[side] !== null) return;
+
+    const sid = room.sessionIds[side];
+    if (sid) {
+      this.sessionToRoom.delete(sid);
+      room.sessionIds[side] = null;
+    }
+
+    if (room.mode === 'pvp' && !room.endedNotified) {
+      const otherSide: Side = side === 0 ? 1 : 0;
+      const other = room.clients[otherSide];
+      room.endedNotified = true;
+      if (other && other.ws.readyState === 1) {
+        this.send(other.ws, {
+          type: 'MATCH_ENDED',
+          winner: otherSide,
+          crowns: room.engine.crowns,
+          reason: '对手断线超时，你直接获胜！'
+        });
+      }
+      this.destroyRoom(room);
+      return;
+    }
+
+    if (
+      room.mode === 'bot' ||
+      (room.clients[0] === null &&
+        room.clients[1] === null &&
+        room.sessionIds[0] === null &&
+        room.sessionIds[1] === null)
+    ) {
+      this.destroyRoom(room);
+    }
+  }
+
   private allocateRoomCode(): string {
     for (let i = 0; i < 100; i++) {
       const code = String(1000 + Math.floor(Math.random() * 9000));
@@ -156,6 +347,21 @@ export class RoomManager {
     }
   }
 
+  private clearRoomSessions(room: GameRoom): void {
+    for (const side of [0, 1] as Side[]) {
+      const t = room.disconnectTimers[side];
+      if (t) {
+        clearTimeout(t);
+        room.disconnectTimers[side] = null;
+      }
+      const sid = room.sessionIds[side];
+      if (sid) {
+        this.sessionToRoom.delete(sid);
+        room.sessionIds[side] = null;
+      }
+    }
+  }
+
   private leaveActiveRoom(meta: ClientMeta, notifyOpponent: boolean): void {
     if (!meta.roomId) return;
     const room = this.rooms.get(meta.roomId);
@@ -165,7 +371,19 @@ export class RoomManager {
     if (!room) return;
 
     if (oldSide !== undefined) {
-      room.clients[oldSide] = null;
+      const timer = room.disconnectTimers[oldSide];
+      if (timer) {
+        clearTimeout(timer);
+        room.disconnectTimers[oldSide] = null;
+      }
+      const sid = room.sessionIds[oldSide];
+      if (sid) {
+        this.sessionToRoom.delete(sid);
+        room.sessionIds[oldSide] = null;
+      }
+      if (room.clients[oldSide] === meta) {
+        room.clients[oldSide] = null;
+      }
     }
 
     if (room.mode === 'pvp' && notifyOpponent && !room.endedNotified) {
@@ -179,12 +397,12 @@ export class RoomManager {
           crowns: room.engine.crowns,
           reason: '对手已离开对局，你直接获胜！'
         });
-        other.roomId = undefined;
-        other.side = undefined;
       }
+      this.destroyRoom(room);
+      return;
     }
 
-    const stillActive = room.clients.some((c) => c !== null);
+    const stillActive = room.clients.some((c) => c !== null) || room.sessionIds.some((s) => s !== null);
     if (!stillActive || room.mode === 'bot') {
       this.destroyRoom(room);
     }
@@ -202,11 +420,14 @@ export class RoomManager {
       engine,
       bot,
       clients: [player, null],
+      sessionIds: [player.sessionId, null],
+      disconnectTimers: [null, null],
       endedNotified: false
     };
     player.roomId = id;
     player.side = 0;
     this.rooms.set(id, room);
+    this.sessionToRoom.set(player.sessionId, { roomId: id, side: 0 });
 
     this.send(player.ws, { type: 'MATCH_STARTED', mySide: 0, mode: 'bot' });
     this.send(player.ws, { type: 'STATE_SNAPSHOT', snapshot: engine.getSnapshot(0) });
@@ -222,6 +443,8 @@ export class RoomManager {
       mode: 'pvp',
       engine,
       clients: [p0, p1],
+      sessionIds: [p0.sessionId, p1.sessionId],
+      disconnectTimers: [null, null],
       endedNotified: false
     };
     p0.roomId = id;
@@ -229,6 +452,8 @@ export class RoomManager {
     p1.roomId = id;
     p1.side = 1;
     this.rooms.set(id, room);
+    this.sessionToRoom.set(p0.sessionId, { roomId: id, side: 0 });
+    this.sessionToRoom.set(p1.sessionId, { roomId: id, side: 1 });
 
     this.send(p0.ws, { type: 'MATCH_STARTED', mySide: 0, mode: 'pvp', roomCode: code });
     this.send(p1.ws, { type: 'MATCH_STARTED', mySide: 1, mode: 'pvp', roomCode: code });
@@ -239,6 +464,11 @@ export class RoomManager {
 
   private startRoomLoop(room: GameRoom): void {
     room.timer = setInterval(() => {
+      // Pause solo Bot match while player is temporarily disconnected during grace period
+      if (room.mode === 'bot' && !room.clients[0]) {
+        return;
+      }
+
       if (room.engine.phase !== 'ended') {
         room.bot?.update(room.engine, TICK_DT);
         room.engine.step(TICK_DT);
@@ -255,6 +485,7 @@ export class RoomManager {
 
       if (room.engine.phase === 'ended' && !room.endedNotified) {
         room.endedNotified = true;
+        this.clearRoomSessions(room);
         for (const side of [0, 1] as Side[]) {
           const client = room.clients[side];
           if (client && client.ws.readyState === 1) {
@@ -279,10 +510,19 @@ export class RoomManager {
       clearInterval(room.timer);
       room.timer = undefined;
     }
+    this.clearRoomSessions(room);
+    for (const side of [0, 1] as Side[]) {
+      const client = room.clients[side];
+      if (client) {
+        client.roomId = undefined;
+        client.side = undefined;
+        room.clients[side] = null;
+      }
+    }
     this.rooms.delete(room.id);
   }
 
-  private send(ws: WebSocket, msg: ServerMessage): void {
+  private send(ws: SocketLike, msg: ServerMessage): void {
     if (ws.readyState === 1) {
       ws.send(JSON.stringify(msg));
     }

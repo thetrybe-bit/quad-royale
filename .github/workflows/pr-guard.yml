@@ -70,7 +70,7 @@ jobs:
           while IFS= read -r file; do
             [ -z "$file" ] && continue
             case "$file" in
-              专门建模/*|public/models/*|public/art/cards/*|public/audio/*|shared/cards.ts|card-ideas/*|models/README.md)
+              tools/model-studio/*|public/models/*|public/art/cards/*|public/audio/*|shared/cards.ts|card-ideas/*|models/README.md)
                 echo "ALLOWED: $file"
                 ;;
               *)
@@ -82,7 +82,7 @@ jobs:
 
           if [ -n "$BLOCKED" ]; then
             echo "::error::This PR modifies locked core files outside the card/model contributor scope:${BLOCKED}"
-            echo "Allowed paths: 专门建模/, public/models/, public/art/cards/, public/audio/, shared/cards.ts, card-ideas/, models/README.md"
+            echo "Allowed paths: tools/model-studio/, public/models/, public/art/cards/, public/audio/, shared/cards.ts, card-ideas/, models/README.md"
             echo "Maintainer @thetrybe-bit can add label 'allow-core-changes' if intentional."
             exit 1
           fi

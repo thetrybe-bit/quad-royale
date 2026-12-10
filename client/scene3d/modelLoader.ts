@@ -47,6 +47,7 @@ export interface LoadedJointRig {
   ringB?: THREE.Object3D;
   rest: Record<string, JointRestTransform>;
   materials: THREE.MeshStandardMaterial[];
+  ownedMaterials: THREE.Material[];
 }
 
 interface TeamColorSwap {
@@ -164,7 +165,8 @@ export function bindStandardJoints(root: THREE.Group): LoadedJointRig {
   const rig: LoadedJointRig = {
     root,
     rest,
-    materials: []
+    materials: [],
+    ownedMaterials: []
   };
 
   for (const [prop, nodeName] of JOINT_BINDINGS) {
@@ -202,6 +204,7 @@ export function instantiateCustomModel(
 
     const cloneMat = (mat: THREE.Material): THREE.Material => {
       const cloned = mat.clone();
+      rig.ownedMaterials.push(cloned);
       if (cloned instanceof THREE.MeshStandardMaterial) {
         if (swaps) {
           for (const swap of swaps) {
@@ -235,4 +238,17 @@ export function instantiateCustomModel(
   });
 
   return rig;
+}
+
+/**
+ * Dispose only per-instance cloned materials on a LoadedJointRig.
+ * Shared geometries and shared textures remain cached for future instances.
+ */
+export function disposeLoadedJointRig(rig: LoadedJointRig | null | undefined): void {
+  if (!rig) return;
+  for (const mat of rig.ownedMaterials) {
+    mat.dispose();
+  }
+  rig.ownedMaterials.length = 0;
+  rig.materials.length = 0;
 }
