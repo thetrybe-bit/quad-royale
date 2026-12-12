@@ -4,7 +4,17 @@ export default defineConfig({
   root: '.',
   build: {
     outDir: 'dist/client',
-    emptyOutDir: true
+    emptyOutDir: true,
+    chunkSizeWarningLimit: 750,
+    rollupOptions: {
+      output: {
+        manualChunks(id) {
+          if (id.includes('node_modules/three')) {
+            return 'three-vendor';
+          }
+        }
+      }
+    }
   },
   server: {
     proxy: {

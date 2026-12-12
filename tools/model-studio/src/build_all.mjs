@@ -23,7 +23,7 @@ const SCRIPTS = [
 
 for (const script of SCRIPTS) {
   console.log(`\n=== Building ${script} ===`);
-  execFileSync('node', [path.join(__dirname, script)], { stdio: 'inherit' });
+  execFileSync(process.execPath, [path.join(__dirname, script)], { stdio: 'inherit' });
 }
 
 console.log(`\nAll ${SCRIPTS.length} models built and verified successfully.`);

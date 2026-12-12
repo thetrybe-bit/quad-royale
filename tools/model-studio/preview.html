@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>Campus Royale · Model Studio 3D 预览大厅</title>
+  <title>Quad Royale · Model Studio 3D 预览大厅</title>
   <style>
     * { box-sizing: border-box; margin: 0; padding: 0; }
     html, body {
@@ -171,7 +171,7 @@
   <canvas id="viewport"></canvas>
 
   <div class="panel" id="hudPanel">
-    <h1>Campus Royale · 12 模型总览</h1>
+    <h1>Quad Royale · 14 模型总览</h1>
     <div class="sub" id="modelLabel">正在加载...</div>
 
     <div class="section-title">切换卡牌 / 建筑模型</div>
@@ -353,6 +353,28 @@
       return joints;
     }
 
+    function disposeObject3D(root) {
+      if (!root) return;
+      const geometries = new Set();
+      const materials = new Set();
+      root.traverse((obj) => {
+        if (obj.geometry && typeof obj.geometry.dispose === 'function') {
+          geometries.add(obj.geometry);
+        }
+        if (obj.material) {
+          if (Array.isArray(obj.material)) {
+            for (const m of obj.material) {
+              if (m && typeof m.dispose === 'function') materials.add(m);
+            }
+          } else if (typeof obj.material.dispose === 'function') {
+            materials.add(obj.material);
+          }
+        }
+      });
+      for (const g of geometries) g.dispose();
+      for (const m of materials) m.dispose();
+    }
+
     function enableShadows(root) {
       root.traverse((obj) => {
         if (obj.isMesh) {
@@ -455,11 +477,31 @@
       async function switchModel(file) {
         currentFile = file;
         document.getElementById('modelLabel').textContent = `正在加载 ${file}...`;
-        const template = await loadGLB(file);
+        let template;
+        try {
+          template = await loadGLB(file);
+        } catch (err) {
+          console.error(err);
+          document.getElementById('modelLabel').textContent = `加载失败: ${file}`;
+          return;
+        }
+        if (currentFile !== file) {
+          disposeObject3D(template);
+          return;
+        }
         const cfg = CATALOG[file] || { radius: 0.8, plinth: 2.4, cam: [2.2, 1.8, 2.4], target: [0, 0.9, 0] };
 
-        if (activeRoot) scene.remove(activeRoot);
-        if (activePlinth) scene.remove(activePlinth);
+        if (activeRoot) {
+          scene.remove(activeRoot);
+          disposeObject3D(activeRoot);
+          activeRoot = null;
+        }
+        if (activePlinth) {
+          scene.remove(activePlinth);
+          disposeObject3D(activePlinth);
+          activePlinth = null;
+          activeGuides = null;
+        }
         pivotHelpers = [];
 
         const plinthObj = createTurntablePlinth(cfg.plinth, cfg.radius, showGrid);
@@ -774,6 +816,51 @@
             pose: (j, r) => {
               if (j.Turret) j.Turret.rotation.y = 0.65;
               if (j.Barrel) j.Barrel.position.z = r.Barrel.pos.z - 0.20;
+            }
+          }
+        ],
+        4: [
+          {
+            file: 'buyi_kennel.glb',
+            label: '1. buyi_kennel (布依狗窝)',
+            cam: [2.55, 2.05, 2.85],
+            target: [0, 0.85, 0.04],
+            pose: () => {}
+          },
+          {
+            file: 'buyi_wild_dog.glb',
+            label: '2. buyi_wild_dog (布依野狗)',
+            cam: [1.45, 1.02, 1.65],
+            target: [0, 0.45, 0.06],
+            pose: (j) => {
+              if (j.Jaw) j.Jaw.rotation.x = 0.48;
+              if (j.Leg_FL) j.Leg_FL.rotation.x = 0.38;
+              if (j.Leg_BR) j.Leg_BR.rotation.x = 0.38;
+              if (j.Leg_FR) j.Leg_FR.rotation.x = -0.32;
+              if (j.Leg_BL) j.Leg_BL.rotation.x = -0.32;
+              if (j.Tail) j.Tail.rotation.y = 0.25;
+            }
+          },
+          {
+            file: 'wild_dog.glb',
+            label: '3. wild_dog (野狗 · 体素保留版)',
+            cam: [1.50, 1.08, 1.72],
+            target: [0, 0.46, 0.08],
+            pose: (j) => {
+              if (j.Jaw) j.Jaw.rotation.x = 0.50;
+              if (j.Leg_FL) j.Leg_FL.rotation.x = 0.38;
+              if (j.Leg_BR) j.Leg_BR.rotation.x = 0.38;
+              if (j.Leg_FR) j.Leg_FR.rotation.x = -0.32;
+              if (j.Leg_BL) j.Leg_BL.rotation.x = -0.32;
+            }
+          },
+          {
+            file: 'campus_tesla.glb',
+            label: '4. campus_tesla (校园电击岗亭对照)',
+            cam: [2.70, 2.15, 2.95],
+            target: [0, 1.10, 0],
+            pose: (j) => {
+              if (j.Turret) j.Turret.rotation.y = 0.36;
             }
           }
         ]
