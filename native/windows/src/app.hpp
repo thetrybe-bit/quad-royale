@@ -1,0 +1,88 @@
+#pragma once
+
+#include <windows.h>
+
+#include <filesystem>
+#include <string>
+#include <unordered_map>
+#include <unordered_set>
+#include <vector>
+
+#include "audio.hpp"
+#include "game_data.hpp"
+#include "network.hpp"
+#include "renderer3d.hpp"
+#include "ui_d2d.hpp"
+
+namespace qr {
+
+struct LaunchOptions {
+  std::string serverAddress = "127.0.0.1:3000";
+  std::filesystem::path assetsOverride;
+  std::filesystem::path screenshotPath;
+  bool smokeTest = false;
+  bool smokeBattleView = false;
+};
+
+class App {
+ public:
+  App() = default;
+  ~App();
+
+  App(const App&) = delete;
+  App& operator=(const App&) = delete;
+
+  bool init(HINSTANCE hInstance, const LaunchOptions& opts, std::string* outErr = nullptr);
+  int run();
+  int runSmokeTest(const LaunchOptions& opts, std::string& outLog);
+  void shutdown();
+
+  LRESULT handleMessage(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam);
+
+ private:
+  void showToast(const std::string& msg, float duration = 2.6f);
+  void processNetworkEvents();
+  void processSnapshotAudio(const GameStateSnapshot& snap);
+  void updateAndRender(float dt);
+  void handleResize(uint32_t w, uint32_t h);
+
+  void onMouseDown(float x, float y);
+  void onMouseMove(float x, float y);
+  void onMouseUp(float x, float y);
+  void onRightClick();
+  void onMouseWheel(int delta);
+  void onKeyDown(WPARAM vk);
+  void onChar(wchar_t ch);
+  void deploySelectedAt(float screenX, float screenY);
+  void triggerAction(const HitRect& hit);
+
+  HWND hwnd_ = nullptr;
+  uint32_t width_ = 1280;
+  uint32_t height_ = 800;
+  bool running_ = false;
+  bool headless_ = false;
+  std::filesystem::path assetsDir_;
+
+  Renderer3D renderer_;
+  UiD2D uiD2d_;
+  NetworkClient network_;
+  AudioEngine audio_;
+
+  UiViewState ui_;
+  GameStateSnapshot showcaseSnap_;
+  GameStateSnapshot liveSnap_;
+  bool hasLiveSnap_ = false;
+  int currentMySide_ = 0;
+  std::string lastMode_ = "bot";
+
+  // SFX edge detection
+  std::unordered_map<std::string, float> prevTowerAtk_;
+  std::unordered_set<std::string> playedVfxIds_;
+  int prevCrownsTotal_ = 0;
+
+  float mouseDownX_ = 0.0f;
+  float mouseDownY_ = 0.0f;
+  bool pointerDownOnHand_ = false;
+};
+
+}  // namespace qr

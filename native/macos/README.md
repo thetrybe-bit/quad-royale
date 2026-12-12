@@ -1,0 +1,63 @@
+# Quad Royale — 原生 macOS Swift 3D 客户端
+
+100% 零第三方依赖原生 macOS 3D 客户端，纯基于 Apple 系统框架（`AppKit`、`SceneKit` (Metal)、`QuartzCore`、`AVFoundation`、`Foundation`、`simd`）构建，不使用 `WKWebView`、Electron 或任何外部 SwiftPM 依赖。
+
+## 环境要求
+
+- macOS 13.0 (Ventura) 或更高版本（支持 Apple Silicon 与 Intel）
+- Xcode 15+ 或 Swift 5.9+ Command Line Tools
+- 运行中的 Quad Royale 权威服务端（仓库根目录 `npm run dev` 或 `npm start`，默认监听 `127.0.0.1:3000`）
+
+## 快速运行与打包
+
+### 1. 直接运行（开发模式）
+
+```bash
+cd native/macos
+swift run QuadRoyaleMac
+```
+
+支持可选命令行启动参数：
+
+```bash
+swift run QuadRoyaleMac --server 192.168.1.20:3000 --assets ../../public
+```
+
+- `--server <host:port>`：指定 WebSocket/HTTP 服务器地址（默认 `127.0.0.1:3000`，支持 `host:port`、`http://`、`ws://`、`wss://`）。
+- `--assets <dir>`：手动指定 `public/` 资产目录。省略时自动依次探测 `Bundle.main.resourceURL/public` 及向上 8 级工作区 `public/` 目录。
+
+### 2. 一键打包独立 `QuadRoyale.app`
+
+```bash
+cd native/macos
+chmod +x build_app.sh
+./build_app.sh
+open QuadRoyale.app
+```
+
+`build_app.sh` 会自动执行 `swift build -c release`、生成 `QuadRoyale.app/Contents/Info.plist`（含本地局域网 ATS 配置）、将仓库 `public/` 静态资产完整拷贝至 `Contents/Resources/public` 并做本地 ad-hoc 签名。
+
+## 源码架构
+
+| 文件 | 职责 |
+|---|---|
+| `Package.swift` | SwiftPM 5.9 清单，零第三方依赖（`dependencies: []`），目标平台 `.macOS(.v13)` |
+| `Sources/QuadRoyaleMac/AppConfig.swift` | CLI 参数解析、`public/` 资产自动探测、`UserDefaults` 持久化（无限圣水默认关闭）、卡图/精灵图缓存 |
+| `Sources/QuadRoyaleMac/GameModels.swift` | 与 `shared/types.ts`、`shared/constants.ts`、`shared/cards.ts` 1:1 对齐的全部 `Codable` 协议消息（9 `ClientMessage` + 9 `ServerMessage`）、10 张卡牌与 14 实体图鉴数据、`isValidDeployPosition`、`getTerrainHeight` |
+| `Sources/QuadRoyaleMac/NetworkClient.swift` | `Foundation` 原生 `URLSessionWebSocketTask`，指数退避断线重连、20s Ping 保活、`/api/info` 探测、`@MainActor` 派发 |
+| `Sources/QuadRoyaleMac/GLBLoader.swift` | 纯 Swift 自写 binary glTF 2.0 (`.glb`) 解析器（支持索引 `UNSIGNED_BYTE`/`UNSIGNED_SHORT`/`UNSIGNED_INT` 与非索引网格、`matrix` & TRS 节点变换、21 关节绑定、PBR + `KHR_materials_emissive_strength`、`ENEMY_COLOR_SWAPS` 且精准保护 `#334155` 金属炮管、按阵营共享缓存模板） |
+| `Sources/QuadRoyaleMac/CampusSceneBuilder.swift` | 3D 校园场景：浮岛地基、CoreGraphics 棋盘格草地与石板路纹理、流动河水与波纹、精确拱形双木桥（`0.21~0.38` 高程）、围墙/树/长椅/看台/路灯、方向光软阴影 |
+| `Sources/QuadRoyaleMac/EntityRigs.swift` | 6 座防御塔、10 类单位/建筑（含 21 关节实时程序化动画与高程贴合防穿模 + 缺失资产时的 `SCNBox` 程序化回退）、隐形地刺、投射物与 3D 粒子/冲击波池 |
+| `Sources/QuadRoyaleMac/ArenaSceneView.swift` | Metal `SCNView` 视口、蓝/红 180° 相机切换、精确射线-地面相交 `screenToWorld`、3D 禁区/压境绿区/射程圈预览、2D 投影血条/`Zzz`/减速与地刺标签/飘字叠层、3D 沙盒轨道视角 |
+| `Sources/QuadRoyaleMac/AudioEngine.swift` | `AVFoundation`（`AVAudioEngine` + `AVAudioPlayerNode` 纯代码 PCM 合成战斗音效 + `AVAudioPlayer` 播放 `public/audio/bgm/*.mp3` 与塔炮音效，缺失文件优雅回退，干净静音） |
+| `Sources/QuadRoyaleMac/LobbyViews.swift` | AppKit 大厅（服务器地址与真实 WS 在线绿灯、人机/快速匹配/4位好友房、无限圣水开关默认关闭）、10 选 8 可视化卡组编组与 14 实体图鉴页 |
+| `Sources/QuadRoyaleMac/BattleHUDViews.swift` | 战斗顶栏 HUD、圣水条与 4 张点击/拖拽出牌手牌 + 下一张预览 + 拖拽幽灵卡、等待/结算弹窗、事件与重连横幅、顶层 Toast |
+| `Sources/QuadRoyaleMac/MainWindowController.swift` | 主窗口状态机、快捷键（`1-4` 选卡、`ESC` 取消、`M` 静音）、60Hz `@MainActor` 渲染驱动 |
+| `Sources/QuadRoyaleMac/main.swift` | 纯 AppKit `NSApplication` 入口与标准 macOS 菜单栏 |
+
+## 快捷键与操作
+
+- **出牌**：支持「点击手牌再点 3D 战场」与「直接从手牌拖拽到 3D 战场」两种交互
+- **数字键 `1`–`4`**：快捷选中 / 取消对应手牌槽位
+- **右键 / `ESC`**：取消当前选卡或退出 3D 沙盒预览
+- **`M` 键**：全局静音 / 取消静音

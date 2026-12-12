@@ -1,0 +1,1208 @@
+import AppKit
+import Foundation
+import QuartzCore
+
+// MARK: - Shared AppKit Helpers
+
+@MainActor
+final class FlippedContentView: NSView {
+    override var isFlipped: Bool { true }
+}
+
+@MainActor
+final class StyledActionButton: NSButton {
+    private var normalBg: NSColor
+    private var hoverBg: NSColor
+    private var textColor: NSColor
+    private var borderCol: NSColor
+    private var trackingRef: NSTrackingArea?
+    private var isHovered: Bool = false
+
+    init(
+        title: String,
+        bgColor: NSColor,
+        hoverColor: NSColor? = nil,
+        textColor: NSColor = .white,
+        borderColor: NSColor = NSColor(white: 1.0, alpha: 0.16),
+        fontSize: CGFloat = 13.5,
+        weight: NSFont.Weight = .semibold,
+        cornerRadius: CGFloat = 10.0,
+        target: AnyObject? = nil,
+        action: Selector? = nil
+    ) {
+        self.normalBg = bgColor
+        self.hoverBg = hoverColor ?? bgColor.blended(withFraction: 0.16, of: .white) ?? bgColor
+        self.textColor = textColor
+        self.borderCol = borderColor
+        super.init(frame: .zero)
+        self.isBordered = false
+        self.wantsLayer = true
+        self.layer?.cornerRadius = cornerRadius
+        self.layer?.borderWidth = 1.0
+        self.font = NSFont.systemFont(ofSize: fontSize, weight: weight)
+        self.target = target
+        self.action = action
+        self.setButtonTitle(title)
+        applyVisualStyle()
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) {
+        fatalError("init(coder:) has not been implemented")
+    }
+
+    func setButtonTitle(_ title: String) {
+        self.title = title
+        let para = NSMutableParagraphStyle()
+        para.alignment = .center
+        let attrs: [NSAttributedString.Key: Any] = [
+            .font: self.font ?? NSFont.systemFont(ofSize: 13.5, weight: .semibold),
+            .foregroundColor: textColor,
+            .paragraphStyle: para
+        ]
+        self.attributedTitle = NSAttributedString(string: title, attributes: attrs)
+    }
+
+    func updatePalette(bgColor: NSColor, textColor: NSColor? = nil, borderColor: NSColor? = nil) {
+        self.normalBg = bgColor
+        self.hoverBg = bgColor.blended(withFraction: 0.16, of: .white) ?? bgColor
+        if let tc = textColor {
+            self.textColor = tc
+            setButtonTitle(self.title)
+        }
+        if let bc = borderColor {
+            self.borderCol = bc
+        }
+        applyVisualStyle()
+    }
+
+    override func updateTrackingAreas() {
+        super.updateTrackingAreas()
+        if let existing = trackingRef {
+            removeTrackingArea(existing)
+        }
+        let area = NSTrackingArea(
+            rect: bounds,
+            options: [.mouseEnteredAndExited, .activeInKeyWindow, .inVisibleRect],
+            owner: self,
+            userInfo: nil
+        )
+        addTrackingArea(area)
+        trackingRef = area
+    }
+
+    override func mouseEntered(with event: NSEvent) {
+        isHovered = true
+        applyVisualStyle()
+    }
+
+    override func mouseExited(with event: NSEvent) {
+        isHovered = false
+        applyVisualStyle()
+    }
+
+    private func applyVisualStyle() {
+        layer?.backgroundColor = (isHovered ? hoverBg : normalBg).cgColor
+        layer?.borderColor = borderCol.cgColor
+    }
+}
+
+// MARK: - Interactive Deck Card Tile (PNG Art + Cost Badge + Checkmark)
+
+@MainActor
+final class DeckTileView: NSView {
+    let cardId: CardId
+    var onTap: ((CardId) -> Void)?
+
+    private let imageView = NSImageView()
+    private let costBadge = NSTextField(labelWithString: "")
+    private let checkBadge = NSTextField(labelWithString: "✓")
+    private let nameLabel = NSTextField(labelWithString: "")
+    private let statLabel = NSTextField(labelWithString: "")
+
+    init(card: CardDef, image: NSImage, selected: Bool, inspected: Bool) {
+        self.cardId = card.id
+        super.init(frame: .zero)
+        wantsLayer = true
+        layer?.cornerRadius = 11.0
+        layer?.masksToBounds = true
+        setupViews(card: card, image: image)
+        updateState(card: card, selected: selected, inspected: inspected)
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) {
+        fatalError("init(coder:) has not been implemented")
+    }
+
+    private func setupViews(card: CardDef, image: NSImage) {
+        imageView.translatesAutoresizingMaskIntoConstraints = false
+        imageView.image = image
+        imageView.imageScaling = .scaleProportionallyUpOrDown
+        imageView.wantsLayer = true
+        imageView.layer?.cornerRadius = 7.0
+        imageView.layer?.masksToBounds = true
+        addSubview(imageView)
+
+        costBadge.translatesAutoresizingMaskIntoConstraints = false
+        costBadge.stringValue = "\(card.cost)"
+        costBadge.font = NSFont.monospacedDigitSystemFont(ofSize: 11.5, weight: .heavy)
+        costBadge.textColor = .white
+        costBadge.alignment = .center
+        costBadge.wantsLayer = true
+        costBadge.layer?.backgroundColor = NSColor(hex: 0x9333EA).cgColor
+        costBadge.layer?.cornerRadius = 9.5
+        costBadge.layer?.borderWidth = 1.0
+        costBadge.layer?.borderColor = NSColor(hex: 0xE9D5FF, alpha: 0.7).cgColor
+        addSubview(costBadge)
+
+        checkBadge.translatesAutoresizingMaskIntoConstraints = false
+        checkBadge.font = NSFont.systemFont(ofSize: 11, weight: .heavy)
+        checkBadge.textColor = .white
+        checkBadge.alignment = .center
+        checkBadge.wantsLayer = true
+        checkBadge.layer?.backgroundColor = NSColor(hex: 0x16A34A).cgColor
+        checkBadge.layer?.cornerRadius = 9.5
+        addSubview(checkBadge)
+
+        nameLabel.translatesAutoresizingMaskIntoConstraints = false
+        nameLabel.stringValue = card.name
+        nameLabel.font = NSFont.systemFont(ofSize: 11.5, weight: .bold)
+        nameLabel.textColor = NSColor(hex: 0xF8FAFC)
+        nameLabel.alignment = .center
+        nameLabel.lineBreakMode = .byTruncatingTail
+        addSubview(nameLabel)
+
+        statLabel.translatesAutoresizingMaskIntoConstraints = false
+        statLabel.stringValue = card.miniStatText
+        statLabel.font = NSFont.systemFont(ofSize: 9.5, weight: .medium)
+        statLabel.textColor = NSColor(hex: 0x94A3B8)
+        statLabel.alignment = .center
+        statLabel.lineBreakMode = .byTruncatingTail
+        addSubview(statLabel)
+
+        NSLayoutConstraint.activate([
+            imageView.topAnchor.constraint(equalTo: topAnchor, constant: 6),
+            imageView.centerXAnchor.constraint(equalTo: centerXAnchor),
+            imageView.widthAnchor.constraint(equalToConstant: 78),
+            imageView.heightAnchor.constraint(equalToConstant: 86),
+
+            costBadge.topAnchor.constraint(equalTo: topAnchor, constant: 4),
+            costBadge.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 5),
+            costBadge.widthAnchor.constraint(equalToConstant: 20),
+            costBadge.heightAnchor.constraint(equalToConstant: 19),
+
+            checkBadge.topAnchor.constraint(equalTo: topAnchor, constant: 4),
+            checkBadge.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -5),
+            checkBadge.widthAnchor.constraint(equalToConstant: 19),
+            checkBadge.heightAnchor.constraint(equalToConstant: 19),
+
+            nameLabel.topAnchor.constraint(equalTo: imageView.bottomAnchor, constant: 4),
+            nameLabel.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 4),
+            nameLabel.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -4),
+
+            statLabel.topAnchor.constraint(equalTo: nameLabel.bottomAnchor, constant: 1),
+            statLabel.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 4),
+            statLabel.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -4),
+            statLabel.bottomAnchor.constraint(lessThanOrEqualTo: bottomAnchor, constant: -4)
+        ])
+    }
+
+    func updateState(card: CardDef, selected: Bool, inspected: Bool) {
+        checkBadge.isHidden = !selected
+        if inspected {
+            layer?.borderWidth = 2.0
+            layer?.borderColor = NSColor(hex: 0x38BDF8).cgColor
+        } else if selected {
+            layer?.borderWidth = 1.5
+            layer?.borderColor = NSColor(hex: card.rarity.accentHex, alpha: 0.9).cgColor
+        } else {
+            layer?.borderWidth = 1.0
+            layer?.borderColor = NSColor(white: 1.0, alpha: 0.12).cgColor
+        }
+        layer?.backgroundColor = selected
+            ? NSColor(hex: 0x1E293B, alpha: 0.92).cgColor
+            : NSColor(hex: 0x0F172A, alpha: 0.65).cgColor
+        alphaValue = selected ? 1.0 : 0.72
+    }
+
+    override func mouseDown(with event: NSEvent) {
+        onTap?(cardId)
+    }
+}
+
+// MARK: - Lobby Overlay Delegate & Main Lobby View
+
+@MainActor
+protocol LobbyOverlayDelegate: AnyObject {
+    func lobbyDidRequestReconnect(serverAddress: String)
+    func lobbyDidRequestStartBot()
+    func lobbyDidRequestQuickMatch()
+    func lobbyDidRequestCreateRoom()
+    func lobbyDidRequestJoinRoom(code: String)
+    func lobbyDidToggleInfiniteElixir()
+    func lobbyDidToggleMute()
+    func lobbyDidToggleSandboxPreview()
+    func lobbyDidChangeDeck(_ deck: [CardId])
+    func lobbyDidEmitToast(_ message: String)
+}
+
+@MainActor
+final class LobbyOverlayView: NSView, NSTextFieldDelegate {
+    weak var delegate: LobbyOverlayDelegate?
+
+    private let assets: AssetRepository
+    private var deck: [CardId]
+    private var inspectedCard: CardId = .wildDog
+    private var infiniteElixirEnabled: Bool = false
+    private var activeTabIndex: Int = 0
+
+    private let cardContainer = NSView()
+    private let statusDot = NSView()
+    private let statusTextLabel = NSTextField(labelWithString: "离线")
+    private let serverField = NSTextField()
+    private let connectButton: StyledActionButton
+    private let muteButton: StyledActionButton
+    private let sandboxButton: StyledActionButton
+
+    private let tabBattleBtn: StyledActionButton
+    private let tabDeckBtn: StyledActionButton
+    private let tabEncyBtn: StyledActionButton
+
+    // Panes
+    private let battlePane = NSView()
+    private let deckPane = NSView()
+    private let encyPane = NSView()
+
+    // Battle Pane subviews
+    private let infiniteToggleBtn: StyledActionButton
+    private let roomCodeField = NSTextField()
+    private let lanInfoLabel = NSTextField(labelWithString: "服务端信息：等待连接...")
+    private let battleDeckAvgLabel = NSTextField(labelWithString: "均费 3.8")
+    private let battleDeckStrip = NSStackView()
+
+    // Deck Pane subviews
+    private let deckHeaderLabel = NSTextField(labelWithString: "已选 8/8 张 · 均费 3.8")
+    private let deckRowsStack = NSStackView()
+    private var deckTileViews: [CardId: DeckTileView] = [:]
+    private let inspImageView = NSImageView()
+    private let inspTitleLabel = NSTextField(labelWithString: "")
+    private let inspSpecsLabel = NSTextField(wrappingLabelWithString: "")
+    private let inspSummaryLabel = NSTextField(wrappingLabelWithString: "")
+    private let inspTipLabel = NSTextField(wrappingLabelWithString: "")
+
+    init(
+        assets: AssetRepository,
+        initialServer: String,
+        initialDeck: [CardId],
+        initialInfinite: Bool,
+        initialMuted: Bool
+    ) {
+        self.assets = assets
+        self.deck = initialDeck
+        self.infiniteElixirEnabled = initialInfinite
+
+        self.connectButton = StyledActionButton(
+            title: "连接",
+            bgColor: NSColor(hex: 0x2563EB),
+            fontSize: 12.0,
+            cornerRadius: 8.0
+        )
+        self.muteButton = StyledActionButton(
+            title: initialMuted ? "🔇" : "🔊",
+            bgColor: NSColor(hex: 0x1E293B),
+            fontSize: 13.0,
+            cornerRadius: 8.0
+        )
+        self.sandboxButton = StyledActionButton(
+            title: "3D 视角",
+            bgColor: NSColor(hex: 0x0F766E),
+            fontSize: 12.0,
+            cornerRadius: 8.0
+        )
+
+        self.tabBattleBtn = StyledActionButton(title: "⚔️ 对战大厅", bgColor: NSColor(hex: 0x2563EB), fontSize: 13.0, cornerRadius: 9.0)
+        self.tabDeckBtn = StyledActionButton(title: "🃏 卡组编组", bgColor: NSColor(hex: 0x1E293B), fontSize: 13.0, cornerRadius: 9.0)
+        self.tabEncyBtn = StyledActionButton(title: "📖 实体图鉴 (14)", bgColor: NSColor(hex: 0x1E293B), fontSize: 13.0, cornerRadius: 9.0)
+
+        self.infiniteToggleBtn = StyledActionButton(
+            title: "∞ 无限圣水：关",
+            bgColor: NSColor(hex: 0x1E293B),
+            fontSize: 12.5,
+            cornerRadius: 10.0
+        )
+
+        super.init(frame: .zero)
+        wantsLayer = true
+        layer?.backgroundColor = NSColor(hex: 0x060A14, alpha: 0.68).cgColor
+
+        serverField.stringValue = initialServer
+        setupHierarchy()
+        wireActions()
+        updateInfiniteButton()
+        rebuildBattleDeckStrip()
+        rebuildDeckBuilder()
+        buildEncyclopediaPane()
+        switchTab(0)
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) {
+        fatalError("init(coder:) has not been implemented")
+    }
+
+    // MARK: - Public State Updates
+
+    func setConnectionState(connected: Bool, reconnecting: Bool) {
+        if connected {
+            statusDot.layer?.backgroundColor = NSColor(hex: 0x22C55E).cgColor
+            statusTextLabel.stringValue = "在线"
+            statusTextLabel.textColor = NSColor(hex: 0x86EFAC)
+        } else if reconnecting {
+            statusDot.layer?.backgroundColor = NSColor(hex: 0xF59E0B).cgColor
+            statusTextLabel.stringValue = "重连中"
+            statusTextLabel.textColor = NSColor(hex: 0xFDE68A)
+        } else {
+            statusDot.layer?.backgroundColor = NSColor(hex: 0xEF4444).cgColor
+            statusTextLabel.stringValue = "离线"
+            statusTextLabel.textColor = NSColor(hex: 0xFCA5A5)
+        }
+    }
+
+    func updateServerInfo(_ info: ServerInfoResponse?) {
+        guard let info else {
+            lanInfoLabel.stringValue = "服务端状态：未获取到 /api/info（请确认 Node 服务端已在 \(serverField.stringValue) 启动）"
+            return
+        }
+        let lanText = (info.lanUrls?.first).map { "局域网 \($0)" } ?? "本机端口 \(info.port)"
+        let onlineCount = info.onlinePlayers ?? 0
+        let roomsCount = info.activeRooms ?? 0
+        lanInfoLabel.stringValue = "服务端就绪 · \(lanText) · 在线 \(onlineCount) 人 · 活跃房间 \(roomsCount)"
+    }
+
+    func setInfiniteElixir(_ enabled: Bool) {
+        self.infiniteElixirEnabled = enabled
+        updateInfiniteButton()
+    }
+
+    func setMuted(_ muted: Bool) {
+        muteButton.setButtonTitle(muted ? "🔇" : "🔊")
+    }
+
+    func currentServerAddress() -> String {
+        let trimmed = serverField.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
+        return trimmed.isEmpty ? "127.0.0.1:3000" : trimmed
+    }
+
+    // MARK: - Layout Setup
+
+    private func setupHierarchy() {
+        cardContainer.translatesAutoresizingMaskIntoConstraints = false
+        cardContainer.wantsLayer = true
+        cardContainer.layer?.backgroundColor = NSColor(hex: 0x0E1525, alpha: 0.92).cgColor
+        cardContainer.layer?.cornerRadius = 18.0
+        cardContainer.layer?.borderWidth = 1.0
+        cardContainer.layer?.borderColor = NSColor(white: 1.0, alpha: 0.14).cgColor
+        addSubview(cardContainer)
+
+        NSLayoutConstraint.activate([
+            cardContainer.centerXAnchor.constraint(equalTo: centerXAnchor),
+            cardContainer.centerYAnchor.constraint(equalTo: centerYAnchor),
+            cardContainer.widthAnchor.constraint(lessThanOrEqualToConstant: 900),
+            cardContainer.widthAnchor.constraint(equalTo: widthAnchor, constant: -48).withPriority(.defaultHigh),
+            cardContainer.heightAnchor.constraint(lessThanOrEqualToConstant: 660),
+            cardContainer.heightAnchor.constraint(equalTo: heightAnchor, constant: -44).withPriority(.defaultHigh),
+            cardContainer.widthAnchor.constraint(greaterThanOrEqualToConstant: 680),
+            cardContainer.heightAnchor.constraint(greaterThanOrEqualToConstant: 540)
+        ])
+
+        // Top Header Bar
+        let headerRow = NSView()
+        headerRow.translatesAutoresizingMaskIntoConstraints = false
+        cardContainer.addSubview(headerRow)
+
+        let titleLabel = NSTextField(labelWithString: "QUAD ROYALE · 摩登都市校园")
+        titleLabel.translatesAutoresizingMaskIntoConstraints = false
+        titleLabel.font = NSFont.systemFont(ofSize: 18, weight: .heavy)
+        titleLabel.textColor = .white
+        headerRow.addSubview(titleLabel)
+
+        let statusPill = NSView()
+        statusPill.translatesAutoresizingMaskIntoConstraints = false
+        statusPill.wantsLayer = true
+        statusPill.layer?.backgroundColor = NSColor(hex: 0x1E293B, alpha: 0.9).cgColor
+        statusPill.layer?.cornerRadius = 11.0
+        statusPill.layer?.borderWidth = 1.0
+        statusPill.layer?.borderColor = NSColor(white: 1.0, alpha: 0.12).cgColor
+        headerRow.addSubview(statusPill)
+
+        statusDot.translatesAutoresizingMaskIntoConstraints = false
+        statusDot.wantsLayer = true
+        statusDot.layer?.cornerRadius = 4.5
+        statusDot.layer?.backgroundColor = NSColor(hex: 0xEF4444).cgColor
+        statusPill.addSubview(statusDot)
+
+        statusTextLabel.translatesAutoresizingMaskIntoConstraints = false
+        statusTextLabel.font = NSFont.systemFont(ofSize: 11.5, weight: .bold)
+        statusTextLabel.textColor = NSColor(hex: 0xFCA5A5)
+        statusPill.addSubview(statusTextLabel)
+
+        serverField.translatesAutoresizingMaskIntoConstraints = false
+        serverField.placeholderString = "127.0.0.1:3000"
+        serverField.font = NSFont.monospacedSystemFont(ofSize: 12.0, weight: .medium)
+        serverField.isEditable = true
+        serverField.isBezeled = true
+        serverField.bezelStyle = .roundedBezel
+        serverField.delegate = self
+        headerRow.addSubview(serverField)
+
+        for btn in [connectButton, sandboxButton, muteButton] {
+            btn.translatesAutoresizingMaskIntoConstraints = false
+            headerRow.addSubview(btn)
+        }
+
+        NSLayoutConstraint.activate([
+            headerRow.topAnchor.constraint(equalTo: cardContainer.topAnchor, constant: 16),
+            headerRow.leadingAnchor.constraint(equalTo: cardContainer.leadingAnchor, constant: 20),
+            headerRow.trailingAnchor.constraint(equalTo: cardContainer.trailingAnchor, constant: -20),
+            headerRow.heightAnchor.constraint(equalToConstant: 36),
+
+            titleLabel.leadingAnchor.constraint(equalTo: headerRow.leadingAnchor),
+            titleLabel.centerYAnchor.constraint(equalTo: headerRow.centerYAnchor),
+
+            statusPill.leadingAnchor.constraint(equalTo: titleLabel.trailingAnchor, constant: 12),
+            statusPill.centerYAnchor.constraint(equalTo: headerRow.centerYAnchor),
+            statusPill.heightAnchor.constraint(equalToConstant: 24),
+
+            statusDot.leadingAnchor.constraint(equalTo: statusPill.leadingAnchor, constant: 9),
+            statusDot.centerYAnchor.constraint(equalTo: statusPill.centerYAnchor),
+            statusDot.widthAnchor.constraint(equalToConstant: 9),
+            statusDot.heightAnchor.constraint(equalToConstant: 9),
+
+            statusTextLabel.leadingAnchor.constraint(equalTo: statusDot.trailingAnchor, constant: 6),
+            statusTextLabel.trailingAnchor.constraint(equalTo: statusPill.trailingAnchor, constant: -10),
+            statusTextLabel.centerYAnchor.constraint(equalTo: statusPill.centerYAnchor),
+
+            muteButton.trailingAnchor.constraint(equalTo: headerRow.trailingAnchor),
+            muteButton.centerYAnchor.constraint(equalTo: headerRow.centerYAnchor),
+            muteButton.widthAnchor.constraint(equalToConstant: 36),
+            muteButton.heightAnchor.constraint(equalToConstant: 28),
+
+            sandboxButton.trailingAnchor.constraint(equalTo: muteButton.leadingAnchor, constant: -8),
+            sandboxButton.centerYAnchor.constraint(equalTo: headerRow.centerYAnchor),
+            sandboxButton.widthAnchor.constraint(equalToConstant: 70),
+            sandboxButton.heightAnchor.constraint(equalToConstant: 28),
+
+            connectButton.trailingAnchor.constraint(equalTo: sandboxButton.leadingAnchor, constant: -8),
+            connectButton.centerYAnchor.constraint(equalTo: headerRow.centerYAnchor),
+            connectButton.widthAnchor.constraint(equalToConstant: 56),
+            connectButton.heightAnchor.constraint(equalToConstant: 28),
+
+            serverField.trailingAnchor.constraint(equalTo: connectButton.leadingAnchor, constant: -8),
+            serverField.centerYAnchor.constraint(equalTo: headerRow.centerYAnchor),
+            serverField.widthAnchor.constraint(equalToConstant: 168)
+        ])
+
+        // Tab Bar
+        let tabBar = NSStackView(views: [tabBattleBtn, tabDeckBtn, tabEncyBtn])
+        tabBar.translatesAutoresizingMaskIntoConstraints = false
+        tabBar.orientation = .horizontal
+        tabBar.distribution = .fillEqually
+        tabBar.spacing = 10
+        cardContainer.addSubview(tabBar)
+
+        NSLayoutConstraint.activate([
+            tabBar.topAnchor.constraint(equalTo: headerRow.bottomAnchor, constant: 14),
+            tabBar.leadingAnchor.constraint(equalTo: cardContainer.leadingAnchor, constant: 20),
+            tabBar.trailingAnchor.constraint(equalTo: cardContainer.trailingAnchor, constant: -20),
+            tabBar.heightAnchor.constraint(equalToConstant: 36)
+        ])
+
+        // Pane Container
+        let paneHost = NSView()
+        paneHost.translatesAutoresizingMaskIntoConstraints = false
+        cardContainer.addSubview(paneHost)
+
+        NSLayoutConstraint.activate([
+            paneHost.topAnchor.constraint(equalTo: tabBar.bottomAnchor, constant: 14),
+            paneHost.leadingAnchor.constraint(equalTo: cardContainer.leadingAnchor, constant: 20),
+            paneHost.trailingAnchor.constraint(equalTo: cardContainer.trailingAnchor, constant: -20),
+            paneHost.bottomAnchor.constraint(equalTo: cardContainer.bottomAnchor, constant: -18)
+        ])
+
+        for pane in [battlePane, deckPane, encyPane] {
+            pane.translatesAutoresizingMaskIntoConstraints = false
+            paneHost.addSubview(pane)
+            NSLayoutConstraint.activate([
+                pane.topAnchor.constraint(equalTo: paneHost.topAnchor),
+                pane.leadingAnchor.constraint(equalTo: paneHost.leadingAnchor),
+                pane.trailingAnchor.constraint(equalTo: paneHost.trailingAnchor),
+                pane.bottomAnchor.constraint(equalTo: paneHost.bottomAnchor)
+            ])
+        }
+
+        setupBattlePane()
+        setupDeckPane()
+    }
+
+    private func setupBattlePane() {
+        // Primary Mode Buttons Row
+        let botBtn = StyledActionButton(
+            title: "🤖 开始人机对战",
+            bgColor: NSColor(hex: 0x2563EB),
+            fontSize: 15.0,
+            weight: .bold,
+            cornerRadius: 12.0,
+            target: self,
+            action: #selector(onStartBot)
+        )
+        let quickBtn = StyledActionButton(
+            title: "⚡ 快速匹配",
+            bgColor: NSColor(hex: 0x059669),
+            fontSize: 15.0,
+            weight: .bold,
+            cornerRadius: 12.0,
+            target: self,
+            action: #selector(onQuickMatch)
+        )
+        let modeRow = NSStackView(views: [botBtn, infiniteToggleBtn, quickBtn])
+        modeRow.translatesAutoresizingMaskIntoConstraints = false
+        modeRow.orientation = .horizontal
+        modeRow.spacing = 12
+        battlePane.addSubview(modeRow)
+
+        botBtn.widthAnchor.constraint(greaterThanOrEqualToConstant: 210).isActive = true
+        infiniteToggleBtn.widthAnchor.constraint(equalToConstant: 156).isActive = true
+        quickBtn.widthAnchor.constraint(greaterThanOrEqualToConstant: 210).isActive = true
+
+        // 4-Digit Friend Room Card
+        let roomCard = NSView()
+        roomCard.translatesAutoresizingMaskIntoConstraints = false
+        roomCard.wantsLayer = true
+        roomCard.layer?.backgroundColor = NSColor(hex: 0x162033, alpha: 0.9).cgColor
+        roomCard.layer?.cornerRadius = 12.0
+        roomCard.layer?.borderWidth = 1.0
+        roomCard.layer?.borderColor = NSColor(white: 1.0, alpha: 0.1).cgColor
+        battlePane.addSubview(roomCard)
+
+        let roomTitle = NSTextField(labelWithString: "好友房对战（4位数字房号）")
+        roomTitle.translatesAutoresizingMaskIntoConstraints = false
+        roomTitle.font = NSFont.systemFont(ofSize: 13.5, weight: .bold)
+        roomTitle.textColor = .white
+        roomCard.addSubview(roomTitle)
+
+        let createRoomBtn = StyledActionButton(
+            title: "🏠 创建好友房",
+            bgColor: NSColor(hex: 0x7C3AED),
+            fontSize: 13.0,
+            cornerRadius: 9.0,
+            target: self,
+            action: #selector(onCreateRoom)
+        )
+        createRoomBtn.translatesAutoresizingMaskIntoConstraints = false
+        roomCard.addSubview(createRoomBtn)
+
+        roomCodeField.translatesAutoresizingMaskIntoConstraints = false
+        roomCodeField.placeholderString = "输入4位房号"
+        roomCodeField.font = NSFont.monospacedSystemFont(ofSize: 14.0, weight: .bold)
+        roomCodeField.alignment = .center
+        roomCodeField.isEditable = true
+        roomCodeField.isBezeled = true
+        roomCodeField.bezelStyle = .roundedBezel
+        roomCodeField.delegate = self
+        roomCard.addSubview(roomCodeField)
+
+        let joinRoomBtn = StyledActionButton(
+            title: "加入好友房",
+            bgColor: NSColor(hex: 0xEA580C),
+            fontSize: 13.0,
+            cornerRadius: 9.0,
+            target: self,
+            action: #selector(onJoinRoom)
+        )
+        joinRoomBtn.translatesAutoresizingMaskIntoConstraints = false
+        roomCard.addSubview(joinRoomBtn)
+
+        lanInfoLabel.translatesAutoresizingMaskIntoConstraints = false
+        lanInfoLabel.font = NSFont.systemFont(ofSize: 11.5, weight: .medium)
+        lanInfoLabel.textColor = NSColor(hex: 0x94A3B8)
+        roomCard.addSubview(lanInfoLabel)
+
+        // Current 8-Card Deck Preview Section
+        let deckBox = NSView()
+        deckBox.translatesAutoresizingMaskIntoConstraints = false
+        deckBox.wantsLayer = true
+        deckBox.layer?.backgroundColor = NSColor(hex: 0x111A2B, alpha: 0.92).cgColor
+        deckBox.layer?.cornerRadius = 12.0
+        deckBox.layer?.borderWidth = 1.0
+        deckBox.layer?.borderColor = NSColor(white: 1.0, alpha: 0.1).cgColor
+        battlePane.addSubview(deckBox)
+
+        let deckBoxTitle = NSTextField(labelWithString: "当前出战卡组（8张）")
+        deckBoxTitle.translatesAutoresizingMaskIntoConstraints = false
+        deckBoxTitle.font = NSFont.systemFont(ofSize: 13.5, weight: .bold)
+        deckBoxTitle.textColor = .white
+        deckBox.addSubview(deckBoxTitle)
+
+        battleDeckAvgLabel.translatesAutoresizingMaskIntoConstraints = false
+        battleDeckAvgLabel.font = NSFont.monospacedDigitSystemFont(ofSize: 12.5, weight: .bold)
+        battleDeckAvgLabel.textColor = NSColor(hex: 0xD8B4FE)
+        deckBox.addSubview(battleDeckAvgLabel)
+
+        let editDeckBtn = StyledActionButton(
+            title: "调整卡组 →",
+            bgColor: NSColor(hex: 0x1E293B),
+            fontSize: 12.0,
+            cornerRadius: 8.0,
+            target: self,
+            action: #selector(onOpenDeckTab)
+        )
+        editDeckBtn.translatesAutoresizingMaskIntoConstraints = false
+        deckBox.addSubview(editDeckBtn)
+
+        battleDeckStrip.translatesAutoresizingMaskIntoConstraints = false
+        battleDeckStrip.orientation = .horizontal
+        battleDeckStrip.distribution = .fillEqually
+        battleDeckStrip.spacing = 8
+        deckBox.addSubview(battleDeckStrip)
+
+        // Control Tips Footer
+        let tipLabel = NSTextField(labelWithString: "操作提示：战斗中支持「点击选牌再点战场」或「直接从手牌拖拽到 3D 战场」出牌，数字键 1-4 快捷选卡，右键/ESC 取消选卡。")
+        tipLabel.translatesAutoresizingMaskIntoConstraints = false
+        tipLabel.font = NSFont.systemFont(ofSize: 11.5, weight: .regular)
+        tipLabel.textColor = NSColor(hex: 0x94A3B8)
+        battlePane.addSubview(tipLabel)
+
+        NSLayoutConstraint.activate([
+            modeRow.topAnchor.constraint(equalTo: battlePane.topAnchor, constant: 4),
+            modeRow.leadingAnchor.constraint(equalTo: battlePane.leadingAnchor),
+            modeRow.trailingAnchor.constraint(equalTo: battlePane.trailingAnchor),
+            modeRow.heightAnchor.constraint(equalToConstant: 48),
+
+            roomCard.topAnchor.constraint(equalTo: modeRow.bottomAnchor, constant: 14),
+            roomCard.leadingAnchor.constraint(equalTo: battlePane.leadingAnchor),
+            roomCard.trailingAnchor.constraint(equalTo: battlePane.trailingAnchor),
+            roomCard.heightAnchor.constraint(equalToConstant: 108),
+
+            roomTitle.topAnchor.constraint(equalTo: roomCard.topAnchor, constant: 12),
+            roomTitle.leadingAnchor.constraint(equalTo: roomCard.leadingAnchor, constant: 16),
+
+            createRoomBtn.topAnchor.constraint(equalTo: roomTitle.bottomAnchor, constant: 10),
+            createRoomBtn.leadingAnchor.constraint(equalTo: roomCard.leadingAnchor, constant: 16),
+            createRoomBtn.widthAnchor.constraint(equalToConstant: 146),
+            createRoomBtn.heightAnchor.constraint(equalToConstant: 34),
+
+            roomCodeField.centerYAnchor.constraint(equalTo: createRoomBtn.centerYAnchor),
+            roomCodeField.leadingAnchor.constraint(equalTo: createRoomBtn.trailingAnchor, constant: 14),
+            roomCodeField.widthAnchor.constraint(equalToConstant: 132),
+
+            joinRoomBtn.centerYAnchor.constraint(equalTo: createRoomBtn.centerYAnchor),
+            joinRoomBtn.leadingAnchor.constraint(equalTo: roomCodeField.trailingAnchor, constant: 10),
+            joinRoomBtn.widthAnchor.constraint(equalToConstant: 118),
+            joinRoomBtn.heightAnchor.constraint(equalToConstant: 34),
+
+            lanInfoLabel.bottomAnchor.constraint(equalTo: roomCard.bottomAnchor, constant: -10),
+            lanInfoLabel.leadingAnchor.constraint(equalTo: roomCard.leadingAnchor, constant: 16),
+            lanInfoLabel.trailingAnchor.constraint(equalTo: roomCard.trailingAnchor, constant: -16),
+
+            deckBox.topAnchor.constraint(equalTo: roomCard.bottomAnchor, constant: 14),
+            deckBox.leadingAnchor.constraint(equalTo: battlePane.leadingAnchor),
+            deckBox.trailingAnchor.constraint(equalTo: battlePane.trailingAnchor),
+            deckBox.heightAnchor.constraint(equalToConstant: 190),
+
+            deckBoxTitle.topAnchor.constraint(equalTo: deckBox.topAnchor, constant: 12),
+            deckBoxTitle.leadingAnchor.constraint(equalTo: deckBox.leadingAnchor, constant: 16),
+
+            battleDeckAvgLabel.centerYAnchor.constraint(equalTo: deckBoxTitle.centerYAnchor),
+            battleDeckAvgLabel.leadingAnchor.constraint(equalTo: deckBoxTitle.trailingAnchor, constant: 12),
+
+            editDeckBtn.centerYAnchor.constraint(equalTo: deckBoxTitle.centerYAnchor),
+            editDeckBtn.trailingAnchor.constraint(equalTo: deckBox.trailingAnchor, constant: -14),
+            editDeckBtn.widthAnchor.constraint(equalToConstant: 92),
+            editDeckBtn.heightAnchor.constraint(equalToConstant: 26),
+
+            battleDeckStrip.topAnchor.constraint(equalTo: deckBoxTitle.bottomAnchor, constant: 12),
+            battleDeckStrip.leadingAnchor.constraint(equalTo: deckBox.leadingAnchor, constant: 14),
+            battleDeckStrip.trailingAnchor.constraint(equalTo: deckBox.trailingAnchor, constant: -14),
+            battleDeckStrip.bottomAnchor.constraint(equalTo: deckBox.bottomAnchor, constant: -12),
+
+            tipLabel.topAnchor.constraint(equalTo: deckBox.bottomAnchor, constant: 12),
+            tipLabel.leadingAnchor.constraint(equalTo: battlePane.leadingAnchor, constant: 4),
+            tipLabel.trailingAnchor.constraint(equalTo: battlePane.trailingAnchor, constant: -4)
+        ])
+    }
+
+    private func setupDeckPane() {
+        deckHeaderLabel.translatesAutoresizingMaskIntoConstraints = false
+        deckHeaderLabel.font = NSFont.systemFont(ofSize: 13.5, weight: .bold)
+        deckHeaderLabel.textColor = .white
+        deckPane.addSubview(deckHeaderLabel)
+
+        let resetBtn = StyledActionButton(
+            title: "恢复默认卡组",
+            bgColor: NSColor(hex: 0x334155),
+            fontSize: 12.0,
+            cornerRadius: 8.0,
+            target: self,
+            action: #selector(onResetDefaultDeck)
+        )
+        resetBtn.translatesAutoresizingMaskIntoConstraints = false
+        deckPane.addSubview(resetBtn)
+
+        deckRowsStack.translatesAutoresizingMaskIntoConstraints = false
+        deckRowsStack.orientation = .vertical
+        deckRowsStack.distribution = .fillEqually
+        deckRowsStack.spacing = 8
+        deckPane.addSubview(deckRowsStack)
+
+        // Detailed Card Inspector Panel
+        let inspectorBox = NSView()
+        inspectorBox.translatesAutoresizingMaskIntoConstraints = false
+        inspectorBox.wantsLayer = true
+        inspectorBox.layer?.backgroundColor = NSColor(hex: 0x162033, alpha: 0.94).cgColor
+        inspectorBox.layer?.cornerRadius = 12.0
+        inspectorBox.layer?.borderWidth = 1.0
+        inspectorBox.layer?.borderColor = NSColor(hex: 0x38BDF8, alpha: 0.3).cgColor
+        deckPane.addSubview(inspectorBox)
+
+        inspImageView.translatesAutoresizingMaskIntoConstraints = false
+        inspImageView.imageScaling = .scaleProportionallyUpOrDown
+        inspImageView.wantsLayer = true
+        inspImageView.layer?.cornerRadius = 8.0
+        inspImageView.layer?.masksToBounds = true
+        inspectorBox.addSubview(inspImageView)
+
+        inspTitleLabel.translatesAutoresizingMaskIntoConstraints = false
+        inspTitleLabel.font = NSFont.systemFont(ofSize: 14.0, weight: .bold)
+        inspTitleLabel.textColor = .white
+        inspectorBox.addSubview(inspTitleLabel)
+
+        inspSpecsLabel.translatesAutoresizingMaskIntoConstraints = false
+        inspSpecsLabel.font = NSFont.monospacedDigitSystemFont(ofSize: 11.5, weight: .semibold)
+        inspSpecsLabel.textColor = NSColor(hex: 0x7DD3FC)
+        inspectorBox.addSubview(inspSpecsLabel)
+
+        inspSummaryLabel.translatesAutoresizingMaskIntoConstraints = false
+        inspSummaryLabel.font = NSFont.systemFont(ofSize: 11.5, weight: .regular)
+        inspSummaryLabel.textColor = NSColor(hex: 0xE2E8F0)
+        inspectorBox.addSubview(inspSummaryLabel)
+
+        inspTipLabel.translatesAutoresizingMaskIntoConstraints = false
+        inspTipLabel.font = NSFont.systemFont(ofSize: 11.0, weight: .medium)
+        inspTipLabel.textColor = NSColor(hex: 0xFCD34D)
+        inspectorBox.addSubview(inspTipLabel)
+
+        NSLayoutConstraint.activate([
+            deckHeaderLabel.topAnchor.constraint(equalTo: deckPane.topAnchor, constant: 2),
+            deckHeaderLabel.leadingAnchor.constraint(equalTo: deckPane.leadingAnchor, constant: 2),
+
+            resetBtn.centerYAnchor.constraint(equalTo: deckHeaderLabel.centerYAnchor),
+            resetBtn.trailingAnchor.constraint(equalTo: deckPane.trailingAnchor),
+            resetBtn.widthAnchor.constraint(equalToConstant: 108),
+            resetBtn.heightAnchor.constraint(equalToConstant: 26),
+
+            deckRowsStack.topAnchor.constraint(equalTo: deckHeaderLabel.bottomAnchor, constant: 10),
+            deckRowsStack.leadingAnchor.constraint(equalTo: deckPane.leadingAnchor),
+            deckRowsStack.trailingAnchor.constraint(equalTo: deckPane.trailingAnchor),
+            deckRowsStack.heightAnchor.constraint(equalToConstant: 292),
+
+            inspectorBox.topAnchor.constraint(equalTo: deckRowsStack.bottomAnchor, constant: 10),
+            inspectorBox.leadingAnchor.constraint(equalTo: deckPane.leadingAnchor),
+            inspectorBox.trailingAnchor.constraint(equalTo: deckPane.trailingAnchor),
+            inspectorBox.bottomAnchor.constraint(equalTo: deckPane.bottomAnchor),
+
+            inspImageView.leadingAnchor.constraint(equalTo: inspectorBox.leadingAnchor, constant: 12),
+            inspImageView.centerYAnchor.constraint(equalTo: inspectorBox.centerYAnchor),
+            inspImageView.widthAnchor.constraint(equalToConstant: 82),
+            inspImageView.heightAnchor.constraint(equalToConstant: 96),
+
+            inspTitleLabel.topAnchor.constraint(equalTo: inspectorBox.topAnchor, constant: 10),
+            inspTitleLabel.leadingAnchor.constraint(equalTo: inspImageView.trailingAnchor, constant: 14),
+            inspTitleLabel.trailingAnchor.constraint(equalTo: inspectorBox.trailingAnchor, constant: -12),
+
+            inspSpecsLabel.topAnchor.constraint(equalTo: inspTitleLabel.bottomAnchor, constant: 4),
+            inspSpecsLabel.leadingAnchor.constraint(equalTo: inspImageView.trailingAnchor, constant: 14),
+            inspSpecsLabel.trailingAnchor.constraint(equalTo: inspectorBox.trailingAnchor, constant: -12),
+
+            inspSummaryLabel.topAnchor.constraint(equalTo: inspSpecsLabel.bottomAnchor, constant: 5),
+            inspSummaryLabel.leadingAnchor.constraint(equalTo: inspImageView.trailingAnchor, constant: 14),
+            inspSummaryLabel.trailingAnchor.constraint(equalTo: inspectorBox.trailingAnchor, constant: -12),
+
+            inspTipLabel.topAnchor.constraint(equalTo: inspSummaryLabel.bottomAnchor, constant: 4),
+            inspTipLabel.leadingAnchor.constraint(equalTo: inspImageView.trailingAnchor, constant: 14),
+            inspTipLabel.trailingAnchor.constraint(equalTo: inspectorBox.trailingAnchor, constant: -12)
+        ])
+    }
+
+    private func buildEncyclopediaPane() {
+        let scrollView = NSScrollView()
+        scrollView.translatesAutoresizingMaskIntoConstraints = false
+        scrollView.drawsBackground = false
+        scrollView.hasVerticalScroller = true
+        scrollView.autohidesScrollers = true
+        encyPane.addSubview(scrollView)
+
+        NSLayoutConstraint.activate([
+            scrollView.topAnchor.constraint(equalTo: encyPane.topAnchor),
+            scrollView.leadingAnchor.constraint(equalTo: encyPane.leadingAnchor),
+            scrollView.trailingAnchor.constraint(equalTo: encyPane.trailingAnchor),
+            scrollView.bottomAnchor.constraint(equalTo: encyPane.bottomAnchor)
+        ])
+
+        let docView = FlippedContentView()
+        docView.translatesAutoresizingMaskIntoConstraints = false
+        scrollView.documentView = docView
+
+        let listStack = NSStackView()
+        listStack.translatesAutoresizingMaskIntoConstraints = false
+        listStack.orientation = .vertical
+        listStack.alignment = .leading
+        listStack.spacing = 10
+        docView.addSubview(listStack)
+
+        let entries = EncyclopediaEntry.buildAll14()
+        for entry in entries {
+            let row = makeEncyclopediaRow(entry: entry)
+            listStack.addArrangedSubview(row)
+            row.widthAnchor.constraint(equalTo: listStack.widthAnchor).isActive = true
+        }
+
+        NSLayoutConstraint.activate([
+            docView.widthAnchor.constraint(equalTo: scrollView.contentView.widthAnchor),
+            listStack.topAnchor.constraint(equalTo: docView.topAnchor, constant: 4),
+            listStack.leadingAnchor.constraint(equalTo: docView.leadingAnchor, constant: 2),
+            listStack.trailingAnchor.constraint(equalTo: docView.trailingAnchor, constant: -12),
+            listStack.bottomAnchor.constraint(equalTo: docView.bottomAnchor, constant: -8)
+        ])
+    }
+
+    private func makeEncyclopediaRow(entry: EncyclopediaEntry) -> NSView {
+        let card = NSView()
+        card.translatesAutoresizingMaskIntoConstraints = false
+        card.wantsLayer = true
+        card.layer?.backgroundColor = NSColor(hex: 0x151E30, alpha: 0.94).cgColor
+        card.layer?.cornerRadius = 11.0
+        card.layer?.borderWidth = 1.0
+        card.layer?.borderColor = NSColor(hex: entry.accentHex, alpha: 0.35).cgColor
+
+        let img: NSImage
+        if let cid = entry.cardId {
+            img = assets.cardImage(for: cid)
+        } else if let sprite = entry.spriteName {
+            img = assets.spriteImage(named: sprite, fallbackTitle: entry.title, accentHex: entry.accentHex)
+        } else {
+            img = assets.spriteImage(named: entry.id, fallbackTitle: entry.title, accentHex: entry.accentHex)
+        }
+
+        let iv = NSImageView(image: img)
+        iv.translatesAutoresizingMaskIntoConstraints = false
+        iv.imageScaling = .scaleProportionallyUpOrDown
+        iv.wantsLayer = true
+        iv.layer?.cornerRadius = 8.0
+        iv.layer?.masksToBounds = true
+        card.addSubview(iv)
+
+        let titleLbl = NSTextField(labelWithString: "\(entry.title)  [\(entry.subtitle)]")
+        titleLbl.translatesAutoresizingMaskIntoConstraints = false
+        titleLbl.font = NSFont.systemFont(ofSize: 13.5, weight: .bold)
+        titleLbl.textColor = .white
+        card.addSubview(titleLbl)
+
+        let specText = entry.specs.map { "\($0.0): \($0.1)" }.joined(separator: "  ·  ")
+        let specLbl = NSTextField(wrappingLabelWithString: specText)
+        specLbl.translatesAutoresizingMaskIntoConstraints = false
+        specLbl.font = NSFont.monospacedDigitSystemFont(ofSize: 11.0, weight: .semibold)
+        specLbl.textColor = NSColor(hex: 0x7DD3FC)
+        card.addSubview(specLbl)
+
+        let summaryLbl = NSTextField(wrappingLabelWithString: entry.summary)
+        summaryLbl.translatesAutoresizingMaskIntoConstraints = false
+        summaryLbl.font = NSFont.systemFont(ofSize: 11.5, weight: .regular)
+        summaryLbl.textColor = NSColor(hex: 0xE2E8F0)
+        card.addSubview(summaryLbl)
+
+        var lastAnchor = summaryLbl.bottomAnchor
+        if let tip = entry.counterTip {
+            let tipLbl = NSTextField(wrappingLabelWithString: tip)
+            tipLbl.translatesAutoresizingMaskIntoConstraints = false
+            tipLbl.font = NSFont.systemFont(ofSize: 11.0, weight: .medium)
+            tipLbl.textColor = NSColor(hex: 0xFCD34D)
+            card.addSubview(tipLbl)
+            NSLayoutConstraint.activate([
+                tipLbl.topAnchor.constraint(equalTo: summaryLbl.bottomAnchor, constant: 4),
+                tipLbl.leadingAnchor.constraint(equalTo: iv.trailingAnchor, constant: 12),
+                tipLbl.trailingAnchor.constraint(equalTo: card.trailingAnchor, constant: -12)
+            ])
+            lastAnchor = tipLbl.bottomAnchor
+        }
+
+        NSLayoutConstraint.activate([
+            iv.leadingAnchor.constraint(equalTo: card.leadingAnchor, constant: 10),
+            iv.topAnchor.constraint(equalTo: card.topAnchor, constant: 10),
+            iv.widthAnchor.constraint(equalToConstant: 72),
+            iv.heightAnchor.constraint(equalToConstant: 82),
+            card.bottomAnchor.constraint(greaterThanOrEqualTo: iv.bottomAnchor, constant: 10),
+
+            titleLbl.topAnchor.constraint(equalTo: card.topAnchor, constant: 10),
+            titleLbl.leadingAnchor.constraint(equalTo: iv.trailingAnchor, constant: 12),
+            titleLbl.trailingAnchor.constraint(equalTo: card.trailingAnchor, constant: -12),
+
+            specLbl.topAnchor.constraint(equalTo: titleLbl.bottomAnchor, constant: 4),
+            specLbl.leadingAnchor.constraint(equalTo: iv.trailingAnchor, constant: 12),
+            specLbl.trailingAnchor.constraint(equalTo: card.trailingAnchor, constant: -12),
+
+            summaryLbl.topAnchor.constraint(equalTo: specLbl.bottomAnchor, constant: 4),
+            summaryLbl.leadingAnchor.constraint(equalTo: iv.trailingAnchor, constant: 12),
+            summaryLbl.trailingAnchor.constraint(equalTo: card.trailingAnchor, constant: -12),
+
+            card.bottomAnchor.constraint(greaterThanOrEqualTo: lastAnchor, constant: 10)
+        ])
+
+        return card
+    }
+
+    // MARK: - Dynamic Deck Builder & Strip Refresh
+
+    private func averageCostString() -> String {
+        guard !deck.isEmpty else { return "0.0" }
+        let total = deck.reduce(0) { $0 + CardCatalog.card(for: $1).cost }
+        return String(format: "%.1f", Double(total) / Double(deck.count))
+    }
+
+    private func rebuildBattleDeckStrip() {
+        for v in battleDeckStrip.arrangedSubviews {
+            battleDeckStrip.removeArrangedSubview(v)
+            v.removeFromSuperview()
+        }
+        battleDeckAvgLabel.stringValue = "均费 \(averageCostString())"
+
+        for cid in deck {
+            let card = CardCatalog.card(for: cid)
+            let tile = DeckTileView(
+                card: card,
+                image: assets.cardImage(for: cid),
+                selected: true,
+                inspected: false
+            )
+            tile.onTap = { [weak self] tappedId in
+                guard let self else { return }
+                self.inspectedCard = tappedId
+                self.updateDeckStates()
+                self.switchTab(1)
+            }
+            battleDeckStrip.addArrangedSubview(tile)
+        }
+    }
+
+    private func rebuildDeckBuilder() {
+        for v in deckRowsStack.arrangedSubviews {
+            deckRowsStack.removeArrangedSubview(v)
+            v.removeFromSuperview()
+        }
+        deckTileViews.removeAll()
+
+        let allCards = GameConstants.allCardIds
+        let row1Cards = Array(allCards.prefix(5))
+        let row2Cards = Array(allCards.dropFirst(5))
+
+        for chunk in [row1Cards, row2Cards] {
+            let row = NSStackView()
+            row.orientation = .horizontal
+            row.distribution = .fillEqually
+            row.spacing = 8
+            for cid in chunk {
+                let card = CardCatalog.card(for: cid)
+                let tile = DeckTileView(
+                    card: card,
+                    image: assets.cardImage(for: cid),
+                    selected: deck.contains(cid),
+                    inspected: inspectedCard == cid
+                )
+                tile.onTap = { [weak self] tappedId in
+                    self?.handleDeckTileTap(tappedId)
+                }
+                deckTileViews[cid] = tile
+                row.addArrangedSubview(tile)
+            }
+            deckRowsStack.addArrangedSubview(row)
+        }
+
+        updateDeckStates()
+    }
+
+    private func handleDeckTileTap(_ cardId: CardId) {
+        inspectedCard = cardId
+        if let idx = deck.firstIndex(of: cardId) {
+            if deck.count > 1 {
+                deck.remove(at: idx)
+            } else {
+                delegate?.lobbyDidEmitToast("卡组至少保留 1 张卡牌")
+            }
+        } else if deck.count < 8 {
+            deck.append(cardId)
+        } else {
+            delegate?.lobbyDidEmitToast("卡组已满 8 张，先点掉一张再换入")
+        }
+
+        if deck.count == 8 {
+            ClientStorage.saveDeck(deck)
+        }
+        delegate?.lobbyDidChangeDeck(deck)
+        updateDeckStates()
+        rebuildBattleDeckStrip()
+    }
+
+    private func updateDeckStates() {
+        let avg = averageCostString()
+        deckHeaderLabel.stringValue = "10 选 8 可视化编组 · 已选 \(deck.count)/8 张 · 均费 \(avg)"
+        tabDeckBtn.setButtonTitle("🃏 卡组编组 (\(deck.count)/8)")
+
+        for cid in GameConstants.allCardIds {
+            if let tile = deckTileViews[cid] {
+                tile.updateState(
+                    card: CardCatalog.card(for: cid),
+                    selected: deck.contains(cid),
+                    inspected: inspectedCard == cid
+                )
+            }
+        }
+
+        let card = CardCatalog.card(for: inspectedCard)
+        inspImageView.image = assets.cardImage(for: inspectedCard)
+        inspTitleLabel.stringValue = "\(card.name) · \(card.cost) 圣水（\(card.rarity.displayName) · \(card.miniTag)）"
+        inspSpecsLabel.stringValue = CardCatalog.specLines(for: card).map { "\($0.0): \($0.1)" }.joined(separator: "  ·  ")
+        inspSummaryLabel.stringValue = card.summary
+        inspTipLabel.stringValue = card.counterTip
+    }
+
+    private func updateInfiniteButton() {
+        if infiniteElixirEnabled {
+            infiniteToggleBtn.setButtonTitle("∞ 无限圣水：开")
+            infiniteToggleBtn.updatePalette(
+                bgColor: NSColor(hex: 0x9333EA),
+                borderColor: NSColor(hex: 0xF5D0FE, alpha: 0.7)
+            )
+        } else {
+            infiniteToggleBtn.setButtonTitle("∞ 无限圣水：关")
+            infiniteToggleBtn.updatePalette(
+                bgColor: NSColor(hex: 0x1E293B),
+                borderColor: NSColor(white: 1.0, alpha: 0.16)
+            )
+        }
+    }
+
+    private func switchTab(_ idx: Int) {
+        activeTabIndex = idx
+        battlePane.isHidden = (idx != 0)
+        deckPane.isHidden = (idx != 1)
+        encyPane.isHidden = (idx != 2)
+
+        let activeBg = NSColor(hex: 0x2563EB)
+        let inactiveBg = NSColor(hex: 0x1E293B)
+        tabBattleBtn.updatePalette(bgColor: idx == 0 ? activeBg : inactiveBg)
+        tabDeckBtn.updatePalette(bgColor: idx == 1 ? activeBg : inactiveBg)
+        tabEncyBtn.updatePalette(bgColor: idx == 2 ? activeBg : inactiveBg)
+    }
+
+    // MARK: - Actions & NSTextFieldDelegate
+
+    private func wireActions() {
+        connectButton.target = self
+        connectButton.action = #selector(onReconnect)
+        muteButton.target = self
+        muteButton.action = #selector(onToggleMute)
+        sandboxButton.target = self
+        sandboxButton.action = #selector(onToggleSandbox)
+        infiniteToggleBtn.target = self
+        infiniteToggleBtn.action = #selector(onToggleInfinite)
+
+        tabBattleBtn.target = self
+        tabBattleBtn.action = #selector(onTabBattle)
+        tabDeckBtn.target = self
+        tabDeckBtn.action = #selector(onTabDeck)
+        tabEncyBtn.target = self
+        tabEncyBtn.action = #selector(onTabEncy)
+    }
+
+    @objc private func onReconnect() {
+        let addr = currentServerAddress()
+        ClientStorage.saveServerAddress(addr)
+        delegate?.lobbyDidRequestReconnect(serverAddress: addr)
+    }
+
+    @objc private func onToggleMute() {
+        delegate?.lobbyDidToggleMute()
+    }
+
+    @objc private func onToggleSandbox() {
+        delegate?.lobbyDidToggleSandboxPreview()
+    }
+
+    @objc private func onToggleInfinite() {
+        delegate?.lobbyDidToggleInfiniteElixir()
+    }
+
+    @objc private func onStartBot() {
+        delegate?.lobbyDidRequestStartBot()
+    }
+
+    @objc private func onQuickMatch() {
+        delegate?.lobbyDidRequestQuickMatch()
+    }
+
+    @objc private func onCreateRoom() {
+        delegate?.lobbyDidRequestCreateRoom()
+    }
+
+    @objc private func onJoinRoom() {
+        let code = roomCodeField.stringValue.filter { $0.isNumber }
+        guard code.count == 4 else {
+            delegate?.lobbyDidEmitToast("请输入 4 位数字房间号")
+            return
+        }
+        delegate?.lobbyDidRequestJoinRoom(code: code)
+    }
+
+    @objc private func onTabBattle() { switchTab(0) }
+    @objc private func onTabDeck() { switchTab(1) }
+    @objc private func onTabEncy() { switchTab(2) }
+    @objc private func onOpenDeckTab() { switchTab(1) }
+
+    @objc private func onResetDefaultDeck() {
+        deck = GameConstants.defaultDeck
+        ClientStorage.saveDeck(deck)
+        delegate?.lobbyDidChangeDeck(deck)
+        updateDeckStates()
+        rebuildBattleDeckStrip()
+        delegate?.lobbyDidEmitToast("已恢复默认 8 张卡组")
+    }
+
+    func controlTextDidChange(_ obj: Notification) {
+        guard let field = obj.object as? NSTextField, field === roomCodeField else { return }
+        let digitsOnly = String(field.stringValue.filter { $0.isNumber }.prefix(4))
+        if field.stringValue != digitsOnly {
+            field.stringValue = digitsOnly
+        }
+    }
+
+    func control(_ control: NSControl, textView: NSTextView, doCommandBy commandSelector: Selector) -> Bool {
+        if commandSelector == #selector(NSResponder.insertNewline(_:)) {
+            if control === serverField {
+                onReconnect()
+                return true
+            }
+            if control === roomCodeField {
+                onJoinRoom()
+                return true
+            }
+        }
+        return false
+    }
+}
+
+private extension NSLayoutConstraint {
+    func withPriority(_ priority: NSLayoutConstraint.Priority) -> NSLayoutConstraint {
+        self.priority = priority
+        return self
+    }
+}
