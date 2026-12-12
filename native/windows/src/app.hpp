@@ -2,6 +2,7 @@
 
 #include <windows.h>
 
+#include <array>
 #include <filesystem>
 #include <string>
 #include <unordered_map>
@@ -12,12 +13,14 @@
 #include "game_data.hpp"
 #include "network.hpp"
 #include "renderer3d.hpp"
+#include "settings.hpp"
 #include "ui_d2d.hpp"
 
 namespace qr {
 
 struct LaunchOptions {
-  std::string serverAddress = "127.0.0.1:3000";
+  std::string serverAddress;
+  bool serverOverridden = false;
   std::filesystem::path assetsOverride;
   std::filesystem::path screenshotPath;
   bool smokeTest = false;
@@ -40,9 +43,10 @@ class App {
   LRESULT handleMessage(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam);
 
  private:
+  void persistSettings();
   void showToast(const std::string& msg, float duration = 2.6f);
   void processNetworkEvents();
-  void processSnapshotAudio(const GameStateSnapshot& snap);
+  void processSnapshotFeedback(const GameStateSnapshot& snap);
   void updateAndRender(float dt);
   void handleResize(uint32_t w, uint32_t h);
 
@@ -62,6 +66,7 @@ class App {
   bool running_ = false;
   bool headless_ = false;
   std::filesystem::path assetsDir_;
+  AppSettings settings_;
 
   Renderer3D renderer_;
   UiD2D uiD2d_;
@@ -75,10 +80,13 @@ class App {
   int currentMySide_ = 0;
   std::string lastMode_ = "bot";
 
-  // SFX edge detection
+  // SFX & CR animation edge detection
   std::unordered_map<std::string, float> prevTowerAtk_;
+  std::unordered_map<std::string, bool> prevTowerDestroyed_;
   std::unordered_set<std::string> playedVfxIds_;
+  std::array<bool, 4> prevCardAffordable_ = {false, false, false, false};
   int prevCrownsTotal_ = 0;
+  bool overtimeBgmSwitched_ = false;
 
   float mouseDownX_ = 0.0f;
   float mouseDownY_ = 0.0f;

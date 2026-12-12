@@ -422,6 +422,52 @@ struct GameStateSnapshot {
   std::vector<VfxEvent> vfx;
 };
 
+struct ReplaySummary {
+  std::string id;
+  std::string mode;           // "bot" or "pvp"
+  std::string botDifficulty;  // "easy" | "normal" | "hard" | ""
+  std::string startedAt;
+  std::string endedAt;
+  int durationTicks = 0;
+  std::string winner;         // "0", "1", "draw"
+  std::string winReason;
+  int crowns[2] = {0, 0};
+  std::vector<std::string> deck0;
+  std::vector<std::string> deck1;
+  int actionCount = 0;
+};
+
+inline std::vector<ReplaySummary> parseReplayList(const json::Value& root) {
+  std::vector<ReplaySummary> out;
+  const json::Value* arrVal = root.isObject() ? root.get("replays") : &root;
+  if (!arrVal || !arrVal->isArray()) return out;
+  for (const auto& rv : arrVal->asArray()) {
+    if (!rv.isObject()) continue;
+    ReplaySummary r;
+    r.id = rv["id"].asString();
+    r.mode = rv["mode"].asStringOr("bot");
+    r.botDifficulty = rv["botDifficulty"].asString();
+    r.startedAt = rv["startedAt"].asString();
+    r.endedAt = rv["endedAt"].asString();
+    r.durationTicks = rv["durationTicks"].asInt(0);
+    if (const auto* w = rv.get("winner")) {
+      if (w->isString()) r.winner = w->asString();
+      else if (w->isNumber()) r.winner = std::to_string(w->asInt(0));
+    }
+    r.winReason = rv["winReason"].asString();
+    const auto& cr = rv["crowns"].asArray();
+    if (cr.size() >= 2) {
+      r.crowns[0] = cr[0].asInt(0);
+      r.crowns[1] = cr[1].asInt(0);
+    }
+    for (const auto& c : rv["deck0"].asArray()) r.deck0.push_back(c.asString());
+    for (const auto& c : rv["deck1"].asArray()) r.deck1.push_back(c.asString());
+    r.actionCount = rv["actionCount"].asInt(0);
+    out.push_back(std::move(r));
+  }
+  return out;
+}
+
 struct DeployCheckResult {
   bool ok = false;
   std::string reason;
@@ -432,7 +478,9 @@ inline DeployCheckResult isValidDeployPosition(
     float x,
     float y,
     const CardDef& card,
-    const std::vector<TowerSnapshot>& towers) {
+    const std::vector<TowerSnapshot>& towers,
+    const std::vector<UnitSnapshot>* units = nullptr,
+    const std::vector<TrapSnapshot>* traps = nullptr) {
   if (!std::isfinite(x) || !std::isfinite(y)) {
     return {false, "无效落点坐标"};
   }
@@ -457,21 +505,61 @@ inline DeployCheckResult isValidDeployPosition(
     }
   }
 
+  bool inValidZone = false;
   if (side == 0) {
-    if (y >= RIVER_MAX_Y + 0.2f) return {true, ""};
-    if (y >= 9.0f && y <= RIVER_MIN_Y - 0.2f) {
-      if (leftDestroyed && x <= ARENA_WIDTH * 0.5f) return {true, ""};
-      if (rightDestroyed && x >= ARENA_WIDTH * 0.5f) return {true, ""};
+    if (y >= RIVER_MAX_Y + 0.2f) {
+      inValidZone = true;
+    } else if (y >= 9.0f && y <= RIVER_MIN_Y - 0.2f) {
+      if ((leftDestroyed && x <= ARENA_WIDTH * 0.5f) || (rightDestroyed && x >= ARENA_WIDTH * 0.5f)) {
+        inValidZone = true;
+      }
     }
-    return {false, "只能部署在己方半场（推掉副塔后可压境）"};
   } else {
-    if (y <= RIVER_MIN_Y - 0.2f) return {true, ""};
-    if (y >= RIVER_MAX_Y + 0.2f && y <= 23.0f) {
-      if (leftDestroyed && x <= ARENA_WIDTH * 0.5f) return {true, ""};
-      if (rightDestroyed && x >= ARENA_WIDTH * 0.5f) return {true, ""};
+    if (y <= RIVER_MIN_Y - 0.2f) {
+      inValidZone = true;
+    } else if (y >= RIVER_MAX_Y + 0.2f && y <= 23.0f) {
+      if ((leftDestroyed && x <= ARENA_WIDTH * 0.5f) || (rightDestroyed && x >= ARENA_WIDTH * 0.5f)) {
+        inValidZone = true;
+      }
     }
+  }
+  if (!inValidZone) {
     return {false, "只能部署在己方半场（推掉副塔后可压境）"};
   }
+
+  // 1:1 parity with shared/constants.ts:195-225 — static building/trap overlap rules
+  if (card.kind == CardKind::Building || card.kind == CardKind::Trap) {
+    float itemRadius = (card.kind == CardKind::Building) ? card.radius : 0.65f;
+    for (const auto& t : towers) {
+      if (t.destroyed) continue;
+      float towerRadius = (t.radius > 0.0f) ? t.radius : (t.role == "king" ? 1.55f : 1.2f);
+      if (std::hypot(x - t.x, y - t.y) < towerRadius + itemRadius * 0.85f) {
+        return {false, "不能与防御塔重叠部署"};
+      }
+    }
+
+    if (card.kind == CardKind::Building && units != nullptr) {
+      float buildingRadius = card.radius;
+      for (const auto& u : *units) {
+        if (u.layer != "building" || u.hp <= 0.0f) continue;
+        if (std::hypot(x - u.x, y - u.y) < u.radius + buildingRadius - 0.05f) {
+          return {false, "不能与其他建筑重叠部署"};
+        }
+      }
+    }
+
+    // Only check friendly traps so unrevealed enemy traps can never be probed
+    if (card.kind == CardKind::Trap && traps != nullptr) {
+      for (const auto& tr : *traps) {
+        if (tr.owner != side || tr.charges <= 0) continue;
+        if (std::hypot(x - tr.x, y - tr.y) < 1.2f) {
+          return {false, "不能在己方陷阱上重复叠加部署"};
+        }
+      }
+    }
+  }
+
+  return {true, ""};
 }
 
 inline GameStateSnapshot makeLobbyShowcaseSnapshot() {

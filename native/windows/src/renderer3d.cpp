@@ -27,14 +27,7 @@ struct alignas(16) FrameCB {
   XMFLOAT4 rimDir;
   XMFLOAT4 rimColor;
   XMFLOAT4 fogColorAndRange;   // xyz = fog linear, w = fogStart
-  XMFLOAT4 fogEndAndShadow;    // x = fogEnd, y = 1/shadowSize, z = 0, w = 0
-};
-
-struct alignas(16) ObjectCB {
-  XMFLOAT4X4 world;
-  XMFLOAT4 baseColor;
-  XMFLOAT4 emissiveAndRough;   // xyz = emissive, w = roughness
-  XMFLOAT4 metalSurfUnlit;     // x = metallic, y = surfaceMode, z = unlit, w = 0
+  XMFLOAT4 fogEndAndShadow;    // x = fogEnd, y = 1/shadowSize, z = shadowEnabled (0/1), w = 0
 };
 
 const char* kShaderSource = R"HLSL(
@@ -52,20 +45,23 @@ cbuffer FrameCB : register(b0) {
   float4 gFogEndAndShadow;
 };
 
-cbuffer ObjectCB : register(b1) {
-  float4x4 gWorld;
-  float4 gBaseColor;
-  float4 gEmissiveAndRough;
-  float4 gMetalSurfUnlit;
-};
-
 Texture2D<float> gShadowMap : register(t0);
 SamplerComparisonState gShadowSampler : register(s0);
+
+Texture2D<float4> gBlitTex : register(t1);
+SamplerState gLinearSampler : register(s1);
 
 struct VSIn {
   float3 pos : POSITION;
   float3 normal : NORMAL;
   float2 uv : TEXCOORD0;
+  float4 iWorld0 : INSTANCE_W0;
+  float4 iWorld1 : INSTANCE_W1;
+  float4 iWorld2 : INSTANCE_W2;
+  float4 iWorld3 : INSTANCE_W3;
+  float4 iBaseColor : INSTANCE_COL;
+  float4 iEmissiveRough : INSTANCE_EM;
+  float4 iMetalSurfUnlitHit : INSTANCE_META;
 };
 
 struct VSOut {
@@ -74,21 +70,44 @@ struct VSOut {
   float3 worldNormal : TEXCOORD1;
   float2 uv : TEXCOORD2;
   float4 shadowPos : TEXCOORD3;
+  float4 baseColor : TEXCOORD4;
+  float4 emissiveRough : TEXCOORD5;
+  float4 metalSurfUnlitHit : TEXCOORD6;
 };
 
+float4x4 buildWorld(VSIn input) {
+  return float4x4(input.iWorld0, input.iWorld1, input.iWorld2, input.iWorld3);
+}
+
+// Cofactor/adjugate of 3x3 for accurate normals even under non-uniform scaling
+float3x3 adjugate3x3(float3x3 m) {
+  return float3x3(
+    cross(m[1], m[2]),
+    cross(m[2], m[0]),
+    cross(m[0], m[1])
+  );
+}
+
 float4 ShadowVS(VSIn input) : SV_POSITION {
-  float4 wp = mul(float4(input.pos, 1.0f), gWorld);
+  float4x4 world = buildWorld(input);
+  float4 wp = mul(float4(input.pos, 1.0f), world);
   return mul(wp, gLightViewProj);
 }
 
 VSOut MainVS(VSIn input) {
   VSOut o;
-  float4 wp = mul(float4(input.pos, 1.0f), gWorld);
+  float4x4 world = buildWorld(input);
+  float4 wp = mul(float4(input.pos, 1.0f), world);
   o.svPos = mul(wp, gViewProj);
   o.worldPos = wp.xyz;
-  o.worldNormal = normalize(mul(input.normal, (float3x3)gWorld));
+  float3x3 m3 = (float3x3)world;
+  float3 wn = mul(input.normal, adjugate3x3(m3));
+  o.worldNormal = normalize(length(wn) > 1e-6f ? wn : input.normal);
   o.uv = input.uv;
   o.shadowPos = mul(wp, gLightViewProj);
+  o.baseColor = input.iBaseColor;
+  o.emissiveRough = input.iEmissiveRough;
+  o.metalSurfUnlitHit = input.iMetalSurfUnlitHit;
   return o;
 }
 
@@ -99,6 +118,7 @@ float hash21(float2 p) {
 }
 
 float sampleShadow(float4 shadowPos, float ndotl) {
+  if (gFogEndAndShadow.z < 0.5f) return 1.0f;
   float3 proj = shadowPos.xyz / max(0.0001f, shadowPos.w);
   float2 uv = float2(proj.x * 0.5f + 0.5f, -proj.y * 0.5f + 0.5f);
   if (uv.x < 0.001f || uv.x > 0.999f || uv.y < 0.001f || uv.y > 0.999f || proj.z > 1.0f || proj.z < 0.0f) {
@@ -131,35 +151,51 @@ float3 linearToSrgb(float3 c) {
 }
 
 float4 MainPS(VSOut input) : SV_TARGET {
-  float3 albedo = gBaseColor.rgb;
-  float alpha = gBaseColor.a;
-  float roughness = gEmissiveAndRough.w;
-  float metallic = gMetalSurfUnlit.x;
-  int surfMode = (int)(gMetalSurfUnlit.y + 0.5f);
-  float unlit = gMetalSurfUnlit.z;
+  float3 albedo = input.baseColor.rgb;
+  float alpha = input.baseColor.a;
+  float roughness = input.emissiveRough.w;
+  float metallic = input.metalSurfUnlitHit.x;
+  int surfMode = (int)(input.metalSurfUnlitHit.y + 0.5f);
+  float unlit = input.metalSurfUnlitHit.z;
+  float hitFlash = saturate(input.metalSurfUnlitHit.w);
   float timeSec = gCamPosAndTime.w;
 
+  // Soft radial contact shadow AO disc (mode 5)
+  if (surfMode == 5) {
+    float2 d = (input.uv - float2(0.5f, 0.5f)) * 2.0f;
+    float r2 = dot(d, d);
+    float falloff = exp(-r2 * 3.4f) * smoothstep(1.0f, 0.45f, sqrt(r2));
+    return float4(0.03f, 0.05f, 0.08f, alpha * falloff);
+  }
+
+  float3 N = normalize(input.worldNormal);
+
   if (surfMode == 1) {
-    // Checkerboard campus meadow turf (1x1 arena tiles)
+    // Checkerboard campus meadow turf + subtle micro-normal variation
     float2 tile = floor(input.worldPos.xz + float2(9.0f, 16.0f));
     float chk = fmod(abs(tile.x + tile.y), 2.0f);
     float3 gA = float3(0.165f, 0.425f, 0.095f);
     float3 gB = float3(0.118f, 0.320f, 0.068f);
-    float grain = (hash21(floor(input.worldPos.xz * 7.0f)) - 0.5f) * 0.025f;
+    float h = hash21(floor(input.worldPos.xz * 8.0f));
+    float grain = (h - 0.5f) * 0.028f;
     albedo = lerp(gA, gB, chk) + grain;
+    N = normalize(N + float3((h - 0.5f) * 0.09f, 0.0f, (hash21(floor(input.worldPos.xz * 8.0f) + 19.0f) - 0.5f) * 0.09f));
   } else if (surfMode == 2) {
-    // Staggered limestone cobblestone walkway
+    // Staggered limestone cobblestone walkway + beveled mortar micro-normals
     float2 p = input.worldPos.xz * 2.1f;
     float row = floor(p.y);
     float2 cell = float2(p.x + fmod(abs(row), 2.0f) * 0.5f, p.y);
     float2 f = frac(cell);
-    float mortar = step(0.07f, f.x) * step(f.x, 0.93f) * step(0.08f, f.y) * step(f.y, 0.92f);
+    float bevelX = smoothstep(0.05f, 0.14f, f.x) * smoothstep(0.05f, 0.14f, 1.0f - f.x);
+    float bevelY = smoothstep(0.06f, 0.16f, f.y) * smoothstep(0.06f, 0.16f, 1.0f - f.y);
+    float mortar = bevelX * bevelY;
     float h = hash21(floor(cell));
-    float3 stone = lerp(float3(0.76f, 0.71f, 0.58f), float3(0.88f, 0.83f, 0.71f), h);
-    float3 grout = float3(0.42f, 0.38f, 0.31f);
+    float3 stone = lerp(float3(0.76f, 0.71f, 0.58f), float3(0.89f, 0.84f, 0.72f), h);
+    float3 grout = float3(0.40f, 0.36f, 0.29f);
     albedo = lerp(grout, stone, mortar);
+    N = normalize(N + float3((f.x - 0.5f) * (1.0f - bevelX) * 0.35f, 0.0f, (f.y - 0.5f) * (1.0f - bevelY) * 0.35f));
   } else if (surfMode == 3) {
-    // Flowing alpine river water
+    // Flowing alpine river water + animated wave normal perturbation
     float2 wp = input.worldPos.xz;
     float wave1 = sin(wp.x * 2.2f - timeSec * 2.4f + sin(wp.y * 3.1f) * 0.6f);
     float wave2 = cos(wp.x * 3.8f - timeSec * 3.3f - wp.y * 4.2f);
@@ -168,26 +204,27 @@ float4 MainPS(VSOut input) : SV_TARGET {
     float3 deepCol = float3(0.025f, 0.26f, 0.38f);
     float3 shallowCol = float3(0.055f, 0.44f, 0.56f);
     albedo = lerp(deepCol, shallowCol, saturate(bankDist * 0.85f));
-    albedo = lerp(albedo, float3(0.75f, 0.95f, 1.0f), crest * 0.38f);
-    roughness = 0.20f;
-    metallic = 0.08f;
+    albedo = lerp(albedo, float3(0.78f, 0.96f, 1.0f), crest * 0.40f);
+    N = normalize(N + float3(wave1 * 0.08f, 0.0f, wave2 * 0.08f));
+    roughness = 0.18f;
+    metallic = 0.10f;
   } else if (surfMode == 4) {
-    // Arched cedar wood bridge planks
+    // Arched cedar wood bridge planks + seam bevel normal
     float2 wp = input.worldPos.xz;
     float plank = frac(wp.y * 4.2f);
-    float seam = smoothstep(0.03f, 0.10f, plank) * smoothstep(0.03f, 0.10f, 1.0f - plank);
+    float seam = smoothstep(0.03f, 0.11f, plank) * smoothstep(0.03f, 0.11f, 1.0f - plank);
     float grain = sin(wp.x * 16.0f + sin(wp.y * 5.0f) * 2.0f) * 0.035f;
     float tint = hash21(float2(floor(wp.y * 4.2f), 3.0f)) * 0.09f;
     float3 wood = float3(0.44f, 0.18f, 0.045f) + tint + grain;
-    albedo = wood * lerp(0.55f, 1.0f, seam);
+    albedo = wood * lerp(0.54f, 1.0f, seam);
+    N = normalize(N + float3(0.0f, 0.0f, (plank - 0.5f) * (1.0f - seam) * 0.28f));
   }
 
   if (unlit > 0.5f) {
-    float3 col = linearToSrgb(acesToneMap(albedo + gEmissiveAndRough.rgb));
+    float3 col = linearToSrgb(acesToneMap(albedo + input.emissiveRough.rgb));
     return float4(col, alpha);
   }
 
-  float3 N = normalize(input.worldNormal);
   float3 V = normalize(gCamPosAndTime.xyz - input.worldPos);
   float3 L = normalize(gSunDirAndIntensity.xyz);
   float3 H = normalize(L + V);
@@ -195,11 +232,9 @@ float4 MainPS(VSOut input) : SV_TARGET {
   float ndotl = saturate(dot(N, L));
   float shadow = sampleShadow(input.shadowPos, ndotl);
 
-  // Hemisphere ambient light
   float hemiT = N.y * 0.5f + 0.5f;
   float3 ambient = lerp(gGroundColor.rgb, gSkyColor.rgb, hemiT) * 0.58f * albedo;
 
-  // Direct sun diffuse + Blinn-Phong specular
   float specPow = lerp(128.0f, 8.0f, saturate(roughness));
   float specStr = lerp(0.04f, 0.85f, metallic) + (1.0f - roughness) * 0.28f;
   float spec = pow(saturate(dot(N, H)), specPow) * specStr;
@@ -207,20 +242,40 @@ float4 MainPS(VSOut input) : SV_TARGET {
   float3 specColor = lerp(float3(1.0f, 1.0f, 1.0f), albedo, metallic);
   float3 sunLight = (diffColor * ndotl + specColor * spec * ndotl) * gSunColor.rgb * gSunDirAndIntensity.w * shadow;
 
-  // Cool backlight rim
   float3 R = normalize(gRimDir.xyz);
   float rimNdotL = saturate(dot(N, R));
   float3 rimLight = diffColor * rimNdotL * gRimColor.rgb * 0.32f;
 
-  float3 color = ambient + sunLight + rimLight + gEmissiveAndRough.rgb;
+  float3 color = ambient + sunLight + rimLight + input.emissiveRough.rgb;
 
-  // Distance fog
+  // Zero-cost crisp hit flash white overlay
+  if (hitFlash > 0.001f) {
+    color = lerp(color, float3(1.45f, 1.45f, 1.45f), hitFlash * 0.62f);
+  }
+
   float dist = length(gCamPosAndTime.xyz - input.worldPos);
   float fogT = saturate((dist - gFogColorAndStart.w) / max(1.0f, gFogEndAndShadow.x - gFogColorAndStart.w));
   color = lerp(color, gFogColorAndStart.rgb, fogT * 0.65f);
 
   color = linearToSrgb(acesToneMap(color * 1.04f));
   return float4(color, alpha);
+}
+
+struct BlitOut {
+  float4 pos : SV_POSITION;
+  float2 uv : TEXCOORD0;
+};
+
+BlitOut BlitVS(uint vid : SV_VertexID) {
+  BlitOut o;
+  float2 uv = float2((vid << 1) & 2, vid & 2);
+  o.uv = uv;
+  o.pos = float4(uv * float2(2.0f, -2.0f) + float2(-1.0f, 1.0f), 0.0f, 1.0f);
+  return o;
+}
+
+float4 BlitPS(BlitOut input) : SV_TARGET {
+  return gBlitTex.Sample(gLinearSampler, input.uv);
 }
 )HLSL";
 
@@ -245,26 +300,14 @@ struct MeshBuilder {
       verts.push_back({xf(p1), rn, {1, 0}});
       verts.push_back({xf(p2), rn, {1, 1}});
       verts.push_back({xf(p3), rn, {0, 1}});
-      // CCW winding in right-handed space
-      indices.push_back(base + 0);
-      indices.push_back(base + 1);
-      indices.push_back(base + 2);
-      indices.push_back(base + 0);
-      indices.push_back(base + 2);
-      indices.push_back(base + 3);
+      indices.insert(indices.end(), {base, base + 1, base + 2, base, base + 2, base + 3});
     };
 
-    // +Z
     addFace({0, 0, 1}, {-hx, -hy, hz}, {hx, -hy, hz}, {hx, hy, hz}, {-hx, hy, hz});
-    // -Z
     addFace({0, 0, -1}, {hx, -hy, -hz}, {-hx, -hy, -hz}, {-hx, hy, -hz}, {hx, hy, -hz});
-    // +X
     addFace({1, 0, 0}, {hx, -hy, hz}, {hx, -hy, -hz}, {hx, hy, -hz}, {hx, hy, hz});
-    // -X
     addFace({-1, 0, 0}, {-hx, -hy, -hz}, {-hx, -hy, hz}, {-hx, hy, hz}, {-hx, hy, -hz});
-    // +Y
     addFace({0, 1, 0}, {-hx, hy, hz}, {hx, hy, hz}, {hx, hy, -hz}, {-hx, hy, -hz});
-    // -Y
     addFace({0, -1, 0}, {-hx, -hy, -hz}, {hx, -hy, -hz}, {hx, -hy, hz}, {-hx, -hy, hz});
   }
 
@@ -276,12 +319,7 @@ struct MeshBuilder {
     verts.push_back({{cx + hx, y, cz + hz}, {0, 1, 0}, {1, 1}});
     verts.push_back({{cx + hx, y, cz - hz}, {0, 1, 0}, {1, 0}});
     verts.push_back({{cx - hx, y, cz - hz}, {0, 1, 0}, {0, 0}});
-    indices.push_back(base + 0);
-    indices.push_back(base + 1);
-    indices.push_back(base + 2);
-    indices.push_back(base + 0);
-    indices.push_back(base + 2);
-    indices.push_back(base + 3);
+    indices.insert(indices.end(), {base, base + 1, base + 2, base, base + 2, base + 3});
   }
 
   void addArchedBridgeDeck(float cx, float bw, float deckLen) {
@@ -296,11 +334,9 @@ struct MeshBuilder {
       float y0 = 0.17f + (1.0f - 4.0f * t0 * t0) * 0.17f;
       float y1 = 0.17f + (1.0f - 4.0f * t1 * t1) * 0.17f;
 
-      // Top face (CCW when viewed from +Y)
       XMVECTOR pA = XMVectorSet(cx - hw, y1 + halfH, z1, 0);
       XMVECTOR pB = XMVectorSet(cx + hw, y1 + halfH, z1, 0);
       XMVECTOR pC = XMVectorSet(cx + hw, y0 + halfH, z0, 0);
-      XMVECTOR pD = XMVectorSet(cx - hw, y0 + halfH, z0, 0);
       XMVECTOR n = XMVector3Normalize(XMVector3Cross(XMVectorSubtract(pB, pA), XMVectorSubtract(pC, pA)));
       XMFLOAT3 nf;
       XMStoreFloat3(&nf, n);
@@ -311,18 +347,14 @@ struct MeshBuilder {
       verts.push_back({{cx - hw, y0 + halfH, z0}, nf, {0, static_cast<float>(i) / segs}});
       indices.insert(indices.end(), {base, base + 1, base + 2, base, base + 2, base + 3});
 
-      // Side faces
       auto addSide = [&](float sx, XMFLOAT3 sn, bool flip) {
         uint32_t sb = static_cast<uint32_t>(verts.size());
         verts.push_back({{sx, y0 - halfH, z0}, sn, {0, 0}});
         verts.push_back({{sx, y1 - halfH, z1}, sn, {1, 0}});
         verts.push_back({{sx, y1 + halfH, z1}, sn, {1, 1}});
         verts.push_back({{sx, y0 + halfH, z0}, sn, {0, 1}});
-        if (!flip) {
-          indices.insert(indices.end(), {sb, sb + 1, sb + 2, sb, sb + 2, sb + 3});
-        } else {
-          indices.insert(indices.end(), {sb, sb + 2, sb + 1, sb, sb + 3, sb + 2});
-        }
+        if (!flip) indices.insert(indices.end(), {sb, sb + 1, sb + 2, sb, sb + 2, sb + 3});
+        else indices.insert(indices.end(), {sb, sb + 2, sb + 1, sb, sb + 3, sb + 2});
       };
       addSide(cx + hw, {1, 0, 0}, true);
       addSide(cx - hw, {-1, 0, 0}, false);
@@ -343,7 +375,6 @@ float lerpAngle(float current, float target, float alpha) {
 }
 
 XMMATRIX eulerXYZRowMatrix(float rx, float ry, float rz) {
-  // Three.js Euler(rx, ry, rz, 'XYZ') column-vector Rx*Ry*Rz => row-vector Rz*Ry*Rx
   return XMMatrixMultiply(XMMatrixMultiply(XMMatrixRotationZ(rz), XMMatrixRotationY(ry)), XMMatrixRotationX(rx));
 }
 
@@ -361,10 +392,13 @@ bool Renderer3D::init(
     uint32_t width,
     uint32_t height,
     const std::filesystem::path& assetsDir,
+    const GraphicsSettings& initialGfx,
     std::string* outErr) {
   hwnd_ = hwnd;
   width_ = std::max(1u, width);
   height_ = std::max(1u, height);
+  gfx_ = initialGfx;
+  sanitizeGraphicsSettings(gfx_);
 
   DXGI_SWAP_CHAIN_DESC scd = {};
   scd.BufferCount = 1;
@@ -399,17 +433,14 @@ bool Renderer3D::init(
   }
 
   UINT q4 = 0;
-  if (!usingWarp_ && SUCCEEDED(device_->CheckMultisampleQualityLevels(DXGI_FORMAT_B8G8R8A8_UNORM, 4, &q4)) && q4 > 0) {
-    msaaSamples_ = 4;
-  } else {
-    msaaSamples_ = 1;
-  }
+  bool supports4x = !usingWarp_ && SUCCEEDED(device_->CheckMultisampleQualityLevels(DXGI_FORMAT_B8G8R8A8_UNORM, 4, &q4)) && q4 > 0;
+  msaaSamples_ = (gfx_.msaaEnabled && supports4x) ? 4 : 1;
 
   if (!createRenderTargets(width_, height_)) {
     if (outErr) *outErr = "Failed to create D3D11 render targets";
     return false;
   }
-  if (!createShadowResources()) {
+  if (!createShadowResources(static_cast<uint32_t>(gfx_.shadowSize))) {
     if (outErr) *outErr = "Failed to create D3D11 shadow map";
     return false;
   }
@@ -418,12 +449,16 @@ bool Renderer3D::init(
     if (outErr) *outErr = "Failed to create D3D11 pipeline states";
     return false;
   }
+  if (!ensureInstanceBuffer(4096)) {
+    if (outErr) *outErr = "Failed to create D3D11 instance buffer";
+    return false;
+  }
 
   createBuiltinGeometries();
   buildCampusArenaGeometry();
   loadAllGlbModels(assetsDir);
 
-  particles_.resize(200);
+  particles_.resize(gfx_.fullParticles ? 240u : 80u);
   updateCamera(0, 0.0f);
   return true;
 }
@@ -437,7 +472,10 @@ void Renderer3D::shutdown() {
   unitRingMesh_ = {};
   unitDiscMesh_ = {};
   sceneRtv_.Reset();
-  msaaColorTex_.Reset();
+  sceneColorTex_.Reset();
+  sceneResolvedSrv_.Reset();
+  sceneResolvedTex_.Reset();
+  backBufferRtv_.Reset();
   depthDsv_.Reset();
   depthTex_.Reset();
   backBuffer_.Reset();
@@ -445,17 +483,22 @@ void Renderer3D::shutdown() {
   shadowDsv_.Reset();
   shadowTex_.Reset();
   shadowSampler_.Reset();
+  linearSampler_.Reset();
   frameCb_.Reset();
-  objectCb_.Reset();
+  instanceVb_.Reset();
+  instanceCapacity_ = 0;
   mainVs_.Reset();
   mainPs_.Reset();
   shadowVs_.Reset();
+  blitVs_.Reset();
+  blitPs_.Reset();
   inputLayout_.Reset();
   rsCullBack_.Reset();
   rsCullNone_.Reset();
   rsShadow_.Reset();
   dsDefault_.Reset();
   dsReadOnly_.Reset();
+  dsDisabled_.Reset();
   bsOpaque_.Reset();
   bsAlpha_.Reset();
   swapChain_.Reset();
@@ -465,32 +508,54 @@ void Renderer3D::shutdown() {
 
 bool Renderer3D::createRenderTargets(uint32_t width, uint32_t height) {
   sceneRtv_.Reset();
-  msaaColorTex_.Reset();
+  sceneColorTex_.Reset();
+  sceneResolvedSrv_.Reset();
+  sceneResolvedTex_.Reset();
+  backBufferRtv_.Reset();
   depthDsv_.Reset();
   depthTex_.Reset();
   backBuffer_.Reset();
 
   if (FAILED(swapChain_->GetBuffer(0, IID_PPV_ARGS(&backBuffer_)))) return false;
+  if (FAILED(device_->CreateRenderTargetView(backBuffer_.Get(), nullptr, &backBufferRtv_))) return false;
 
-  if (msaaSamples_ > 1) {
+  float scale = static_cast<float>(gfx_.renderScalePct) / 100.0f;
+  renderWidth_ = std::max(160u, static_cast<uint32_t>(std::lround(static_cast<float>(width) * scale)));
+  renderHeight_ = std::max(120u, static_cast<uint32_t>(std::lround(static_cast<float>(height) * scale)));
+  bool scaled = (renderWidth_ != width || renderHeight_ != height);
+
+  if (msaaSamples_ > 1 || scaled) {
     D3D11_TEXTURE2D_DESC cd = {};
-    cd.Width = width;
-    cd.Height = height;
+    cd.Width = renderWidth_;
+    cd.Height = renderHeight_;
     cd.MipLevels = 1;
     cd.ArraySize = 1;
     cd.Format = DXGI_FORMAT_B8G8R8A8_UNORM;
     cd.SampleDesc.Count = msaaSamples_;
     cd.Usage = D3D11_USAGE_DEFAULT;
-    cd.BindFlags = D3D11_BIND_RENDER_TARGET;
-    if (FAILED(device_->CreateTexture2D(&cd, nullptr, &msaaColorTex_))) return false;
-    if (FAILED(device_->CreateRenderTargetView(msaaColorTex_.Get(), nullptr, &sceneRtv_))) return false;
+    cd.BindFlags = D3D11_BIND_RENDER_TARGET | ((msaaSamples_ == 1 && scaled) ? D3D11_BIND_SHADER_RESOURCE : 0);
+    if (FAILED(device_->CreateTexture2D(&cd, nullptr, &sceneColorTex_))) return false;
+    if (FAILED(device_->CreateRenderTargetView(sceneColorTex_.Get(), nullptr, &sceneRtv_))) return false;
+
+    if (scaled) {
+      if (msaaSamples_ > 1) {
+        D3D11_TEXTURE2D_DESC rd = cd;
+        rd.SampleDesc.Count = 1;
+        rd.BindFlags = D3D11_BIND_SHADER_RESOURCE;
+        if (FAILED(device_->CreateTexture2D(&rd, nullptr, &sceneResolvedTex_))) return false;
+        if (FAILED(device_->CreateShaderResourceView(sceneResolvedTex_.Get(), nullptr, &sceneResolvedSrv_))) return false;
+      } else {
+        sceneResolvedTex_ = sceneColorTex_;
+        if (FAILED(device_->CreateShaderResourceView(sceneColorTex_.Get(), nullptr, &sceneResolvedSrv_))) return false;
+      }
+    }
   } else {
-    if (FAILED(device_->CreateRenderTargetView(backBuffer_.Get(), nullptr, &sceneRtv_))) return false;
+    sceneRtv_ = backBufferRtv_;
   }
 
   D3D11_TEXTURE2D_DESC dd = {};
-  dd.Width = width;
-  dd.Height = height;
+  dd.Width = renderWidth_;
+  dd.Height = renderHeight_;
   dd.MipLevels = 1;
   dd.ArraySize = 1;
   dd.Format = DXGI_FORMAT_D24_UNORM_S8_UINT;
@@ -509,7 +574,10 @@ void Renderer3D::resize(uint32_t width, uint32_t height) {
   height_ = height;
   ctx_->OMSetRenderTargets(0, nullptr, nullptr);
   sceneRtv_.Reset();
-  msaaColorTex_.Reset();
+  sceneColorTex_.Reset();
+  sceneResolvedSrv_.Reset();
+  sceneResolvedTex_.Reset();
+  backBufferRtv_.Reset();
   depthDsv_.Reset();
   depthTex_.Reset();
   backBuffer_.Reset();
@@ -517,10 +585,46 @@ void Renderer3D::resize(uint32_t width, uint32_t height) {
   createRenderTargets(width_, height_);
 }
 
-bool Renderer3D::createShadowResources() {
+void Renderer3D::applyGraphicsSettings(const GraphicsSettings& gfx) {
+  GraphicsSettings next = gfx;
+  sanitizeGraphicsSettings(next);
+  if (!device_) {
+    gfx_ = next;
+    return;
+  }
+
+  bool needTargets = (next.renderScalePct != gfx_.renderScalePct) || (next.msaaEnabled != gfx_.msaaEnabled);
+  bool needShadow = (next.shadowSize != gfx_.shadowSize);
+  gfx_ = next;
+
+  UINT q4 = 0;
+  bool supports4x = !usingWarp_ && SUCCEEDED(device_->CheckMultisampleQualityLevels(DXGI_FORMAT_B8G8R8A8_UNORM, 4, &q4)) && q4 > 0;
+  uint32_t newMsaa = (gfx_.msaaEnabled && supports4x) ? 4 : 1;
+  if (newMsaa != msaaSamples_) {
+    msaaSamples_ = newMsaa;
+    needTargets = true;
+    createStates();
+  }
+  if (needTargets) {
+    ctx_->OMSetRenderTargets(0, nullptr, nullptr);
+    createRenderTargets(width_, height_);
+  }
+  if (needShadow) {
+    createShadowResources(static_cast<uint32_t>(gfx_.shadowSize));
+  }
+  particles_.resize(gfx_.fullParticles ? 240u : 80u);
+}
+
+bool Renderer3D::createShadowResources(uint32_t size) {
+  shadowSrv_.Reset();
+  shadowDsv_.Reset();
+  shadowTex_.Reset();
+  activeShadowSize_ = size;
+
+  uint32_t allocSize = (size > 0) ? size : 16u;  // Keep valid SRV bound even when shadows disabled
   D3D11_TEXTURE2D_DESC td = {};
-  td.Width = kShadowSize;
-  td.Height = kShadowSize;
+  td.Width = allocSize;
+  td.Height = allocSize;
   td.MipLevels = 1;
   td.ArraySize = 1;
   td.Format = DXGI_FORMAT_R32_TYPELESS;
@@ -540,16 +644,26 @@ bool Renderer3D::createShadowResources() {
   srvd.Texture2D.MipLevels = 1;
   if (FAILED(device_->CreateShaderResourceView(shadowTex_.Get(), &srvd, &shadowSrv_))) return false;
 
-  D3D11_SAMPLER_DESC sd = {};
-  sd.Filter = D3D11_FILTER_COMPARISON_MIN_MAG_LINEAR_MIP_POINT;
-  sd.AddressU = D3D11_TEXTURE_ADDRESS_BORDER;
-  sd.AddressV = D3D11_TEXTURE_ADDRESS_BORDER;
-  sd.AddressW = D3D11_TEXTURE_ADDRESS_BORDER;
-  sd.BorderColor[0] = sd.BorderColor[1] = sd.BorderColor[2] = sd.BorderColor[3] = 1.0f;
-  sd.ComparisonFunc = D3D11_COMPARISON_LESS_EQUAL;
-  if (FAILED(device_->CreateSamplerState(&sd, &shadowSampler_))) return false;
+  if (!shadowSampler_) {
+    D3D11_SAMPLER_DESC sd = {};
+    sd.Filter = D3D11_FILTER_COMPARISON_MIN_MAG_LINEAR_MIP_POINT;
+    sd.AddressU = D3D11_TEXTURE_ADDRESS_BORDER;
+    sd.AddressV = D3D11_TEXTURE_ADDRESS_BORDER;
+    sd.AddressW = D3D11_TEXTURE_ADDRESS_BORDER;
+    sd.BorderColor[0] = sd.BorderColor[1] = sd.BorderColor[2] = sd.BorderColor[3] = 1.0f;
+    sd.ComparisonFunc = D3D11_COMPARISON_LESS_EQUAL;
+    if (FAILED(device_->CreateSamplerState(&sd, &shadowSampler_))) return false;
+  }
 
-  // Directional sun orthographic frustum covering entire campus arena + perimeter
+  if (!linearSampler_) {
+    D3D11_SAMPLER_DESC ls = {};
+    ls.Filter = D3D11_FILTER_MIN_MAG_MIP_LINEAR;
+    ls.AddressU = D3D11_TEXTURE_ADDRESS_CLAMP;
+    ls.AddressV = D3D11_TEXTURE_ADDRESS_CLAMP;
+    ls.AddressW = D3D11_TEXTURE_ADDRESS_CLAMP;
+    if (FAILED(device_->CreateSamplerState(&ls, &linearSampler_))) return false;
+  }
+
   XMVECTOR sunEye = XMVectorSet(18.0f, 28.0f, 15.0f, 1.0f);
   XMVECTOR target = XMVectorSet(0.0f, 0.0f, 0.0f, 1.0f);
   XMVECTOR up = XMVectorSet(0.0f, 1.0f, 0.0f, 0.0f);
@@ -563,7 +677,7 @@ bool Renderer3D::createShaders(std::string* outErr) {
   auto compile = [&](const char* entry, const char* target, ComPtr<ID3DBlob>& blob) -> bool {
     ComPtr<ID3DBlob> errBlob;
     HRESULT hr = D3DCompile(
-        kShaderSource, std::strlen(kShaderSource), "quad_royale.hlsl",
+        kShaderSource, std::strlen(kShaderSource), "quad_royale_instanced.hlsl",
         nullptr, nullptr, entry, target, D3DCOMPILE_OPTIMIZATION_LEVEL3, 0, &blob, &errBlob);
     if (FAILED(hr)) {
       if (outErr) {
@@ -575,21 +689,32 @@ bool Renderer3D::createShaders(std::string* outErr) {
     return true;
   };
 
-  ComPtr<ID3DBlob> vsBlob, psBlob, shadowBlob;
+  ComPtr<ID3DBlob> vsBlob, psBlob, shadowBlob, blitVsBlob, blitPsBlob;
   if (!compile("MainVS", "vs_5_0", vsBlob)) return false;
   if (!compile("MainPS", "ps_5_0", psBlob)) return false;
   if (!compile("ShadowVS", "vs_5_0", shadowBlob)) return false;
+  if (!compile("BlitVS", "vs_5_0", blitVsBlob)) return false;
+  if (!compile("BlitPS", "ps_5_0", blitPsBlob)) return false;
 
   if (FAILED(device_->CreateVertexShader(vsBlob->GetBufferPointer(), vsBlob->GetBufferSize(), nullptr, &mainVs_))) return false;
   if (FAILED(device_->CreatePixelShader(psBlob->GetBufferPointer(), psBlob->GetBufferSize(), nullptr, &mainPs_))) return false;
   if (FAILED(device_->CreateVertexShader(shadowBlob->GetBufferPointer(), shadowBlob->GetBufferSize(), nullptr, &shadowVs_))) return false;
+  if (FAILED(device_->CreateVertexShader(blitVsBlob->GetBufferPointer(), blitVsBlob->GetBufferSize(), nullptr, &blitVs_))) return false;
+  if (FAILED(device_->CreatePixelShader(blitPsBlob->GetBufferPointer(), blitPsBlob->GetBufferSize(), nullptr, &blitPs_))) return false;
 
   const D3D11_INPUT_ELEMENT_DESC layout[] = {
       {"POSITION", 0, DXGI_FORMAT_R32G32B32_FLOAT, 0, offsetof(Vertex3D, pos), D3D11_INPUT_PER_VERTEX_DATA, 0},
       {"NORMAL", 0, DXGI_FORMAT_R32G32B32_FLOAT, 0, offsetof(Vertex3D, normal), D3D11_INPUT_PER_VERTEX_DATA, 0},
       {"TEXCOORD", 0, DXGI_FORMAT_R32G32_FLOAT, 0, offsetof(Vertex3D, uv), D3D11_INPUT_PER_VERTEX_DATA, 0},
+      {"INSTANCE_W", 0, DXGI_FORMAT_R32G32B32A32_FLOAT, 1, offsetof(InstanceData, worldRow0), D3D11_INPUT_PER_INSTANCE_DATA, 1},
+      {"INSTANCE_W", 1, DXGI_FORMAT_R32G32B32A32_FLOAT, 1, offsetof(InstanceData, worldRow1), D3D11_INPUT_PER_INSTANCE_DATA, 1},
+      {"INSTANCE_W", 2, DXGI_FORMAT_R32G32B32A32_FLOAT, 1, offsetof(InstanceData, worldRow2), D3D11_INPUT_PER_INSTANCE_DATA, 1},
+      {"INSTANCE_W", 3, DXGI_FORMAT_R32G32B32A32_FLOAT, 1, offsetof(InstanceData, worldRow3), D3D11_INPUT_PER_INSTANCE_DATA, 1},
+      {"INSTANCE_COL", 0, DXGI_FORMAT_R32G32B32A32_FLOAT, 1, offsetof(InstanceData, baseColor), D3D11_INPUT_PER_INSTANCE_DATA, 1},
+      {"INSTANCE_EM", 0, DXGI_FORMAT_R32G32B32A32_FLOAT, 1, offsetof(InstanceData, emissiveAndRough), D3D11_INPUT_PER_INSTANCE_DATA, 1},
+      {"INSTANCE_META", 0, DXGI_FORMAT_R32G32B32A32_FLOAT, 1, offsetof(InstanceData, metalSurfUnlitHit), D3D11_INPUT_PER_INSTANCE_DATA, 1},
   };
-  if (FAILED(device_->CreateInputLayout(layout, 3, vsBlob->GetBufferPointer(), vsBlob->GetBufferSize(), &inputLayout_))) return false;
+  if (FAILED(device_->CreateInputLayout(layout, 10, vsBlob->GetBufferPointer(), vsBlob->GetBufferSize(), &inputLayout_))) return false;
 
   D3D11_BUFFER_DESC cbd = {};
   cbd.Usage = D3D11_USAGE_DYNAMIC;
@@ -597,14 +722,37 @@ bool Renderer3D::createShaders(std::string* outErr) {
   cbd.CPUAccessFlags = D3D11_CPU_ACCESS_WRITE;
   cbd.ByteWidth = sizeof(FrameCB);
   if (FAILED(device_->CreateBuffer(&cbd, nullptr, &frameCb_))) return false;
-  cbd.ByteWidth = sizeof(ObjectCB);
-  if (FAILED(device_->CreateBuffer(&cbd, nullptr, &objectCb_))) return false;
 
   return true;
 }
 
+bool Renderer3D::ensureInstanceBuffer(size_t count) {
+  if (count <= instanceCapacity_ && instanceVb_) return true;
+  size_t nextCap = std::max<size_t>(4096u, instanceCapacity_ * 2u);
+  while (nextCap < count) nextCap *= 2u;
+
+  D3D11_BUFFER_DESC bd = {};
+  bd.ByteWidth = static_cast<UINT>(nextCap * sizeof(InstanceData));
+  bd.Usage = D3D11_USAGE_DYNAMIC;
+  bd.BindFlags = D3D11_BIND_VERTEX_BUFFER;
+  bd.CPUAccessFlags = D3D11_CPU_ACCESS_WRITE;
+  ComPtr<ID3D11Buffer> vb;
+  if (FAILED(device_->CreateBuffer(&bd, nullptr, &vb))) return false;
+  instanceVb_ = std::move(vb);
+  instanceCapacity_ = nextCap;
+  return true;
+}
+
 bool Renderer3D::createStates() {
-  // Right-handed + CCW front face matches glTF / Three.js
+  rsCullBack_.Reset();
+  rsCullNone_.Reset();
+  rsShadow_.Reset();
+  dsDefault_.Reset();
+  dsReadOnly_.Reset();
+  dsDisabled_.Reset();
+  bsOpaque_.Reset();
+  bsAlpha_.Reset();
+
   D3D11_RASTERIZER_DESC rd = {};
   rd.FillMode = D3D11_FILL_SOLID;
   rd.CullMode = D3D11_CULL_BACK;
@@ -630,6 +778,9 @@ bool Renderer3D::createStates() {
 
   dsd.DepthWriteMask = D3D11_DEPTH_WRITE_MASK_ZERO;
   if (FAILED(device_->CreateDepthStencilState(&dsd, &dsReadOnly_))) return false;
+
+  dsd.DepthEnable = FALSE;
+  if (FAILED(device_->CreateDepthStencilState(&dsd, &dsDisabled_))) return false;
 
   D3D11_BLEND_DESC bd = {};
   bd.RenderTarget[0].BlendEnable = FALSE;
@@ -677,7 +828,6 @@ void Renderer3D::createBuiltinGeometries() {
   plane.addHorizontalPlane(0, 0, 0, 1, 1);
   uploadMesh(plane.verts, plane.indices, unitPlaneMesh_);
 
-  // Unit ring (inner 0.86, outer 1.0) on XZ plane
   MeshBuilder ring;
   constexpr int kSegs = 40;
   for (int i = 0; i <= kSegs; ++i) {
@@ -692,12 +842,11 @@ void Renderer3D::createBuiltinGeometries() {
   }
   uploadMesh(ring.verts, ring.indices, unitRingMesh_);
 
-  // Unit disc radius 1 on XZ plane
   MeshBuilder disc;
   disc.verts.push_back({{0, 0, 0}, {0, 1, 0}, {0.5f, 0.5f}});
   for (int i = 0; i <= 28; ++i) {
     float a = kTwoPi * (static_cast<float>(i) / 28.0f);
-    disc.verts.push_back({{std::cos(a), 0, std::sin(a)}, {0, 1, 0}, {0.5f, 0.5f}});
+    disc.verts.push_back({{std::cos(a), 0, std::sin(a)}, {0, 1, 0}, {0.5f + 0.5f * std::cos(a), 0.5f + 0.5f * std::sin(a)}});
   }
   for (int i = 1; i <= 28; ++i) {
     disc.indices.insert(disc.indices.end(), {0, static_cast<uint32_t>(i + 1), static_cast<uint32_t>(i)});
@@ -708,7 +857,6 @@ void Renderer3D::createBuiltinGeometries() {
 void Renderer3D::buildCampusArenaGeometry() {
   campusChunks_.clear();
 
-  // Batch map boxes by color/flags for very low draw call count
   struct BatchKey {
     uint32_t hex;
     uint32_t emHex;
@@ -733,14 +881,14 @@ void Renderer3D::buildCampusArenaGeometry() {
     buckets.back().mb.addBox(x, y, z, w, h, d);
   };
 
-  // 1. Floating geological diorama plinth
+  // Plinth cutaway
   addBatchedBox(0, -1.9f, 0, 25.4f, 1.2f, 38.6f, 0x263142, false);
   addBatchedBox(0, -1.16f, 0, 24.8f, 0.36f, 38.0f, 0x4b382a, false);
   addBatchedBox(0, -0.84f, 0, 24.4f, 0.32f, 37.6f, 0xe7dec8, false);
   addBatchedBox(0, -0.42f, -9.85f, 24.1f, 0.78f, 17.6f, 0x5f9a49, false);
   addBatchedBox(0, -0.42f, 9.85f, 24.1f, 0.78f, 17.6f, 0x5f9a49, false);
 
-  // 2. Checkerboard grass lawn planes (north & south halves)
+  // Checkerboard grass lawn planes
   {
     MeshBuilder grass;
     grass.addHorizontalPlane(0, 0.042f, -9.85f, 24.1f, 17.6f);
@@ -755,7 +903,7 @@ void Renderer3D::buildCampusArenaGeometry() {
     }
   }
 
-  // 3. Cobblestone walkways + curbs
+  // Cobblestone walkways + curbs
   {
     MeshBuilder cobble;
     for (float lx : {-5.0f, 5.0f}) {
@@ -772,7 +920,6 @@ void Renderer3D::buildCampusArenaGeometry() {
       chunk.castShadow = false;
       campusChunks_.push_back(std::move(chunk));
     }
-
     for (float wy = 6.25f; wy <= 25.75f; wy += 0.5f) {
       if (wy >= RIVER_MIN_Y - 0.3f && wy <= RIVER_MAX_Y + 0.3f) continue;
       float z = wy - 16.0f;
@@ -782,7 +929,7 @@ void Renderer3D::buildCampusArenaGeometry() {
     }
   }
 
-  // 4. Riverbed, stone embankments, and animated alpine water surface
+  // Riverbed, stone embankments, and animated alpine water surface
   addBatchedBox(0, -0.86f, 0, 24.0f, 0.22f, 2.4f, 0x164e63, false);
   for (float bx = -11.75f; bx <= 11.75f; bx += 0.48f) {
     for (float bankZ : {-1.06f, 1.06f}) {
@@ -800,7 +947,7 @@ void Renderer3D::buildCampusArenaGeometry() {
     if (uploadMesh(water.verts, water.indices, chunk.mesh)) {
       chunk.baseColor = {1, 1, 1, 0.92f};
       chunk.surfaceMode = 3;
-      chunk.roughness = 0.22f;
+      chunk.roughness = 0.20f;
       chunk.metallic = 0.08f;
       chunk.alphaBlend = true;
       chunk.castShadow = false;
@@ -808,15 +955,13 @@ void Renderer3D::buildCampusArenaGeometry() {
     }
   }
 
-  // 5. Dual arched timber bridges (0.21..0.38 arch height)
+  // Dual arched timber bridges (0.21..0.38)
   {
     MeshBuilder bridges;
     for (const auto& b : BRIDGES) {
       float bx = b.centerX - 9.0f;
       float bw = b.xMax - b.xMin;
       bridges.addArchedBridgeDeck(bx, bw, 2.54f);
-
-      // Stone piers & stringers
       for (float pz : {-0.72f, 0.72f}) {
         for (int sx = -1; sx <= 1; ++sx) {
           addBatchedBox(bx + sx * 0.78f, -0.34f, pz, 0.68f, 0.84f, 0.36f, sx == 0 ? 0xd6ccb6 : 0x7a9668, true);
@@ -825,7 +970,6 @@ void Renderer3D::buildCampusArenaGeometry() {
       for (float sx : {bx - bw * 0.5f + 0.24f, bx, bx + bw * 0.5f - 0.24f}) {
         addBatchedBox(sx, 0.08f, 0, 0.22f, 0.16f, 2.58f, 0x5f3e29, true);
       }
-      // Handrails, balusters & warm corner lanterns
       for (float rx : {bx - bw * 0.5f + 0.1f, bx + bw * 0.5f - 0.1f}) {
         addBatchedBox(rx, 0.49f, 0, 0.09f, 0.07f, 2.48f, 0x334155, true);
         addBatchedBox(rx, 0.34f, 0, 0.06f, 0.04f, 2.44f, 0x475569, true);
@@ -852,8 +996,10 @@ void Renderer3D::buildCampusArenaGeometry() {
     }
   }
 
-  // Helper: voxel oak & sakura trees, bleachers, lamps
+  // Soft radial contact shadow batch under trees
+  MeshBuilder treeShadows;
   auto addTree = [&](float cx, float cz, bool sakura, float sc) {
+    treeShadows.addHorizontalPlane(cx, 0.052f, cz, 2.2f * sc, 2.2f * sc);
     addBatchedBox(cx, 0.55f * sc, cz, 0.24f * sc, 1.1f * sc, 0.24f * sc, 0x7c5338, true);
     uint32_t cA = sakura ? 0xe982a9 : 0x2d6d2e;
     uint32_t cB = sakura ? 0xf59ec0 : 0x48a243;
@@ -879,7 +1025,6 @@ void Renderer3D::buildCampusArenaGeometry() {
     }
   };
 
-  // 6. Perimeter running tracks, hedges, bleachers, trees, lamps
   for (float sideSign : {-1.0f, 1.0f}) {
     float trackX = sideSign * 10.1f;
     for (float halfZ : {-9.0f, 9.0f}) {
@@ -909,7 +1054,6 @@ void Renderer3D::buildCampusArenaGeometry() {
     addLamp(sideSign * 9.25f, 11.0f);
   }
 
-  // End-zone walls & trees
   for (float zSign : {-1.0f, 1.0f}) {
     float wz = zSign * 16.35f;
     addBatchedBox(0, 0.14f, wz, 18.2f, 0.28f, 0.44f, 0xd6ccb6, true);
@@ -922,6 +1066,18 @@ void Renderer3D::buildCampusArenaGeometry() {
     }
     addLamp(-2.6f, zSign * 16.75f);
     addLamp(2.6f, zSign * 16.75f);
+  }
+
+  if (!treeShadows.verts.empty()) {
+    StaticChunk aoChunk;
+    if (uploadMesh(treeShadows.verts, treeShadows.indices, aoChunk.mesh)) {
+      aoChunk.baseColor = {0, 0, 0, 0.42f};
+      aoChunk.surfaceMode = 5;
+      aoChunk.alphaBlend = true;
+      aoChunk.castShadow = false;
+      aoChunk.doubleSided = true;
+      campusChunks_.push_back(std::move(aoChunk));
+    }
   }
 
   for (auto& b : buckets) {
@@ -985,6 +1141,7 @@ void Renderer3D::resetMatchVisuals() {
   trapStates_.clear();
   for (auto& p : particles_) p.active = false;
   ringVfx_.clear();
+  dyingGhosts_.clear();
   seenVfxIds_.clear();
   seenVfxOrder_.clear();
   shakeTimer_ = 0.0f;
@@ -996,16 +1153,19 @@ void Renderer3D::triggerShake(float intensity, float duration) {
   shakeTimer_ = std::max(shakeTimer_, duration);
 }
 
+void Renderer3D::addOptimisticDeployRing(float wx, float wy, float radius, bool isMine) {
+  XMFLOAT3 col = srgbHexToLinear(isMine ? 0x5ac8fa : 0xf87171);
+  float gy = getTerrainHeight(wx, wy);
+  ringVfx_.push_back({{wx - 9.0f, gy + 0.08f, wy - 16.0f}, {col.x, col.y, col.z, 0.92f}, 0.25f, std::max(1.1f, radius), 0.26f, 0.26f});
+}
+
 void Renderer3D::updateCamera(int mySide, float dt) {
   float aspect = static_cast<float>(width_) / static_cast<float>(std::max(1u, height_));
   float sign = (mySide == 0) ? 1.0f : -1.0f;
-  // Pull camera further back on very narrow portrait aspects so deploy corners fit comfortably;
-  // on landscape desktop, leave generous vertical room between top HUD bar (54px) and bottom hand dock (144px).
   float portraitFactor = std::max(1.0f, (9.0f / 16.0f) / std::max(0.35f, aspect));
   float landscapeScale = (aspect > 1.05f) ? 1.14f : 1.04f;
   float distScale = portraitFactor * landscapeScale;
 
-  // Offset target slightly toward player's side so bottom card dock never covers friendly King Tower
   float targetZ = 1.65f * sign;
   camPos_ = {0.0f, 48.6f * distScale, targetZ + 37.6f * sign * distScale};
 
@@ -1045,6 +1205,13 @@ ScreenPoint Renderer3D::worldToScreen(float wx, float wy, float elevation) const
       (-ndcY * 0.5f + 0.5f) * static_cast<float>(height_),
       true,
   };
+}
+
+ScreenPoint Renderer3D::getTowerScreenPos(const std::string& towerId) const {
+  auto it = towerStates_.find(towerId);
+  if (it == towerStates_.end()) return {static_cast<float>(width_) * 0.5f, static_cast<float>(height_) * 0.35f, false};
+  float elev = (it->second.isKing ? 2.4f : 2.1f) * TOWER_VISUAL_SCALE;
+  return worldToScreen(it->second.worldX, it->second.worldY, elev);
 }
 
 WorldPoint Renderer3D::screenToWorld(float sx, float sy) const {
@@ -1100,10 +1267,11 @@ void Renderer3D::emitGlbModel(
     const XMMATRIX& rootWorld,
     const JointPose& pose,
     float alphaOverride,
-    bool castShadow) {
+    bool castShadow,
+    float hitFlash) {
   const auto& mats = isMine ? model.cpu.materials : model.cpu.enemyMaterials;
   for (int rootIdx : model.cpu.rootNodes) {
-    emitGlbNodeRecursive(model, mats, rootIdx, rootWorld, pose, alphaOverride, castShadow);
+    emitGlbNodeRecursive(model, mats, rootIdx, rootWorld, pose, alphaOverride, castShadow, hitFlash, 0);
   }
 }
 
@@ -1115,6 +1283,7 @@ void Renderer3D::emitGlbNodeRecursive(
     const JointPose& pose,
     float alphaOverride,
     bool castShadow,
+    float hitFlash,
     int depth) {
   constexpr int kMaxNodeDepth = 64;
   if (depth > kMaxNodeDepth || nodeIdx < 0 || static_cast<size_t>(nodeIdx) >= model.cpu.nodes.size()) return;
@@ -1156,6 +1325,7 @@ void Renderer3D::emitGlbNodeRecursive(
       item.emissive = mat.emissive;
       item.roughness = mat.roughness;
       item.metallic = mat.metallic;
+      item.hitFlash = hitFlash;
       item.alphaBlend = mat.alphaBlend || (item.baseColor.w < 0.99f);
       item.doubleSided = mat.doubleSided;
       item.castShadow = castShadow && !item.alphaBlend;
@@ -1166,7 +1336,7 @@ void Renderer3D::emitGlbNodeRecursive(
   }
 
   for (int child : node.children) {
-    emitGlbNodeRecursive(model, mats, child, world, pose, alphaOverride, castShadow, depth + 1);
+    emitGlbNodeRecursive(model, mats, child, world, pose, alphaOverride, castShadow, hitFlash, depth + 1);
   }
 }
 
@@ -1177,7 +1347,8 @@ void Renderer3D::emitBox(
     uint32_t emissiveHex,
     float emissiveIntensity,
     bool castShadow,
-    bool unlit) {
+    bool unlit,
+    float hitFlash) {
   DrawItem item;
   item.mesh = &unitBoxMesh_;
   XMStoreFloat4x4(&item.world, world);
@@ -1187,6 +1358,7 @@ void Renderer3D::emitBox(
     XMFLOAT3 e = srgbHexToLinear(emissiveHex);
     item.emissive = {e.x * emissiveIntensity, e.y * emissiveIntensity, e.z * emissiveIntensity};
   }
+  item.hitFlash = hitFlash;
   item.alphaBlend = (alpha < 0.99f);
   item.castShadow = castShadow && !item.alphaBlend;
   item.unlit = unlit;
@@ -1205,6 +1377,19 @@ void Renderer3D::emitRing(float x, float y, float z, float radius, uint32_t srgb
   item.castShadow = false;
   item.doubleSided = true;
   item.unlit = true;
+  alphaQueue_.push_back(item);
+}
+
+void Renderer3D::emitContactShadow(float x, float y, float z, float radius, float alpha) {
+  DrawItem item;
+  item.mesh = &unitPlaneMesh_;
+  XMMATRIX w = XMMatrixMultiply(XMMatrixScaling(radius * 2.0f, 1.0f, radius * 2.0f), XMMatrixTranslation(x, y, z));
+  XMStoreFloat4x4(&item.world, w);
+  item.baseColor = {0.0f, 0.0f, 0.0f, alpha};
+  item.surfaceMode = 5;
+  item.alphaBlend = true;
+  item.castShadow = false;
+  item.doubleSided = true;
   alphaQueue_.push_back(item);
 }
 
@@ -1230,6 +1415,7 @@ void Renderer3D::spawnParticleBurst(
     float speed,
     float life,
     float gravity) {
+  int scaledCount = gfx_.fullParticles ? count : std::max(1, count / 3);
   XMFLOAT3 lin = srgbHexToLinear(srgbHex);
   int spawned = 0;
   for (auto& pt : particles_) {
@@ -1246,7 +1432,7 @@ void Renderer3D::spawnParticleBurst(
     pt.maxLife = life;
     pt.rot = 0.0f;
     pt.vRot = (rand01() - 0.5f) * 10.0f;
-    if (++spawned >= count) break;
+    if (++spawned >= scaledCount) break;
   }
 }
 
@@ -1273,6 +1459,31 @@ void Renderer3D::updateParticlesAndVfx(float dt) {
     item.baseColor = pt.color;
     item.castShadow = false;
     opaqueQueue_.push_back(item);
+  }
+
+  // Unit death 0.25s shrink-out ghosts with crisp white flash
+  for (size_t i = 0; i < dyingGhosts_.size();) {
+    auto& g = dyingGhosts_[i];
+    g.life -= dt;
+    if (g.life <= 0.0f) {
+      dyingGhosts_.erase(dyingGhosts_.begin() + static_cast<ptrdiff_t>(i));
+      continue;
+    }
+    float t = std::clamp(g.life / std::max(0.01f, g.maxLife), 0.0f, 1.0f);
+    float sc = 0.12f + 0.88f * t * t;
+    float flash = 0.55f + 0.45f * (1.0f - t);
+    XMMATRIX w = XMMatrixMultiply(
+        XMMatrixMultiply(XMMatrixScaling(sc, sc, sc), XMMatrixRotationY(g.yaw + (1.0f - t) * 1.2f)),
+        XMMatrixTranslation(g.x, g.y - (1.0f - t) * 0.18f, g.z));
+    auto it = glbModels_.find(g.kind);
+    if (it != glbModels_.end()) {
+      JointPose emptyPose;
+      emitGlbModel(*it->second, g.isMine, w, emptyPose, t, false, flash);
+    } else {
+      emitBox(XMMatrixMultiply(XMMatrixScaling(g.radius * 1.2f, 0.9f, g.radius * 1.2f), w),
+              g.isMine ? 0x60a5fa : 0xf87171, t, 0, 0, false, false, flash);
+    }
+    ++i;
   }
 
   for (size_t i = 0; i < ringVfx_.size();) {
@@ -1309,6 +1520,9 @@ void Renderer3D::syncAndEmitEntities(const GameStateSnapshot& snap, float dt, fl
     float baseYaw = (t.owner == 0) ? kPi : 0.0f;
 
     auto& st = towerStates_[t.id];
+    st.worldX = t.x;
+    st.worldY = t.y;
+    st.isKing = (t.role == "king");
     if (!st.initialized) {
       st.initialized = true;
       st.lastHp = t.hp;
@@ -1318,7 +1532,7 @@ void Renderer3D::syncAndEmitEntities(const GameStateSnapshot& snap, float dt, fl
     }
 
     if (t.hp < st.lastHp) {
-      st.hitFlash = 0.11f;
+      st.hitFlash = 0.085f;
       st.recoil = 1.0f;
     }
     st.lastHp = t.hp;
@@ -1330,15 +1544,16 @@ void Renderer3D::syncAndEmitEntities(const GameStateSnapshot& snap, float dt, fl
     float tz = t.y - 16.0f;
 
     if (t.destroyed) {
-      // Rubble pile
       uint32_t teamMain = isMine ? 0x2563eb : 0xdc2626;
+      emitContactShadow(tx, 0.052f, tz, 1.55f, 0.45f);
       emitBox(XMMatrixMultiply(XMMatrixScaling(2.0f, 0.18f, 2.0f), XMMatrixTranslation(tx, 0.12f, tz)), 0x475569);
       emitBox(XMMatrixMultiply(XMMatrixScaling(0.42f, 0.30f, 0.42f), XMMatrixTranslation(tx - 0.5f, 0.25f, tz - 0.35f)), 0xd6ccb6);
       emitBox(XMMatrixMultiply(XMMatrixScaling(0.36f, 0.26f, 0.36f), XMMatrixTranslation(tx + 0.4f, 0.22f, tz + 0.30f)), teamMain);
       continue;
     }
 
-    // Courtyard stone pad + elevated team ring + awake gold ring (above pad so never buried)
+    // Soft contact AO + stone pad + elevated team & awake rings
+    emitContactShadow(tx, 0.052f, tz, (t.role == "king") ? 2.15f : 1.75f, 0.52f);
     float padSz = (t.role == "king") ? 2.75f : 2.26f;
     emitBox(XMMatrixMultiply(XMMatrixScaling(padSz, 0.06f, padSz), XMMatrixTranslation(tx, 0.055f, tz)), 0xbcb29d, 1.0f, 0, 0, false);
     float ringRad = (t.role == "king") ? 1.72f : 1.38f;
@@ -1361,6 +1576,7 @@ void Renderer3D::syncAndEmitEntities(const GameStateSnapshot& snap, float dt, fl
     float shake = st.recoil * 0.055f;
     float shakeX = (rand01() - 0.5f) * shake;
     float shakeZ = (rand01() - 0.5f) * shake;
+    float flashAmt = std::clamp(st.hitFlash / 0.085f, 0.0f, 1.0f);
     XMMATRIX rootW = XMMatrixMultiply(
         XMMatrixMultiply(XMMatrixScaling(TOWER_VISUAL_SCALE, TOWER_VISUAL_SCALE, TOWER_VISUAL_SCALE), XMMatrixRotationY(baseYaw)),
         XMMatrixTranslation(tx + shakeX, 0.042f - st.recoil * 0.04f, tz + shakeZ));
@@ -1384,17 +1600,15 @@ void Renderer3D::syncAndEmitEntities(const GameStateSnapshot& snap, float dt, fl
       bar.active = true;
       bar.posOffset = {0.0f, 0.0f, -kick};
 
-      emitGlbModel(*it->second, isMine, rootW, pose, 1.0f, true);
+      emitGlbModel(*it->second, isMine, rootW, pose, 1.0f, true, flashAmt);
     } else {
-      // Procedural box fallback
       uint32_t teamCol = isMine ? 0x2563eb : 0xdc2626;
       float th = (t.role == "king") ? 2.6f : 2.2f;
       float tw = (t.role == "king") ? 2.3f : 1.8f;
-      emitBox(XMMatrixMultiply(XMMatrixScaling(tw, th, tw), XMMatrixTranslation(tx, th * 0.5f, tz)), 0xf6f1e4);
-      emitBox(XMMatrixMultiply(XMMatrixScaling(tw * 1.08f, 0.45f, tw * 1.08f), XMMatrixTranslation(tx, th + 0.15f, tz)), teamCol);
+      emitBox(XMMatrixMultiply(XMMatrixScaling(tw, th, tw), XMMatrixTranslation(tx, th * 0.5f, tz)), 0xf6f1e4, 1.0f, 0, 0, true, false, flashAmt);
+      emitBox(XMMatrixMultiply(XMMatrixScaling(tw * 1.08f, 0.45f, tw * 1.08f), XMMatrixTranslation(tx, th + 0.15f, tz)), teamCol, 1.0f, 0, 0, true, false, flashAmt);
     }
 
-    // Muzzle flash box when firing
     if (t.attackAnim > 0.12f && t.awake) {
       float muzzleY = (t.role == "king" ? 2.75f : 2.55f) * TOWER_VISUAL_SCALE;
       float fx = tx + std::sin(st.turretYaw) * 0.95f;
@@ -1403,7 +1617,6 @@ void Renderer3D::syncAndEmitEntities(const GameStateSnapshot& snap, float dt, fl
               0xfef08a, 1.0f, 0xfacc15, 1.6f, false, true);
     }
 
-    // Damaged smoke
     if (t.hp < t.maxHp * 0.5f) {
       st.smokeTimer -= dt;
       if (st.smokeTimer <= 0.0f) {
@@ -1426,6 +1639,10 @@ void Renderer3D::syncAndEmitEntities(const GameStateSnapshot& snap, float dt, fl
     float targetYaw = (u.layer == "building")
                           ? ((u.owner == 0) ? kPi : 0.0f)
                           : std::atan2(std::cos(u.facing), std::sin(u.facing));
+    st.kind = u.kind;
+    st.layer = u.layer;
+    st.isMine = isMine;
+    st.radius = u.radius;
     if (!st.initialized) {
       st.initialized = true;
       st.visX = u.x;
@@ -1451,17 +1668,17 @@ void Renderer3D::syncAndEmitEntities(const GameStateSnapshot& snap, float dt, fl
     }
     st.visYaw = (u.layer == "building") ? targetYaw : lerpAngle(st.visYaw, targetYaw, std::min(1.0f, dt * 16.0f));
 
-    if (u.hp < st.lastHp) st.hitFlash = 0.10f;
+    if (u.hp < st.lastHp) st.hitFlash = 0.08f;
     st.lastHp = u.hp;
     st.trailHp += (u.hp - st.trailHp) * (1.0f - std::exp(-5.0f * dt));
     st.hitFlash = std::max(0.0f, st.hitFlash - dt);
 
     float ux = st.visX - 9.0f;
     float uz = st.visY - 16.0f;
-    // Ground units follow exact bridge/terrain height (0.21..0.38 on wooden bridges!)
     float groundY = (u.layer == "air") ? 0.045f : getTerrainHeight(st.visX, st.visY);
 
-    // Team ring & charge aura hugging terrain/bridge deck
+    // Soft contact shadow AO + team ring + charge aura hugging terrain/bridge
+    emitContactShadow(ux, groundY + 0.014f, uz, u.radius * 1.28f, (u.layer == "air") ? 0.30f : 0.46f);
     emitRing(ux, groundY + 0.024f, uz, u.radius * 1.02f, isMine ? 0x60a5fa : 0xf87171, 0.65f);
     if (u.charging) {
       emitRing(ux, groundY + 0.036f, uz, u.radius * 1.28f, 0xfacc15, 0.90f);
@@ -1475,7 +1692,8 @@ void Renderer3D::syncAndEmitEntities(const GameStateSnapshot& snap, float dt, fl
     float deployScale = (u.deployTimer > 0.0f)
                             ? (0.55f + 0.45f * (1.0f - u.deployTimer / std::max(0.1f, u.maxDeployTime)))
                             : 1.0f;
-    float hitScale = (st.hitFlash > 0.0f) ? 1.09f : 1.0f;
+    float hitScale = (st.hitFlash > 0.0f) ? 1.08f : 1.0f;
+    float flashAmt = std::clamp(st.hitFlash / 0.08f, 0.0f, 1.0f);
     float sc = deployScale * hitScale;
     float bodyY = groundY;
     if (u.kind == "club_drone") {
@@ -1521,7 +1739,6 @@ void Renderer3D::syncAndEmitEntities(const GameStateSnapshot& snap, float dt, fl
         tail.active = true;
         tail.eulerXYZ.y = std::sin(timeSec * 12.0f) * 0.45f;
       } else if (u.kind == "buyi_kennel") {
-        // Breathing / summon anticipation pulse
         float breath = 1.0f + std::sin(timeSec * 3.5f) * 0.025f;
         if (u.summonTimer > 0.0f && u.summonTimer < 0.7f) {
           breath += std::sin((0.7f - u.summonTimer) / 0.7f * kPi) * 0.08f;
@@ -1574,7 +1791,6 @@ void Renderer3D::syncAndEmitEntities(const GameStateSnapshot& snap, float dt, fl
         bar.active = true;
         bar.posOffset.z = -atkWave * 0.22f;
 
-        // Orbiting cyan electric arcs
         for (int a = 0; a < 3; ++a) {
           float ang = timeSec * 7.0f + a * 2.1f;
           emitBox(
@@ -1584,7 +1800,6 @@ void Renderer3D::syncAndEmitEntities(const GameStateSnapshot& snap, float dt, fl
               0x22d3ee, 1.0f, 0x22d3ee, 1.3f, false, true);
         }
       } else {
-        // Humanoids: pe_juggernaut, archery_senior, roller_charger
         auto& lL = pose[static_cast<size_t>(JointId::LegL)];
         auto& lR = pose[static_cast<size_t>(JointId::LegR)];
         lL.active = true; lL.eulerXYZ.x = legSwing;
@@ -1613,25 +1828,39 @@ void Renderer3D::syncAndEmitEntities(const GameStateSnapshot& snap, float dt, fl
         }
       }
 
-      emitGlbModel(*it->second, isMine, rootW, pose, 1.0f, true);
+      emitGlbModel(*it->second, isMine, rootW, pose, 1.0f, true, flashAmt);
     } else {
-      // Procedural box fallback
       uint32_t col = isMine ? 0x2563eb : 0xdc2626;
-      emitBox(XMMatrixMultiply(XMMatrixScaling(u.radius * 1.4f, 1.1f, u.radius * 1.4f), XMMatrixTranslation(ux, bodyY + 0.55f, uz)), col);
+      emitBox(XMMatrixMultiply(XMMatrixScaling(u.radius * 1.4f, 1.1f, u.radius * 1.4f), XMMatrixTranslation(ux, bodyY + 0.55f, uz)),
+              col, 1.0f, 0, 0, true, false, flashAmt);
     }
 
-    // Stun halo scaled dynamically to unit height
     if (u.stunTimer > 0.0f) {
       float stunH = (u.kind == "club_drone") ? (bodyY + 0.65f) : (bodyY + 1.55f);
       emitRing(ux, stunH, uz, u.radius * 0.85f, 0x818cf8, 0.92f);
     }
   }
+  // Spawn unit death particle burst + 0.25s shrink-out ghost for newly removed units
   for (auto it = unitStates_.begin(); it != unitStates_.end();) {
-    if (!activeUnits.count(it->first)) it = unitStates_.erase(it);
-    else ++it;
+    if (!activeUnits.count(it->first)) {
+      const auto& dead = it->second;
+      if (dead.initialized) {
+        float dx = dead.visX - 9.0f;
+        float dz = dead.visY - 16.0f;
+        float dy = (dead.layer == "air") ? 2.0f : getTerrainHeight(dead.visX, dead.visY);
+        spawnParticleBurst({dx, dy + 0.55f, dz}, 10, dead.isMine ? 0x60a5fa : 0xf87171, 0.18f, 3.6f, 0.45f);
+        spawnParticleBurst({dx, dy + 0.45f, dz}, 5, 0xfef08a, 0.14f, 2.8f, 0.35f);
+        if (dyingGhosts_.size() < 24) {
+          dyingGhosts_.push_back({dead.kind, dead.isMine, dx, dy, dz, dead.visYaw, dead.radius, 0.25f, 0.25f});
+        }
+      }
+      it = unitStates_.erase(it);
+    } else {
+      ++it;
+    }
   }
 
-  // 3. Traps (hidden_spikes)
+  // 3. Traps
   std::unordered_set<std::string> activeTraps;
   for (const auto& tr : snap.traps) {
     activeTraps.insert(tr.id);
@@ -1658,7 +1887,7 @@ void Renderer3D::syncAndEmitEntities(const GameStateSnapshot& snap, float dt, fl
       sp.active = true;
       sp.visible = tr.revealed || st.spikeOffsetY > -0.32f;
       sp.posOffset.y = st.spikeOffsetY;
-      emitGlbModel(*it->second, isMine, XMMatrixTranslation(tx, ty, tz), pose, alpha, !tr.revealed ? false : true);
+      emitGlbModel(*it->second, isMine, XMMatrixTranslation(tx, ty, tz), pose, alpha, tr.revealed);
     } else {
       emitBox(XMMatrixMultiply(XMMatrixScaling(1.2f, 0.08f, 1.2f), XMMatrixTranslation(tx, ty + 0.04f, tz)), 0x475569, alpha);
     }
@@ -1706,7 +1935,6 @@ void Renderer3D::syncAndEmitEntities(const GameStateSnapshot& snap, float dt, fl
           XMMatrixTranslation(px, arc, pz));
       emitBox(w, 0xffffff, 1.0f, 0, 0, true);
     } else {
-      // Arrow
       float yaw = std::atan2(p.targetX - p.x, p.targetY - p.y);
       XMMATRIX w = XMMatrixMultiply(
           XMMatrixMultiply(XMMatrixScaling(0.14f, 0.14f, 0.48f), XMMatrixRotationY(yaw)),
@@ -1715,7 +1943,7 @@ void Renderer3D::syncAndEmitEntities(const GameStateSnapshot& snap, float dt, fl
     }
   }
 
-  // 5. Process new VFX events (sliding deduplication window so replay shakes never repeat)
+  // 5. Process new VFX events
   for (const auto& v : snap.vfx) {
     if (seenVfxIds_.count(v.id)) continue;
     seenVfxIds_.insert(v.id);
@@ -1763,30 +1991,44 @@ void Renderer3D::emitDeployOverlays(
     const std::string& selectedCardId,
     const DeployPreviewState& preview,
     float timeSec) {
-  // 1. Deploy forbidden zone mask when holding a non-spell card
+  // 1. Deploy forbidden zone mask + 1x1 CR tactical tile grid while holding a card
   if (!selectedCardId.empty()) {
-    if (const CardDef* card = findCard(selectedCardId); card && card->kind != CardKind::Spell) {
-      int enemySide = (snap.mySide == 0) ? 1 : 0;
-      bool leftDown = false, rightDown = false;
-      for (const auto& t : snap.towers) {
-        if (t.owner == enemySide && t.destroyed && t.role != "king") {
-          if (t.x < ARENA_WIDTH * 0.5f) leftDown = true;
-          if (t.x > ARENA_WIDTH * 0.5f) rightDown = true;
+    if (const CardDef* card = findCard(selectedCardId)) {
+      if (card->kind != CardKind::Spell) {
+        int enemySide = (snap.mySide == 0) ? 1 : 0;
+        bool leftDown = false, rightDown = false;
+        for (const auto& t : snap.towers) {
+          if (t.owner == enemySide && t.destroyed && t.role != "king") {
+            if (t.x < ARENA_WIDTH * 0.5f) leftDown = true;
+            if (t.x > ARENA_WIDTH * 0.5f) rightDown = true;
+          }
+        }
+        float mainZ = (snap.mySide == 0) ? -7.5f : 7.5f;
+        emitPlane(0.0f, 0.08f, mainZ, 18.0f, 17.0f, 0xff453a, 0.20f);
+        float pocketZ = (snap.mySide == 0) ? -4.0f : 4.0f;
+        if (leftDown) emitPlane(-4.5f, 0.09f, pocketZ, 8.5f, 6.0f, 0x30d158, 0.22f);
+        if (rightDown) emitPlane(4.5f, 0.09f, pocketZ, 8.5f, 6.0f, 0x30d158, 0.22f);
+
+        // Subtle 1x1 tactical grid lines on player's own half (batched via unitPlaneMesh_ instancing!)
+        float zMin = (snap.mySide == 0) ? 1.0f : -15.0f;
+        float zMax = (snap.mySide == 0) ? 15.0f : -1.0f;
+        float zMid = (zMin + zMax) * 0.5f;
+        float zSpan = zMax - zMin;
+        for (int gx = -8; gx <= 8; ++gx) {
+          emitPlane(static_cast<float>(gx), 0.064f, zMid, 0.032f, zSpan, 0xffffff, 0.14f);
+        }
+        for (float gz = zMin; gz <= zMax + 0.01f; gz += 1.0f) {
+          emitPlane(0.0f, 0.064f, gz, 16.6f, 0.032f, 0xffffff, 0.14f);
         }
       }
-      // Red mask covers enemy half + river
-      float mainZ = (snap.mySide == 0) ? -7.5f : 7.5f;
-      emitPlane(0.0f, 0.08f, mainZ, 18.0f, 17.0f, 0xff453a, 0.20f);
-      float pocketZ = (snap.mySide == 0) ? -4.0f : 4.0f;
-      if (leftDown) emitPlane(-4.5f, 0.09f, pocketZ, 8.5f, 6.0f, 0x30d158, 0.22f);
-      if (rightDown) emitPlane(4.5f, 0.09f, pocketZ, 8.5f, 6.0f, 0x30d158, 0.22f);
     }
   }
 
-  // 2. Active hover/drag deploy preview
+  // 2. Active hover/drag deploy preview (1:1 parity with overlap rules + EMP enemy target highlight!)
   if (preview.active && !preview.cardId.empty()) {
     if (const CardDef* card = findCard(preview.cardId)) {
-      auto check = isValidDeployPosition(snap.mySide, preview.worldX, preview.worldY, *card, snap.towers);
+      auto check = isValidDeployPosition(
+          snap.mySide, preview.worldX, preview.worldY, *card, snap.towers, &snap.units, &snap.traps);
       uint32_t col = check.ok ? 0x5ac8fa : 0xff453a;
       float px = preview.worldX - 9.0f;
       float pz = preview.worldY - 16.0f;
@@ -1796,40 +2038,127 @@ void Renderer3D::emitDeployOverlays(
       emitPlane(tileX, 0.10f, tileZ, 1.0f, 1.0f, col, 0.30f);
       emitRing(px, 0.11f, pz, card->previewRadius, col, 0.85f);
 
-      // Center bobbing crystal pin
       XMMATRIX pinW = XMMatrixMultiply(
           XMMatrixMultiply(XMMatrixScaling(0.28f, 0.28f, 0.28f), XMMatrixRotationY(timeSec * 3.5f)),
           XMMatrixTranslation(px, 0.45f + std::sin(timeSec * 8.0f) * 0.10f, pz));
       emitBox(pinW, check.ok ? 0xffffff : 0xff453a, 1.0f, col, 0.75f, false);
+
+      // EMP spell preview: highlight every enemy unit, building, and intact tower inside blast radius!
+      if (card->kind == CardKind::Spell) {
+        float pulse = 1.0f + std::sin(timeSec * 12.0f) * 0.10f;
+        float blastR = card->previewRadius;
+        for (const auto& u : snap.units) {
+          if (u.owner == snap.mySide) continue;
+          float ux = u.x, uy = u.y;
+          getUnitVisualPos(u.id, u.x, u.y, ux, uy);
+          if (std::hypot(ux - preview.worldX, uy - preview.worldY) <= blastR + u.radius) {
+            float gy = (u.layer == "air") ? 0.09f : (getTerrainHeight(ux, uy) + 0.06f);
+            emitRing(ux - 9.0f, gy, uy - 16.0f, (u.radius + 0.32f) * pulse, 0xff3b30, 0.95f);
+          }
+        }
+        for (const auto& t : snap.towers) {
+          if (t.owner == snap.mySide || t.destroyed) continue;
+          if (std::hypot(t.x - preview.worldX, t.y - preview.worldY) <= blastR + t.radius) {
+            emitRing(t.x - 9.0f, 0.12f, t.y - 16.0f, (t.radius + 0.35f) * pulse, 0xff3b30, 0.95f);
+          }
+        }
+      }
     }
   }
 }
 
-void Renderer3D::drawQueue(const std::vector<DrawItem>& items, bool shadowPass, float /*timeSec*/) {
+void Renderer3D::drawQueueInstanced(std::vector<DrawItem>& items, bool shadowPass) {
+  if (items.empty()) return;
+
+  // Group opaque/shadow draws by (mesh, doubleSided) for maximum DrawIndexedInstanced batching
+  if (!shadowPass && !items[0].alphaBlend) {
+    std::sort(items.begin(), items.end(), [](const DrawItem& a, const DrawItem& b) {
+      if (a.mesh != b.mesh) return a.mesh < b.mesh;
+      return a.doubleSided < b.doubleSided;
+    });
+  } else if (shadowPass) {
+    std::sort(items.begin(), items.end(), [](const DrawItem& a, const DrawItem& b) {
+      return a.mesh < b.mesh;
+    });
+  }
+
+  instanceScratch_.clear();
+  instanceScratch_.reserve(items.size());
+
+  struct BatchRange {
+    const GpuMesh* mesh;
+    bool doubleSided;
+    uint32_t start;
+    uint32_t count;
+  };
+  std::vector<BatchRange> batches;
+  batches.reserve(128);
+
   for (const auto& item : items) {
     if (!item.mesh || !item.mesh->vb || !item.mesh->ib || item.mesh->indexCount == 0) continue;
     if (shadowPass && !item.castShadow) continue;
 
-    D3D11_MAPPED_SUBRESOURCE mapped = {};
-    if (SUCCEEDED(ctx_->Map(objectCb_.Get(), 0, D3D11_MAP_WRITE_DISCARD, 0, &mapped))) {
-      auto* cb = static_cast<ObjectCB*>(mapped.pData);
-      XMStoreFloat4x4(&cb->world, XMMatrixTranspose(XMLoadFloat4x4(&item.world)));
-      cb->baseColor = item.baseColor;
-      cb->emissiveAndRough = {item.emissive.x, item.emissive.y, item.emissive.z, item.roughness};
-      cb->metalSurfUnlit = {item.metallic, static_cast<float>(item.surfaceMode), item.unlit ? 1.0f : 0.0f, 0.0f};
-      ctx_->Unmap(objectCb_.Get(), 0);
-    }
+    InstanceData inst;
+    inst.worldRow0 = {item.world._11, item.world._12, item.world._13, item.world._14};
+    inst.worldRow1 = {item.world._21, item.world._22, item.world._23, item.world._24};
+    inst.worldRow2 = {item.world._31, item.world._32, item.world._33, item.world._34};
+    inst.worldRow3 = {item.world._41, item.world._42, item.world._43, item.world._44};
+    inst.baseColor = item.baseColor;
+    inst.emissiveAndRough = {item.emissive.x, item.emissive.y, item.emissive.z, item.roughness};
+    inst.metalSurfUnlitHit = {item.metallic, static_cast<float>(item.surfaceMode), item.unlit ? 1.0f : 0.0f, item.hitFlash};
 
+    uint32_t idx = static_cast<uint32_t>(instanceScratch_.size());
+    instanceScratch_.push_back(inst);
+
+    bool sameBatch = !batches.empty() &&
+                     batches.back().mesh == item.mesh &&
+                     (shadowPass || batches.back().doubleSided == item.doubleSided);
+    if (sameBatch) {
+      batches.back().count++;
+    } else {
+      batches.push_back({item.mesh, item.doubleSided, idx, 1});
+    }
+  }
+
+  if (instanceScratch_.empty() || !ensureInstanceBuffer(instanceScratch_.size())) return;
+
+  // Single dynamic vertex buffer upload for the entire pass!
+  D3D11_MAPPED_SUBRESOURCE mapped = {};
+  if (SUCCEEDED(ctx_->Map(instanceVb_.Get(), 0, D3D11_MAP_WRITE_DISCARD, 0, &mapped))) {
+    std::memcpy(mapped.pData, instanceScratch_.data(), instanceScratch_.size() * sizeof(InstanceData));
+    ctx_->Unmap(instanceVb_.Get(), 0);
+  } else {
+    return;
+  }
+
+  UINT instStride = sizeof(InstanceData);
+  UINT instOffset = 0;
+  ID3D11Buffer* instBuf = instanceVb_.Get();
+  ctx_->IASetVertexBuffers(1, 1, &instBuf, &instStride, &instOffset);
+
+  const GpuMesh* boundMesh = nullptr;
+  int boundCull = -1;
+  for (const auto& b : batches) {
     if (!shadowPass) {
-      ctx_->RSSetState(item.doubleSided ? rsCullNone_.Get() : rsCullBack_.Get());
+      int wantCull = b.doubleSided ? 1 : 0;
+      if (wantCull != boundCull) {
+        ctx_->RSSetState(b.doubleSided ? rsCullNone_.Get() : rsCullBack_.Get());
+        boundCull = wantCull;
+      }
     }
-
-    UINT stride = sizeof(Vertex3D);
-    UINT offset = 0;
-    ID3D11Buffer* vb = item.mesh->vb.Get();
-    ctx_->IASetVertexBuffers(0, 1, &vb, &stride, &offset);
-    ctx_->IASetIndexBuffer(item.mesh->ib.Get(), DXGI_FORMAT_R32_UINT, 0);
-    ctx_->DrawIndexed(item.mesh->indexCount, 0, 0);
+    if (b.mesh != boundMesh) {
+      UINT stride = sizeof(Vertex3D);
+      UINT offset = 0;
+      ID3D11Buffer* vb = b.mesh->vb.Get();
+      ctx_->IASetVertexBuffers(0, 1, &vb, &stride, &offset);
+      ctx_->IASetIndexBuffer(b.mesh->ib.Get(), DXGI_FORMAT_R32_UINT, 0);
+      boundMesh = b.mesh;
+    }
+    ctx_->DrawIndexedInstanced(b.mesh->indexCount, b.count, 0, 0, b.start);
+    if (!shadowPass) {
+      ++lastFrameDrawCalls_;
+      lastFrameInstances_ += b.count;
+    }
   }
 }
 
@@ -1843,8 +2172,9 @@ void Renderer3D::renderScene(
 
   opaqueQueue_.clear();
   alphaQueue_.clear();
+  lastFrameDrawCalls_ = 0;
+  lastFrameInstances_ = 0;
 
-  // Add static campus chunks
   for (const auto& c : campusChunks_) {
     DrawItem item;
     item.mesh = &c.mesh;
@@ -1857,11 +2187,11 @@ void Renderer3D::renderScene(
     item.alphaBlend = c.alphaBlend;
     item.castShadow = c.castShadow;
     item.doubleSided = c.doubleSided;
+    item.unlit = c.unlit;
     if (item.alphaBlend) alphaQueue_.push_back(item);
     else opaqueQueue_.push_back(item);
   }
 
-  // Animated water shimmer ripples
   for (int i = 0; i < 12; ++i) {
     float span = 22.0f;
     float baseX = -10.5f + i * 1.85f;
@@ -1881,7 +2211,6 @@ void Renderer3D::renderScene(
   updateParticlesAndVfx(dt);
   updateCamera(mySide, dt);
 
-  // Update frame constant buffer
   {
     D3D11_MAPPED_SUBRESOURCE mapped = {};
     if (SUCCEEDED(ctx_->Map(frameCb_.Get(), 0, D3D11_MAP_WRITE_DISCARD, 0, &mapped))) {
@@ -1901,22 +2230,27 @@ void Renderer3D::renderScene(
       fb->rimDir = {-14.0f, 12.0f, -16.0f, 0.0f};
       fb->rimColor = {rimC.x, rimC.y, rimC.z, 1.0f};
       fb->fogColorAndRange = {fogC.x, fogC.y, fogC.z, 68.0f};
-      fb->fogEndAndShadow = {132.0f, 1.0f / static_cast<float>(kShadowSize), 0.0f, 0.0f};
+      fb->fogEndAndShadow = {
+          132.0f,
+          activeShadowSize_ > 0 ? (1.0f / static_cast<float>(activeShadowSize_)) : 0.0f,
+          activeShadowSize_ > 0 ? 1.0f : 0.0f,
+          0.0f,
+      };
       ctx_->Unmap(frameCb_.Get(), 0);
     }
   }
 
   ctx_->IASetInputLayout(inputLayout_.Get());
   ctx_->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
-  ID3D11Buffer* cbs[2] = {frameCb_.Get(), objectCb_.Get()};
-  ctx_->VSSetConstantBuffers(0, 2, cbs);
-  ctx_->PSSetConstantBuffers(0, 2, cbs);
+  ID3D11Buffer* fcb = frameCb_.Get();
+  ctx_->VSSetConstantBuffers(0, 1, &fcb);
+  ctx_->PSSetConstantBuffers(0, 1, &fcb);
 
-  // PASS 1: Directional Shadow Map
-  {
+  // PASS 1: Directional Shadow Map (skipped cleanly when shadows = Off)
+  if (activeShadowSize_ > 0 && shadowDsv_) {
     ID3D11ShaderResourceView* nullSrv = nullptr;
     ctx_->PSSetShaderResources(0, 1, &nullSrv);
-    D3D11_VIEWPORT svp = {0.0f, 0.0f, static_cast<float>(kShadowSize), static_cast<float>(kShadowSize), 0.0f, 1.0f};
+    D3D11_VIEWPORT svp = {0.0f, 0.0f, static_cast<float>(activeShadowSize_), static_cast<float>(activeShadowSize_), 0.0f, 1.0f};
     ctx_->RSSetViewports(1, &svp);
     ctx_->RSSetState(rsShadow_.Get());
     ctx_->OMSetRenderTargets(0, nullptr, shadowDsv_.Get());
@@ -1924,17 +2258,17 @@ void Renderer3D::renderScene(
     ctx_->OMSetDepthStencilState(dsDefault_.Get(), 0);
     ctx_->VSSetShader(shadowVs_.Get(), nullptr, 0);
     ctx_->PSSetShader(nullptr, nullptr, 0);
-    drawQueue(opaqueQueue_, true, timeSec);
+    drawQueueInstanced(opaqueQueue_, true);
   }
 
-  // PASS 2: Main MSAA 3D Pass
+  // PASS 2: Main 3D Pass (at configured renderWidth_ x renderHeight_ & MSAA)
   {
-    D3D11_VIEWPORT vp = {0.0f, 0.0f, static_cast<float>(width_), static_cast<float>(height_), 0.0f, 1.0f};
+    D3D11_VIEWPORT vp = {0.0f, 0.0f, static_cast<float>(renderWidth_), static_cast<float>(renderHeight_), 0.0f, 1.0f};
     ctx_->RSSetViewports(1, &vp);
     ID3D11RenderTargetView* rtv = sceneRtv_.Get();
     ctx_->OMSetRenderTargets(1, &rtv, depthDsv_.Get());
 
-    const float clearColor[4] = {0.557f, 0.773f, 0.910f, 1.0f};  // #8ec5e8 sunny campus sky
+    const float clearColor[4] = {0.557f, 0.773f, 0.910f, 1.0f};
     ctx_->ClearRenderTargetView(rtv, clearColor);
     ctx_->ClearDepthStencilView(depthDsv_.Get(), D3D11_CLEAR_DEPTH | D3D11_CLEAR_STENCIL, 1.0f, 0);
 
@@ -1948,21 +2282,45 @@ void Renderer3D::renderScene(
     const float blendFactor[4] = {0, 0, 0, 0};
     ctx_->OMSetBlendState(bsOpaque_.Get(), blendFactor, 0xFFFFFFFFu);
     ctx_->OMSetDepthStencilState(dsDefault_.Get(), 0);
-    drawQueue(opaqueQueue_, false, timeSec);
+    drawQueueInstanced(opaqueQueue_, false);
 
     ctx_->OMSetBlendState(bsAlpha_.Get(), blendFactor, 0xFFFFFFFFu);
     ctx_->OMSetDepthStencilState(dsReadOnly_.Get(), 0);
-    drawQueue(alphaQueue_, false, timeSec);
+    drawQueueInstanced(alphaQueue_, false);
 
-    // Unbind RTV/SRV before MSAA resolve & Direct2D pass
     ID3D11ShaderResourceView* nullSrv = nullptr;
     ctx_->PSSetShaderResources(0, 1, &nullSrv);
     ctx_->OMSetRenderTargets(0, nullptr, nullptr);
   }
 
-  // Resolve MSAA color buffer to SwapChain backbuffer for Direct2D overlay
-  if (msaaSamples_ > 1 && msaaColorTex_ && backBuffer_) {
-    ctx_->ResolveSubresource(backBuffer_.Get(), 0, msaaColorTex_.Get(), 0, DXGI_FORMAT_B8G8R8A8_UNORM);
+  // Resolve / upscale to native full-res SwapChain backbuffer (ready for 100%-DPI Direct2D HUD)
+  bool scaled = (renderWidth_ != width_ || renderHeight_ != height_);
+  if (scaled && sceneResolvedTex_ && sceneResolvedSrv_) {
+    if (msaaSamples_ > 1 && sceneColorTex_) {
+      ctx_->ResolveSubresource(sceneResolvedTex_.Get(), 0, sceneColorTex_.Get(), 0, DXGI_FORMAT_B8G8R8A8_UNORM);
+    }
+    D3D11_VIEWPORT fullVp = {0.0f, 0.0f, static_cast<float>(width_), static_cast<float>(height_), 0.0f, 1.0f};
+    ctx_->RSSetViewports(1, &fullVp);
+    ID3D11RenderTargetView* bbRtv = backBufferRtv_.Get();
+    ctx_->OMSetRenderTargets(1, &bbRtv, nullptr);
+    ctx_->OMSetDepthStencilState(dsDisabled_.Get(), 0);
+    const float blendFactor[4] = {0, 0, 0, 0};
+    ctx_->OMSetBlendState(bsOpaque_.Get(), blendFactor, 0xFFFFFFFFu);
+    ctx_->RSSetState(rsCullNone_.Get());
+    ctx_->IASetInputLayout(nullptr);
+    ctx_->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+    ctx_->VSSetShader(blitVs_.Get(), nullptr, 0);
+    ctx_->PSSetShader(blitPs_.Get(), nullptr, 0);
+    ID3D11ShaderResourceView* blitSrv = sceneResolvedSrv_.Get();
+    ID3D11SamplerState* linSmp = linearSampler_.Get();
+    ctx_->PSSetShaderResources(1, 1, &blitSrv);
+    ctx_->PSSetSamplers(1, 1, &linSmp);
+    ctx_->Draw(3, 0);
+    ID3D11ShaderResourceView* nullSrv = nullptr;
+    ctx_->PSSetShaderResources(1, 1, &nullSrv);
+    ctx_->OMSetRenderTargets(0, nullptr, nullptr);
+  } else if (msaaSamples_ > 1 && sceneColorTex_ && backBuffer_) {
+    ctx_->ResolveSubresource(backBuffer_.Get(), 0, sceneColorTex_.Get(), 0, DXGI_FORMAT_B8G8R8A8_UNORM);
   }
 }
 
@@ -2003,7 +2361,6 @@ bool Renderer3D::saveScreenshotPng(const std::filesystem::path& outPath, std::st
     const uint8_t* srcRow = static_cast<const uint8_t*>(mapped.pData) + static_cast<size_t>(y) * mapped.RowPitch;
     uint8_t* dstRow = pixels.data() + static_cast<size_t>(y) * desc.Width * 4;
     std::memcpy(dstRow, srcRow, static_cast<size_t>(desc.Width) * 4);
-    // Ensure opaque alpha in saved PNG
     for (uint32_t x = 0; x < desc.Width; ++x) dstRow[x * 4 + 3] = 255;
   }
   ctx_->Unmap(staging.Get(), 0);

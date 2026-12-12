@@ -15,6 +15,7 @@
 
 #include "game_data.hpp"
 #include "glb_loader.hpp"
+#include "settings.hpp"
 
 namespace qr {
 
@@ -53,6 +54,10 @@ struct UnitAnimState {
   float lastHp = 0.0f;
   float trailHp = 0.0f;
   float hitFlash = 0.0f;
+  std::string kind;
+  std::string layer;
+  bool isMine = true;
+  float radius = 0.45f;
   bool initialized = false;
 };
 
@@ -64,6 +69,9 @@ struct TowerAnimState {
   float hitFlash = 0.0f;
   float recoil = 0.0f;
   float smokeTimer = 0.0f;
+  float worldX = 9.0f;
+  float worldY = 16.0f;
+  bool isKing = false;
   bool initialized = false;
 };
 
@@ -80,9 +88,17 @@ class Renderer3D {
   Renderer3D(const Renderer3D&) = delete;
   Renderer3D& operator=(const Renderer3D&) = delete;
 
-  bool init(HWND hwnd, uint32_t width, uint32_t height, const std::filesystem::path& assetsDir, std::string* outErr = nullptr);
+  bool init(
+      HWND hwnd,
+      uint32_t width,
+      uint32_t height,
+      const std::filesystem::path& assetsDir,
+      const GraphicsSettings& initialGfx = makeGraphicsPreset("high"),
+      std::string* outErr = nullptr);
   void shutdown();
   void resize(uint32_t width, uint32_t height);
+  void applyGraphicsSettings(const GraphicsSettings& gfx);
+  const GraphicsSettings& graphicsSettings() const { return gfx_; }
 
   // Accessors for Direct2D surface sharing (DXGI backbuffer)
   ID3D11Device* device() const { return device_.Get(); }
@@ -90,13 +106,18 @@ class Renderer3D {
   IDXGISwapChain* swapChain() const { return swapChain_.Get(); }
   bool isWarpDevice() const { return usingWarp_; }
   uint32_t msaaSamples() const { return msaaSamples_; }
+  uint32_t shadowMapSize() const { return activeShadowSize_; }
+  uint32_t lastFrameDrawCalls() const { return lastFrameDrawCalls_; }
+  uint32_t lastFrameInstances() const { return lastFrameInstances_; }
   const ModelLoadSummary& modelSummary() const { return modelSummary_; }
 
   void resetMatchVisuals();
   void triggerShake(float intensity, float duration = 0.25f);
+  void addOptimisticDeployRing(float wx, float wy, float radius, bool isMine);
 
   // Camera projection & raycasting
   ScreenPoint worldToScreen(float wx, float wy, float elevation = 0.0f) const;
+  ScreenPoint getTowerScreenPos(const std::string& towerId) const;
   WorldPoint screenToWorld(float sx, float sy) const;
 
   // Query interpolated state for smooth 2D HUD HP bars
@@ -104,7 +125,7 @@ class Renderer3D {
   float getTowerTrailHp(const std::string& id, float fallback) const;
   void getUnitVisualPos(const std::string& id, float fallbackX, float fallbackY, float& outX, float& outY) const;
 
-  // Renders the 3D scene and resolves MSAA into the SwapChain backbuffer (ready for Direct2D overlay)
+  // Renders the 3D scene and resolves/blits into the SwapChain backbuffer (ready for Direct2D overlay)
   void renderScene(
       const GameStateSnapshot* snap,
       const std::string& selectedCardId,
@@ -144,6 +165,7 @@ class Renderer3D {
     bool alphaBlend = false;
     bool castShadow = true;
     bool doubleSided = false;
+    bool unlit = false;
   };
 
   struct DrawItem {
@@ -154,10 +176,21 @@ class Renderer3D {
     float roughness = 0.85f;
     float metallic = 0.04f;
     int surfaceMode = 0;
+    float hitFlash = 0.0f;
     bool alphaBlend = false;
     bool castShadow = true;
     bool doubleSided = false;
     bool unlit = false;
+  };
+
+  struct InstanceData {
+    DirectX::XMFLOAT4 worldRow0;
+    DirectX::XMFLOAT4 worldRow1;
+    DirectX::XMFLOAT4 worldRow2;
+    DirectX::XMFLOAT4 worldRow3;
+    DirectX::XMFLOAT4 baseColor;
+    DirectX::XMFLOAT4 emissiveAndRough;   // xyz = emissive, w = roughness
+    DirectX::XMFLOAT4 metalSurfUnlitHit;  // x = metallic, y = surfaceMode, z = unlit, w = hitFlash
   };
 
   struct Particle3D {
@@ -182,10 +215,23 @@ class Renderer3D {
     float maxLife = 0.5f;
   };
 
+  struct DyingUnitGhost {
+    std::string kind;
+    bool isMine = true;
+    float x = 0.0f;
+    float y = 0.0f;
+    float z = 0.0f;
+    float yaw = 0.0f;
+    float radius = 0.45f;
+    float life = 0.25f;
+    float maxLife = 0.25f;
+  };
+
   bool createRenderTargets(uint32_t width, uint32_t height);
   bool createShaders(std::string* outErr);
   bool createStates();
-  bool createShadowResources();
+  bool createShadowResources(uint32_t size);
+  bool ensureInstanceBuffer(size_t count);
   void createBuiltinGeometries();
   void buildCampusArenaGeometry();
   void loadAllGlbModels(const std::filesystem::path& assetsDir);
@@ -198,7 +244,8 @@ class Renderer3D {
       const DirectX::XMMATRIX& rootWorld,
       const JointPose& pose,
       float alphaOverride,
-      bool castShadow);
+      bool castShadow,
+      float hitFlash = 0.0f);
   void emitGlbNodeRecursive(
       const GpuGlbModel& model,
       const std::vector<GlbMaterial>& mats,
@@ -207,6 +254,7 @@ class Renderer3D {
       const JointPose& pose,
       float alphaOverride,
       bool castShadow,
+      float hitFlash,
       int depth = 0);
 
   void emitBox(
@@ -216,13 +264,15 @@ class Renderer3D {
       uint32_t emissiveHex = 0,
       float emissiveIntensity = 0.0f,
       bool castShadow = true,
-      bool unlit = false);
+      bool unlit = false,
+      float hitFlash = 0.0f);
   void emitRing(
       float x, float y, float z,
       float radius,
       uint32_t srgbHex,
       float alpha,
       float scaleY = 1.0f);
+  void emitContactShadow(float x, float y, float z, float radius, float alpha);
   void emitPlane(
       float x, float y, float z,
       float width, float depth,
@@ -240,37 +290,47 @@ class Renderer3D {
       float life,
       float gravity = 9.5f);
   void updateParticlesAndVfx(float dt);
-  void drawQueue(const std::vector<DrawItem>& items, bool shadowPass, float timeSec);
+  void drawQueueInstanced(std::vector<DrawItem>& items, bool shadowPass);
 
   HWND hwnd_ = nullptr;
   uint32_t width_ = 1280;
-  uint32_t height_ = 720;
+  uint32_t height_ = 800;
+  uint32_t renderWidth_ = 1280;
+  uint32_t renderHeight_ = 800;
   uint32_t msaaSamples_ = 1;
+  uint32_t activeShadowSize_ = 2048;
   bool usingWarp_ = false;
+  GraphicsSettings gfx_ = makeGraphicsPreset("high");
 
   Microsoft::WRL::ComPtr<ID3D11Device> device_;
   Microsoft::WRL::ComPtr<ID3D11DeviceContext> ctx_;
   Microsoft::WRL::ComPtr<IDXGISwapChain> swapChain_;
   Microsoft::WRL::ComPtr<ID3D11Texture2D> backBuffer_;
-  Microsoft::WRL::ComPtr<ID3D11Texture2D> msaaColorTex_;
+  Microsoft::WRL::ComPtr<ID3D11RenderTargetView> backBufferRtv_;
+  Microsoft::WRL::ComPtr<ID3D11Texture2D> sceneColorTex_;
+  Microsoft::WRL::ComPtr<ID3D11Texture2D> sceneResolvedTex_;
+  Microsoft::WRL::ComPtr<ID3D11ShaderResourceView> sceneResolvedSrv_;
   Microsoft::WRL::ComPtr<ID3D11RenderTargetView> sceneRtv_;
   Microsoft::WRL::ComPtr<ID3D11Texture2D> depthTex_;
   Microsoft::WRL::ComPtr<ID3D11DepthStencilView> depthDsv_;
 
   // Shadow map
-  static constexpr uint32_t kShadowSize = 2048;
   Microsoft::WRL::ComPtr<ID3D11Texture2D> shadowTex_;
   Microsoft::WRL::ComPtr<ID3D11DepthStencilView> shadowDsv_;
   Microsoft::WRL::ComPtr<ID3D11ShaderResourceView> shadowSrv_;
   Microsoft::WRL::ComPtr<ID3D11SamplerState> shadowSampler_;
+  Microsoft::WRL::ComPtr<ID3D11SamplerState> linearSampler_;
 
-  // Shaders & input layout
+  // Shaders, input layout & instancing buffer
   Microsoft::WRL::ComPtr<ID3D11VertexShader> mainVs_;
   Microsoft::WRL::ComPtr<ID3D11PixelShader> mainPs_;
   Microsoft::WRL::ComPtr<ID3D11VertexShader> shadowVs_;
+  Microsoft::WRL::ComPtr<ID3D11VertexShader> blitVs_;
+  Microsoft::WRL::ComPtr<ID3D11PixelShader> blitPs_;
   Microsoft::WRL::ComPtr<ID3D11InputLayout> inputLayout_;
   Microsoft::WRL::ComPtr<ID3D11Buffer> frameCb_;
-  Microsoft::WRL::ComPtr<ID3D11Buffer> objectCb_;
+  Microsoft::WRL::ComPtr<ID3D11Buffer> instanceVb_;
+  size_t instanceCapacity_ = 0;
 
   // Pipeline states
   Microsoft::WRL::ComPtr<ID3D11RasterizerState> rsCullBack_;
@@ -278,6 +338,7 @@ class Renderer3D {
   Microsoft::WRL::ComPtr<ID3D11RasterizerState> rsShadow_;
   Microsoft::WRL::ComPtr<ID3D11DepthStencilState> dsDefault_;
   Microsoft::WRL::ComPtr<ID3D11DepthStencilState> dsReadOnly_;
+  Microsoft::WRL::ComPtr<ID3D11DepthStencilState> dsDisabled_;
   Microsoft::WRL::ComPtr<ID3D11BlendState> bsOpaque_;
   Microsoft::WRL::ComPtr<ID3D11BlendState> bsAlpha_;
 
@@ -292,9 +353,12 @@ class Renderer3D {
   std::unordered_map<std::string, std::unique_ptr<GpuGlbModel>> glbModels_;
   ModelLoadSummary modelSummary_;
 
-  // Per-frame queues
+  // Per-frame queues & instancing scratch buffer
   std::vector<DrawItem> opaqueQueue_;
   std::vector<DrawItem> alphaQueue_;
+  std::vector<InstanceData> instanceScratch_;
+  uint32_t lastFrameDrawCalls_ = 0;
+  uint32_t lastFrameInstances_ = 0;
 
   // Dynamic visual state
   std::unordered_map<std::string, TowerAnimState> towerStates_;
@@ -302,6 +366,7 @@ class Renderer3D {
   std::unordered_map<std::string, TrapAnimState> trapStates_;
   std::vector<Particle3D> particles_;
   std::vector<RingVfx> ringVfx_;
+  std::vector<DyingUnitGhost> dyingGhosts_;
   std::unordered_set<std::string> seenVfxIds_;
   std::vector<std::string> seenVfxOrder_;
 

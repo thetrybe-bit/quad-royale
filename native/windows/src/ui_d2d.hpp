@@ -7,6 +7,7 @@
 #include <dxgi.h>
 #include <wrl/client.h>
 
+#include <array>
 #include <filesystem>
 #include <string>
 #include <unordered_map>
@@ -14,6 +15,7 @@
 
 #include "game_data.hpp"
 #include "renderer3d.hpp"
+#include "settings.hpp"
 
 namespace qr {
 
@@ -27,7 +29,8 @@ enum class ScreenMode {
 enum class LobbyTab {
   Battle = 0,
   Deck = 1,
-  Encyclopedia = 2
+  Encyclopedia = 2,
+  Replays = 3
 };
 
 enum class FocusField {
@@ -49,6 +52,14 @@ enum class UiAction {
   FocusRoomCode,
   JoinRoom,
   ToggleDeckCard,
+  RefreshReplays,
+  OpenSettings,
+  CloseSettings,
+  SetGfxPreset,
+  SetGfxShadow,
+  SetGfxScale,
+  ToggleGfxMsaa,
+  ToggleGfxParticles,
   CancelWaiting,
   ToggleMute,
   ToggleInfiniteBattle,
@@ -66,22 +77,36 @@ struct HitRect {
   int index = -1;
 };
 
+struct FlyingCrownAnim {
+  float startX = 0.0f;
+  float startY = 0.0f;
+  bool forMine = true;
+  float progress = 0.0f;  // 0..1 over ~0.75s
+};
+
 struct UiViewState {
   ScreenMode screen = ScreenMode::Lobby;
   LobbyTab lobbyTab = LobbyTab::Battle;
   FocusField focusedField = FocusField::None;
+  bool settingsModalOpen = false;
 
   bool wsConnected = false;
   bool wsConnecting = false;
   std::string serverInput = "127.0.0.1:3000";
   std::string roomCodeInput;
   bool infiniteElixirPref = false;  // Default OFF!
-  std::string botDifficulty = "normal";  // easy | normal | hard
+  std::string botDifficulty = "normal";
   bool muted = false;
+  GraphicsSettings graphics = makeGraphicsPreset("high");
+  PlayerRecord record;
 
   std::vector<std::string> deck;
   std::string inspectedCard = "wild_dog";
   float encyScroll = 0.0f;
+  float replayScroll = 0.0f;
+  std::vector<ReplaySummary> replays;
+  bool replaysLoading = false;
+  std::string replaysError;
 
   // Waiting state
   std::string waitingMode;   // "quick" or "room"
@@ -97,6 +122,14 @@ struct UiViewState {
   float mouseX = 0.0f;
   float mouseY = 0.0f;
   DeployPreviewState preview;
+
+  // CR HUD juice states
+  std::array<float, 4> cardReadyFlash = {0, 0, 0, 0};
+  std::vector<FlyingCrownAnim> flyingCrowns;
+  float myCrownBounce = 0.0f;
+  float enemyCrownBounce = 0.0f;
+  float countdownPop = 0.0f;
+  int lastCountdownSec = -1;
 
   // Result state
   std::string resultWinner;
@@ -146,6 +179,8 @@ class UiD2D {
   void drawText(const std::string& utf8, const D2D1_RECT_F& r, IDWriteTextFormat* fmt, D2D1_COLOR_F col, DWRITE_TEXT_ALIGNMENT align = DWRITE_TEXT_ALIGNMENT_LEADING);
   void drawGlassPill(float cx, float cy, const std::string& text, D2D1_COLOR_F textCol, D2D1_COLOR_F bg, D2D1_COLOR_F border, float fontSize = 11.0f, float height = 18.0f);
   void drawHpBar(float cx, float y, float w, float h, float hp, float trailHp, float maxHp, bool isMine, bool showNumber);
+  void drawDeployClock(float cx, float cy, float radius, float progressRemaining);
+  void drawWifiDisconnectIcon(float cx, float cy, float timeSec);
 
   void drawWorldHud(const UiViewState& ui, const GameStateSnapshot& snap, const Renderer3D& renderer);
   void drawBattleChrome(const UiViewState& ui, const GameStateSnapshot& snap, float W, float H);
@@ -153,6 +188,8 @@ class UiD2D {
   void drawLobbyBattleTab(const UiViewState& ui, const D2D1_RECT_F& area);
   void drawLobbyDeckTab(const UiViewState& ui, const D2D1_RECT_F& area);
   void drawLobbyEncyTab(const UiViewState& ui, const D2D1_RECT_F& area);
+  void drawLobbyReplaysTab(const UiViewState& ui, const D2D1_RECT_F& area);
+  void drawSettingsModal(const UiViewState& ui, float W, float H);
   void drawWaitingModal(const UiViewState& ui, float W, float H);
   void drawResultModal(const UiViewState& ui, float W, float H);
   void drawReconnectBanner(const UiViewState& ui, float W);
@@ -172,6 +209,7 @@ class UiD2D {
   Microsoft::WRL::ComPtr<IDWriteTextFormat> fmtSmall_;
   Microsoft::WRL::ComPtr<IDWriteTextFormat> fmtTiny_;
   Microsoft::WRL::ComPtr<IDWriteTextFormat> fmtBigNum_;
+  Microsoft::WRL::ComPtr<IDWriteTextFormat> fmtGiantCountdown_;
 
   std::unordered_map<std::string, Microsoft::WRL::ComPtr<ID2D1Bitmap1>> artCache_;
   int uniqueArtCount_ = 0;

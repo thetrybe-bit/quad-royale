@@ -55,6 +55,7 @@ final class NetworkClient {
     private(set) var resumeToken: String?
     private(set) var isConnected: Bool = false
     private(set) var isReconnecting: Bool = false
+    private(set) var reconnectAttempt: Int = 0
     private(set) var latestServerInfo: ServerInfoResponse?
 
     private var session: URLSession?
@@ -94,6 +95,7 @@ final class NetworkClient {
         }
         intentionallyDisconnected = false
         reconnectDelay = 1.0
+        reconnectAttempt = 0
         reconnectTimer?.invalidate()
         reconnectTimer = nil
 
@@ -103,6 +105,7 @@ final class NetworkClient {
 
     func disconnect() {
         intentionallyDisconnected = true
+        reconnectAttempt = 0
         reconnectTimer?.invalidate()
         reconnectTimer = nil
         pingTimer?.invalidate()
@@ -168,6 +171,43 @@ final class NetworkClient {
         comps.path = "/api/info"
         comps.query = nil
         return comps.url
+    }
+
+    func normalizedHTTPReplaysURL(from rawAddress: String) -> URL? {
+        guard let wsURL = normalizedWebSocketURL(from: rawAddress),
+              var comps = URLComponents(url: wsURL, resolvingAgainstBaseURL: false) else {
+            return nil
+        }
+        comps.scheme = (comps.scheme == "wss") ? "https" : "http"
+        comps.path = "/api/replays"
+        comps.query = nil
+        return comps.url
+    }
+
+    func fetchReplays(completion: @escaping @MainActor ([ReplaySummary]?) -> Void) {
+        guard let url = normalizedHTTPReplaysURL(from: serverAddress) else {
+            completion(nil)
+            return
+        }
+        var req = URLRequest(url: url)
+        req.timeoutInterval = 4.0
+        req.cachePolicy = .reloadIgnoringLocalCacheData
+
+        let task = URLSession.shared.dataTask(with: req) { data, response, _ in
+            guard let http = response as? HTTPURLResponse,
+                  (200..<300).contains(http.statusCode),
+                  let data,
+                  let decoded = try? JSONDecoder().decode(ReplaysListResponse.self, from: data) else {
+                Task { @MainActor in
+                    completion(nil)
+                }
+                return
+            }
+            Task { @MainActor in
+                completion(decoded.replays)
+            }
+        }
+        task.resume()
     }
 
     func fetchServerInfo() {
@@ -260,6 +300,7 @@ final class NetworkClient {
     private func handleSocketOpened(generation: Int) {
         guard generation == connectionGeneration else { return }
         reconnectDelay = 1.0
+        reconnectAttempt = 0
         reconnectTimer?.invalidate()
         reconnectTimer = nil
         setConnectionState(connected: true, reconnecting: false)
@@ -275,7 +316,6 @@ final class NetworkClient {
             setConnectionState(connected: false, reconnecting: false)
             return
         }
-        setConnectionState(connected: false, reconnecting: true)
         scheduleReconnect()
     }
 
@@ -287,7 +327,6 @@ final class NetworkClient {
             setConnectionState(connected: false, reconnecting: false)
             return
         }
-        setConnectionState(connected: false, reconnecting: true)
         scheduleReconnect()
     }
 
@@ -366,6 +405,10 @@ final class NetworkClient {
 
     private func scheduleReconnect() {
         guard !intentionallyDisconnected, reconnectTimer == nil else { return }
+        reconnectAttempt += 1
+        isConnected = false
+        isReconnecting = true
+        delegate?.networkClient(self, didChangeConnection: false, reconnecting: true)
         let wait = reconnectDelay
         reconnectDelay = min(maxReconnectDelay, reconnectDelay * 1.5)
         reconnectTimer = Timer.scheduledTimer(withTimeInterval: wait, repeats: false) { [weak self] _ in

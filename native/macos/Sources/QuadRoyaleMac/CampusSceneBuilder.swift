@@ -76,6 +76,15 @@ enum CampusPalette {
 @MainActor
 final class MaterialBank {
     private var cache: [String: SCNMaterial] = [:]
+    let hitFlashMaterial: SCNMaterial
+
+    init() {
+        let flash = SCNMaterial()
+        flash.lightingModel = .constant
+        flash.diffuse.contents = NSColor(srgbRed: 1.0, green: 0.99, blue: 0.96, alpha: 1.0)
+        flash.isDoubleSided = false
+        self.hitFlashMaterial = flash
+    }
 
     func voxel(
         hex: UInt32,
@@ -373,6 +382,74 @@ enum ProceduralGeometry {
         geom.materials = [material]
         return geom
     }
+
+    /// 1x1 checkerboard tile snap grid across north and south halves (omitting river band)
+    static func makeDeployGridGeometry(material: SCNMaterial) -> SCNGeometry {
+        var vertices: [Float] = []
+        var normals: [Float] = []
+        var indices: [UInt16] = []
+
+        func pushSegment(_ x0: Float, _ z0: Float, _ x1: Float, _ z1: Float) {
+            let base = UInt16(vertices.count / 3)
+            vertices.append(x0); vertices.append(0.0); vertices.append(z0)
+            vertices.append(x1); vertices.append(0.0); vertices.append(z1)
+            normals.append(0.0); normals.append(1.0); normals.append(0.0)
+            normals.append(0.0); normals.append(1.0); normals.append(0.0)
+            indices.append(base)
+            indices.append(base + 1)
+        }
+
+        // Arena X: 0...18 -> scene -9...9
+        // Arena Y: 0...15 (north: scene -16...-1) and 17...32 (south: scene 1...16)
+        for ix in 0...18 {
+            let sx = Float(ix) - 9.0
+            pushSegment(sx, -16.0, sx, -1.0)
+            pushSegment(sx, 1.0, sx, 16.0)
+        }
+        for iy in 0...15 {
+            let sz = Float(iy) - 16.0
+            pushSegment(-9.0, sz, 9.0, sz)
+        }
+        for iy in 17...32 {
+            let sz = Float(iy) - 16.0
+            pushSegment(-9.0, sz, 9.0, sz)
+        }
+
+        let vCount = vertices.count / 3
+        let posData = vertices.withUnsafeBufferPointer { Data(buffer: $0) }
+        let normData = normals.withUnsafeBufferPointer { Data(buffer: $0) }
+        let idxData = indices.withUnsafeBufferPointer { Data(buffer: $0) }
+
+        let vSrc = SCNGeometrySource(
+            data: posData,
+            semantic: .vertex,
+            vectorCount: vCount,
+            usesFloatComponents: true,
+            componentsPerVector: 3,
+            bytesPerComponent: 4,
+            dataOffset: 0,
+            dataStride: 12
+        )
+        let nSrc = SCNGeometrySource(
+            data: normData,
+            semantic: .normal,
+            vectorCount: vCount,
+            usesFloatComponents: true,
+            componentsPerVector: 3,
+            bytesPerComponent: 4,
+            dataOffset: 0,
+            dataStride: 12
+        )
+        let elem = SCNGeometryElement(
+            data: idxData,
+            primitiveType: .line,
+            primitiveCount: indices.count / 2,
+            bytesPerIndex: 2
+        )
+        let geom = SCNGeometry(sources: [vSrc, nSrc], elements: [elem])
+        geom.materials = [material]
+        return geom
+    }
 }
 
 // MARK: - Procedural CoreGraphics Textures (Checkerboard Grass, Cobble, River, Wood, Track)
@@ -579,7 +656,8 @@ final class CampusEnvironment {
         }
     }
 
-    static func setupLighting(in scene: SCNScene) {
+    @discardableResult
+    static func setupLighting(in scene: SCNScene) -> SCNLight {
         scene.background.contents = NSColor(hex: 0x8EC5E8)
         scene.fogColor = NSColor(hex: 0xCDE4F5)
         scene.fogStartDistance = 68.0
@@ -627,6 +705,7 @@ final class CampusEnvironment {
         rim.castsShadow = false
         rimNode.light = rim
         scene.rootNode.addChildNode(rimNode)
+        return sun
     }
 
     static func build(materials: MaterialBank) -> CampusEnvironment {

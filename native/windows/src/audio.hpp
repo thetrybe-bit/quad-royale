@@ -1,9 +1,9 @@
 #pragma once
 
 #include <atomic>
-#include <condition_variable>
 #include <cstdint>
 #include <filesystem>
+#include <memory>
 #include <mutex>
 #include <string>
 #include <thread>
@@ -11,22 +11,26 @@
 
 namespace qr {
 
-enum class SfxId {
-  UiClick,
+enum class SfxId : size_t {
+  UiClick = 0,
   Deploy,
   Hit,
   Emp,
   TowerFire,
+  KingFire,
   SpikePop,
   Crown,
   Win,
-  Lose
+  Lose,
+  CountdownTick,
+  Count
 };
 
 enum class BgmMode {
   None,
   Lobby,
-  Battle
+  Battle,
+  Overtime
 };
 
 class AudioEngine {
@@ -40,41 +44,67 @@ class AudioEngine {
   bool init(const std::filesystem::path& assetsDir, bool headless = false);
   void shutdown();
 
-  void playSfx(SfxId id);
+  // pan: -1.0 (far left) .. 0.0 (center) .. +1.0 (far right)
+  void playSfx(SfxId id, float pan = 0.0f);
+  void playSfxAtWorldX(SfxId id, float worldX);
   void setBgm(BgmMode mode);
   void setMuted(bool muted);
   bool isMuted() const { return muted_.load(); }
   void toggleMute() { setMuted(!isMuted()); }
 
+  bool isMediaFoundationReady() const { return mfReady_.load(); }
+  int decodedMp3Count() const { return decodedMp3Count_.load(); }
+
  private:
-  struct Voice {
-    std::vector<float> samples;
+  struct SfxVoice {
+    std::shared_ptr<const std::vector<float>> samples;  // Mono 44.1kHz float PCM
     size_t cursor = 0;
-    float gain = 1.0f;
+    float gainL = 1.0f;
+    float gainR = 1.0f;
   };
 
-  void buildPresets();
+  struct BgmTrack {
+    std::vector<int16_t> stereoPcm;  // Interleaved L,R 44.1kHz int16
+    float baseGain = 0.34f;
+  };
+
+  struct BgmDeck {
+    std::shared_ptr<const BgmTrack> track;
+    double frameCursor = 0.0;
+    float fade = 0.0f;
+    float speed = 1.0f;
+    BgmMode mode = BgmMode::None;
+  };
+
+  void buildSynthPresets();
+  void decodeAssetsAsync();
+  bool decodeMp3File(
+      const std::filesystem::path& path,
+      std::vector<int16_t>& outStereoPcm,
+      size_t maxFrames = 44100u * 360u) const;
   void mixerLoop();
-  void mciLoop();
 
   std::filesystem::path assetsDir_;
   std::atomic<bool> initialized_{false};
   std::atomic<bool> running_{false};
   std::atomic<bool> muted_{false};
+  std::atomic<bool> mfReady_{false};
+  std::atomic<int> decodedMp3Count_{0};
+  bool mfStarted_ = false;
 
-  std::vector<std::vector<float>> presets_;
+  std::mutex assetMutex_;
+  std::vector<std::shared_ptr<const std::vector<float>>> sfxBuffers_;
+  std::shared_ptr<const BgmTrack> bgmLobby_;
+  std::shared_ptr<const BgmTrack> bgmBattle_;
+  std::shared_ptr<const BgmTrack> bgmOvertime_;
+
   std::mutex voiceMutex_;
-  std::vector<Voice> activeVoices_;
+  std::vector<SfxVoice> activeVoices_;
+  BgmMode desiredBgm_ = BgmMode::None;
 
   void* hWaveOut_ = nullptr;
   std::thread mixerThread_;
-
-  // Async MCI BGM worker so MP3 loading never stalls rendering
-  std::mutex mciMutex_;
-  std::condition_variable mciCv_;
-  BgmMode desiredBgm_ = BgmMode::None;
-  bool mciDirty_ = false;
-  std::thread mciThread_;
+  std::thread loaderThread_;
 };
 
 }  // namespace qr

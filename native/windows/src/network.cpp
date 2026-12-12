@@ -13,6 +13,14 @@
 
 namespace qr {
 
+struct NetworkClient::ReplayFetchState {
+  std::atomic<bool> fetching{false};
+  std::mutex mutex;
+  bool ready = false;
+  std::vector<ReplaySummary> replays;
+  std::string err;
+};
+
 struct NetworkClient::WsHandle {
   HINTERNET handle = nullptr;
   std::mutex sendOpMutex;
@@ -115,7 +123,9 @@ ParsedEndpoint parseServerEndpoint(std::string_view input) {
   return ep;
 }
 
-NetworkClient::NetworkClient() : sessionId_(generateSessionUuid()) {}
+NetworkClient::NetworkClient()
+    : sessionId_(generateSessionUuid()),
+      replayState_(std::make_shared<ReplayFetchState>()) {}
 
 NetworkClient::~NetworkClient() { stop(); }
 
@@ -518,6 +528,89 @@ bool NetworkClient::parseAndDispatchMessage(const std::string& raw) {
   }
 
   pushEvent(std::move(ev));
+  return true;
+}
+
+bool NetworkClient::isFetchingReplays() const {
+  return replayState_ && replayState_->fetching.load();
+}
+
+void NetworkClient::fetchReplaysAsync() {
+  auto state = replayState_;
+  if (!state || state->fetching.exchange(true)) return;
+  std::string addr = currentAddress();
+  std::thread([state, addr]() {
+    std::vector<ReplaySummary> result;
+    std::string err;
+
+    ParsedEndpoint ep = parseServerEndpoint(addr);
+    ScopedWinHttpHandle sess(WinHttpOpen(
+        L"QuadRoyaleNativeWin/1.0", WINHTTP_ACCESS_TYPE_NO_PROXY,
+        WINHTTP_NO_PROXY_NAME, WINHTTP_NO_PROXY_BYPASS, 0));
+    if (!sess.h) {
+      err = "WinHTTP 初始化失败";
+    } else {
+      WinHttpSetTimeouts(sess.h, 2500, 2500, 4000, 4000);
+      ScopedWinHttpHandle conn(WinHttpConnect(sess.h, ep.host.c_str(), ep.port, 0));
+      if (!conn.h) {
+        err = "无法连接服务器";
+      } else {
+        DWORD flags = ep.secure ? WINHTTP_FLAG_SECURE : 0;
+        ScopedWinHttpHandle req(WinHttpOpenRequest(
+            conn.h, L"GET", L"/api/replays", nullptr,
+            WINHTTP_NO_REFERER, WINHTTP_DEFAULT_ACCEPT_TYPES, flags));
+        if (!req.h ||
+            !WinHttpSendRequest(req.h, WINHTTP_NO_ADDITIONAL_HEADERS, 0, WINHTTP_NO_REQUEST_DATA, 0, 0, 0) ||
+            !WinHttpReceiveResponse(req.h, nullptr)) {
+          err = "请求 /api/replays 失败（请确认服务端已启动）";
+        } else {
+          DWORD statusCode = 0;
+          DWORD statusSize = sizeof(statusCode);
+          WinHttpQueryHeaders(
+              req.h, WINHTTP_QUERY_STATUS_CODE | WINHTTP_QUERY_FLAG_NUMBER,
+              WINHTTP_HEADER_NAME_BY_INDEX, &statusCode, &statusSize, WINHTTP_NO_HEADER_INDEX);
+          if (statusCode != 200) {
+            err = "服务端返回 HTTP " + std::to_string(statusCode);
+          } else {
+            std::string body;
+            body.reserve(8192);
+            std::vector<char> buf(4096);
+            DWORD avail = 0;
+            while (WinHttpQueryDataAvailable(req.h, &avail) && avail > 0) {
+              DWORD toRead = std::min<DWORD>(avail, static_cast<DWORD>(buf.size()));
+              DWORD got = 0;
+              if (!WinHttpReadData(req.h, buf.data(), toRead, &got) || got == 0) break;
+              if (body.size() + got > 2u * 1024u * 1024u) break;
+              body.append(buf.data(), got);
+            }
+            json::Value parsed;
+            if (json::parse(body, parsed)) {
+              result = parseReplayList(parsed);
+            } else {
+              err = "战报 JSON 解析失败";
+            }
+          }
+        }
+      }
+    }
+
+    {
+      std::lock_guard<std::mutex> lock(state->mutex);
+      state->replays = std::move(result);
+      state->err = std::move(err);
+      state->ready = true;
+    }
+    state->fetching.store(false);
+  }).detach();
+}
+
+bool NetworkClient::pollReplays(std::vector<ReplaySummary>& outReplays, std::string& outErr) {
+  if (!replayState_) return false;
+  std::lock_guard<std::mutex> lock(replayState_->mutex);
+  if (!replayState_->ready) return false;
+  replayState_->ready = false;
+  outReplays = std::move(replayState_->replays);
+  outErr = std::move(replayState_->err);
   return true;
 }
 

@@ -33,6 +33,7 @@ qr::LaunchOptions parseArgs() {
     std::wstring arg = argv[i];
     if (arg == L"--server" && i + 1 < argc) {
       opts.serverAddress = qr::wideToUtf8(argv[++i]);
+      opts.serverOverridden = true;
     } else if (arg == L"--assets" && i + 1 < argc) {
       opts.assetsOverride = std::filesystem::path(argv[++i]);
     } else if (arg == L"--screenshot" && i + 1 < argc) {

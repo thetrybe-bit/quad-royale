@@ -13,6 +13,9 @@ using Microsoft::WRL::ComPtr;
 namespace qr {
 namespace {
 
+constexpr float kPi = 3.14159265359f;
+constexpr float kTwoPi = 6.28318530718f;
+
 D2D1_RECT_F makeRect(float l, float t, float r, float b) {
   return D2D1::RectF(l, t, r, b);
 }
@@ -108,6 +111,7 @@ bool UiD2D::init(
   makeFmt(11.5f, DWRITE_FONT_WEIGHT_SEMI_BOLD, fmtSmall_);
   makeFmt(10.0f, DWRITE_FONT_WEIGHT_BOLD, fmtTiny_);
   makeFmt(26.0f, DWRITE_FONT_WEIGHT_EXTRA_BOLD, fmtBigNum_);
+  makeFmt(68.0f, DWRITE_FONT_WEIGHT_BLACK, fmtGiantCountdown_);
 
   CoCreateInstance(CLSID_WICImagingFactory, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&wic_));
 
@@ -129,6 +133,7 @@ void UiD2D::shutdown() {
   fmtSmall_.Reset();
   fmtTiny_.Reset();
   fmtBigNum_.Reset();
+  fmtGiantCountdown_.Reset();
   brush_.Reset();
   wic_.Reset();
   dwrite_.Reset();
@@ -183,9 +188,7 @@ bool UiD2D::loadPngBitmap(const std::filesystem::path& path, const std::string& 
   ComPtr<ID2D1Bitmap1> bmp;
   if (FAILED(dc_->CreateBitmapFromWicBitmap(conv.Get(), nullptr, &bmp))) return false;
   artCache_[key] = bmp;
-  if (!aliasKey.empty()) {
-    artCache_[aliasKey] = bmp;
-  }
+  if (!aliasKey.empty()) artCache_[aliasKey] = bmp;
   ++uniqueArtCount_;
   return true;
 }
@@ -195,7 +198,6 @@ void UiD2D::loadAllArt(const std::filesystem::path& assetsDir) {
   uniqueArtCount_ = 0;
   for (const char* id : ALL_CARD_IDS) {
     std::string rel = std::string("art/cards/") + id + ".png";
-    // Decode each card PNG once and share the GPU bitmap across both lookup keys
     loadPngBitmap(assetsDir / rel, id, rel);
   }
   for (const auto& entry : allEncyclopediaEntries()) {
@@ -326,6 +328,76 @@ void UiD2D::drawHpBar(
   }
 }
 
+void UiD2D::drawDeployClock(float cx, float cy, float radius, float progressRemaining) {
+  float frac = std::clamp(progressRemaining, 0.0f, 1.0f);
+  if (frac <= 0.01f || !d2dFactory_) return;
+
+  // Dark translucent clock face + white rim
+  brush_->SetColor(D2D1::ColorF(0.05f, 0.07f, 0.12f, 0.82f));
+  dc_->FillEllipse(D2D1::Ellipse(D2D1::Point2F(cx, cy), radius + 1.5f, radius + 1.5f), brush_.Get());
+
+  // Pie wedge showing remaining deploy countdown (sweeping clockwise from 12 o'clock)
+  ComPtr<ID2D1PathGeometry> geo;
+  if (SUCCEEDED(d2dFactory_->CreatePathGeometry(&geo))) {
+    ComPtr<ID2D1GeometrySink> sink;
+    if (SUCCEEDED(geo->Open(&sink))) {
+      float startAng = -kPi * 0.5f;
+      float sweep = kTwoPi * std::min(0.995f, frac);
+      float endAng = startAng + sweep;
+      D2D1_POINT_2F pStart = D2D1::Point2F(cx + std::cos(startAng) * radius, cy + std::sin(startAng) * radius);
+      D2D1_POINT_2F pEnd = D2D1::Point2F(cx + std::cos(endAng) * radius, cy + std::sin(endAng) * radius);
+      sink->BeginFigure(D2D1::Point2F(cx, cy), D2D1_FIGURE_BEGIN_FILLED);
+      sink->AddLine(pStart);
+      sink->AddArc(D2D1::ArcSegment(
+          pEnd, D2D1::SizeF(radius, radius), 0.0f,
+          D2D1_SWEEP_DIRECTION_CLOCKWISE,
+          sweep > kPi ? D2D1_ARC_SIZE_LARGE : D2D1_ARC_SIZE_SMALL));
+      sink->EndFigure(D2D1_FIGURE_END_CLOSED);
+      sink->Close();
+      brush_->SetColor(colorFromHex(0x38bdf8, 0.92f));
+      dc_->FillGeometry(geo.Get(), brush_.Get());
+    }
+  }
+
+  brush_->SetColor(D2D1::ColorF(1, 1, 1, 0.85f));
+  dc_->DrawEllipse(D2D1::Ellipse(D2D1::Point2F(cx, cy), radius + 1.0f, radius + 1.0f), brush_.Get(), 1.5f);
+}
+
+void UiD2D::drawWifiDisconnectIcon(float cx, float cy, float timeSec) {
+  if (!d2dFactory_) return;
+  float pulse = 0.55f + 0.45f * std::fabs(std::sin(timeSec * 5.2f));
+  fillRoundRect(
+      makeRect(cx - 32.0f, cy - 28.0f, cx + 32.0f, cy + 28.0f), 16.0f,
+      D2D1::ColorF(0.28f, 0.04f, 0.05f, 0.86f * pulse),
+      colorFromHex(0xff3b30, 0.95f * pulse), 2.0f);
+
+  D2D1_COLOR_F redCol = colorFromHex(0xff453a, pulse);
+  brush_->SetColor(redCol);
+  // Three concentric Wi-Fi arcs
+  const float radii[3] = {18.0f, 12.5f, 7.0f};
+  for (float r : radii) {
+    ComPtr<ID2D1PathGeometry> arc;
+    if (SUCCEEDED(d2dFactory_->CreatePathGeometry(&arc))) {
+      ComPtr<ID2D1GeometrySink> sink;
+      if (SUCCEEDED(arc->Open(&sink))) {
+        float a0 = -kPi * 0.78f;
+        float a1 = -kPi * 0.22f;
+        sink->BeginFigure(D2D1::Point2F(cx + std::cos(a0) * r, cy + 12.0f + std::sin(a0) * r), D2D1_FIGURE_BEGIN_HOLLOW);
+        sink->AddArc(D2D1::ArcSegment(
+            D2D1::Point2F(cx + std::cos(a1) * r, cy + 12.0f + std::sin(a1) * r),
+            D2D1::SizeF(r, r), 0.0f, D2D1_SWEEP_DIRECTION_CLOCKWISE, D2D1_ARC_SIZE_SMALL));
+        sink->EndFigure(D2D1_FIGURE_END_OPEN);
+        sink->Close();
+        dc_->DrawGeometry(arc.Get(), brush_.Get(), 2.6f);
+      }
+    }
+  }
+  dc_->FillEllipse(D2D1::Ellipse(D2D1::Point2F(cx, cy + 13.0f), 3.0f, 3.0f), brush_.Get());
+  // Diagonal disconnect slash
+  brush_->SetColor(D2D1::ColorF(1, 1, 1, 0.95f * pulse));
+  dc_->DrawLine(D2D1::Point2F(cx - 18.0f, cy - 16.0f), D2D1::Point2F(cx + 18.0f, cy + 18.0f), brush_.Get(), 2.8f);
+}
+
 void UiD2D::drawWorldHud(const UiViewState& ui, const GameStateSnapshot& snap, const Renderer3D& renderer) {
   // 1. Towers HP & King Zzz
   for (const auto& t : snap.towers) {
@@ -344,7 +416,7 @@ void UiD2D::drawWorldHud(const UiViewState& ui, const GameStateSnapshot& snap, c
     }
   }
 
-  // 2. Units HP & Slow status
+  // 2. Units HP, CR 1-Second Deploy Clock & Slow status
   for (const auto& u : snap.units) {
     float vx = u.x, vy = u.y;
     renderer.getUnitVisualPos(u.id, u.x, u.y, vx, vy);
@@ -361,6 +433,10 @@ void UiD2D::drawWorldHud(const UiViewState& ui, const GameStateSnapshot& snap, c
     bool isMine = (u.owner == snap.mySide);
     float trail = renderer.getUnitTrailHp(u.id, u.hp);
     drawHpBar(pt.x, pt.y, 34.0f, 5.5f, u.hp, trail, u.maxHp, isMine, false);
+
+    if (u.deployTimer > 0.01f) {
+      drawDeployClock(pt.x, pt.y - 14.0f, 9.5f, u.deployTimer / std::max(0.1f, u.maxDeployTime));
+    }
 
     if (u.slowTimer > 0.0f) {
       drawGlassPill(pt.x, pt.y + 15.0f, "减速", colorFromHex(0xa5f3fc), D2D1::ColorF(0.05f, 0.09f, 0.13f, 0.75f), colorFromHex(0x5ac8fa, 0.45f), 9.5f, 15.0f);
@@ -380,10 +456,11 @@ void UiD2D::drawWorldHud(const UiViewState& ui, const GameStateSnapshot& snap, c
         9.5f, 16.0f);
   }
 
-  // 4. Deploy preview dot & label
+  // 4. Deploy preview dot & label (with 1:1 overlap validation!)
   if (ui.screen == ScreenMode::Battle && ui.preview.active && !ui.preview.cardId.empty()) {
     if (const CardDef* card = findCard(ui.preview.cardId)) {
-      auto chk = isValidDeployPosition(snap.mySide, ui.preview.worldX, ui.preview.worldY, *card, snap.towers);
+      auto chk = isValidDeployPosition(
+          snap.mySide, ui.preview.worldX, ui.preview.worldY, *card, snap.towers, &snap.units, &snap.traps);
       auto pt = renderer.worldToScreen(ui.preview.worldX, ui.preview.worldY, 0.14f);
       if (pt.visible) {
         D2D1_COLOR_F pinCol = chk.ok ? colorFromHex(0x5ac8fa) : colorFromHex(0xff453a);
@@ -391,9 +468,9 @@ void UiD2D::drawWorldHud(const UiViewState& ui, const GameStateSnapshot& snap, c
         dc_->FillEllipse(D2D1::Ellipse(D2D1::Point2F(pt.x, pt.y), 8.0f, 8.0f), brush_.Get());
         brush_->SetColor(pinCol);
         dc_->FillEllipse(D2D1::Ellipse(D2D1::Point2F(pt.x, pt.y), 6.0f, 6.0f), brush_.Get());
-        std::string msg = chk.ok ? (std::string("落点 · ") + card->name) : "不可部署";
+        std::string msg = chk.ok ? (std::string("落点 · ") + card->name) : (chk.reason.empty() ? "不可部署" : chk.reason);
         drawGlassPill(pt.x, pt.y - 22.0f, msg, chk.ok ? D2D1::ColorF(1, 1, 1, 1) : colorFromHex(0xfecaca),
-                      D2D1::ColorF(0.06f, 0.07f, 0.10f, 0.82f), pinCol, 11.0f, 20.0f);
+                      D2D1::ColorF(0.06f, 0.07f, 0.10f, 0.84f), pinCol, 11.0f, 20.0f);
       }
     }
   }
@@ -416,12 +493,20 @@ void UiD2D::drawWorldHud(const UiViewState& ui, const GameStateSnapshot& snap, c
 }
 
 void UiD2D::drawBattleChrome(const UiViewState& ui, const GameStateSnapshot& snap, float W, float H) {
+  // --- OVERTIME GOLDEN PULSING BORDER ---
+  if (snap.phase == "overtime") {
+    float pulse = 0.45f + 0.45f * std::sin(ui.timeSec * 5.0f);
+    brush_->SetColor(colorFromHex(0xfacc15, pulse));
+    dc_->DrawRectangle(makeRect(3.0f, 3.0f, W - 3.0f, H - 3.0f), brush_.Get(), 6.0f);
+    brush_->SetColor(colorFromHex(0xf59e0b, pulse * 0.45f));
+    dc_->DrawRectangle(makeRect(8.0f, 8.0f, W - 8.0f, H - 8.0f), brush_.Get(), 3.0f);
+  }
+
   // --- TOP BAR ---
   float topH = 54.0f;
   fillRoundRect(makeRect(10.0f, 8.0f, W - 10.0f, 8.0f + topH), 14.0f,
                 D2D1::ColorF(0.05f, 0.07f, 0.11f, 0.82f), D2D1::ColorF(1, 1, 1, 0.14f), 1.0f);
 
-  // Left buttons: Mute, Bot-only Infinite Elixir toggle, Leave
   float bx = 20.0f;
   float by = 16.0f;
   float bh = 38.0f;
@@ -447,32 +532,71 @@ void UiD2D::drawBattleChrome(const UiViewState& ui, const GameStateSnapshot& sna
   drawText("退出", leaveR, fmtSmall_.Get(), colorFromHex(0xfecaca), DWRITE_TEXT_ALIGNMENT_CENTER);
   addHit(leaveR, UiAction::LeaveMatch);
 
-  // Center scoreboard: Blue Crowns | Timer + Phase Pill | Red Crowns
   int myCrowns = snap.crowns[snap.mySide == 0 ? 0 : 1];
   int enemyCrowns = snap.crowns[snap.mySide == 0 ? 1 : 0];
   float cx = W * 0.5f;
 
-  D2D1_RECT_F myCrR = makeRect(cx - 148.0f, by, cx - 70.0f, by + bh);
-  fillRoundRect(myCrR, 10.0f, colorFromHex(0x1d4ed8, 0.85f), colorFromHex(0x60a5fa, 0.65f));
+  float myInflate = ui.myCrownBounce * 5.0f;
+  D2D1_RECT_F myCrR = makeRect(cx - 148.0f - myInflate, by - myInflate * 0.4f, cx - 70.0f + myInflate, by + bh + myInflate * 0.4f);
+  fillRoundRect(myCrR, 10.0f, colorFromHex(0x1d4ed8, 0.88f), ui.myCrownBounce > 0.05f ? colorFromHex(0xfacc15) : colorFromHex(0x60a5fa, 0.65f),
+                ui.myCrownBounce > 0.05f ? 2.2f : 1.0f);
   drawText("👑 " + std::to_string(myCrowns), myCrR, fmtHeading_.Get(), D2D1::ColorF(1, 1, 1, 1), DWRITE_TEXT_ALIGNMENT_CENTER);
 
   D2D1_RECT_F timerR = makeRect(cx - 64.0f, by, cx + 64.0f, by + bh);
   fillRoundRect(timerR, 10.0f, D2D1::ColorF(0.08f, 0.10f, 0.16f, 0.92f),
                 snap.phase == "overtime" ? colorFromHex(0xf59e0b, 0.85f) : D2D1::ColorF(1, 1, 1, 0.2f));
   drawText(formatTimer(snap.timeRemaining), makeRect(timerR.left, timerR.top, timerR.right, timerR.top + 24.0f),
-           fmtHeading_.Get(), D2D1::ColorF(1, 1, 1, 1), DWRITE_TEXT_ALIGNMENT_CENTER);
+           fmtHeading_.Get(), (snap.timeRemaining <= 10.0f && snap.phase != "ended") ? colorFromHex(0xfca5a5) : D2D1::ColorF(1, 1, 1, 1),
+           DWRITE_TEXT_ALIGNMENT_CENTER);
   std::string phaseLabel = snap.phase == "overtime" ? "⚡ 加时赛" : (snap.doubleElixir ? "2× 双倍圣水" : "1× 常规");
   D2D1_COLOR_F phaseCol = (snap.phase == "overtime" || snap.doubleElixir) ? colorFromHex(0xfacc15) : colorFromHex(0x94a3b8);
   drawText(phaseLabel, makeRect(timerR.left, timerR.top + 21.0f, timerR.right, timerR.bottom),
            fmtTiny_.Get(), phaseCol, DWRITE_TEXT_ALIGNMENT_CENTER);
 
-  D2D1_RECT_F enCrR = makeRect(cx + 70.0f, by, cx + 148.0f, by + bh);
-  fillRoundRect(enCrR, 10.0f, colorFromHex(0xb91c1c, 0.85f), colorFromHex(0xf87171, 0.65f));
+  float enInflate = ui.enemyCrownBounce * 5.0f;
+  D2D1_RECT_F enCrR = makeRect(cx + 70.0f - enInflate, by - enInflate * 0.4f, cx + 148.0f + enInflate, by + bh + enInflate * 0.4f);
+  fillRoundRect(enCrR, 10.0f, colorFromHex(0xb91c1c, 0.88f), ui.enemyCrownBounce > 0.05f ? colorFromHex(0xfacc15) : colorFromHex(0xf87171, 0.65f),
+                ui.enemyCrownBounce > 0.05f ? 2.2f : 1.0f);
   drawText("👑 " + std::to_string(enemyCrowns), enCrR, fmtHeading_.Get(), D2D1::ColorF(1, 1, 1, 1), DWRITE_TEXT_ALIGNMENT_CENTER);
 
-  // Right status pill
   std::string sideTag = (snap.mySide == 0 ? "蓝方视角" : "红方视角");
   drawText(sideTag, makeRect(W - 110.0f, by, W - 20.0f, by + bh), fmtSmall_.Get(), colorFromHex(0xcbd5e1), DWRITE_TEXT_ALIGNMENT_TRAILING);
+
+  // --- LAST 10 SECONDS CENTER BIG COUNTDOWN (10..1) ---
+  if (ui.screen == ScreenMode::Battle && snap.phase != "ended" && snap.timeRemaining > 0.0f && snap.timeRemaining <= 10.0f) {
+    int sec = std::clamp(static_cast<int>(std::ceil(snap.timeRemaining)), 1, 10);
+    float pop = 1.0f + ui.countdownPop * 0.28f;
+    float alpha = 0.72f + ui.countdownPop * 0.28f;
+    dc_->SetTransform(D2D1::Matrix3x2F::Scale(pop, pop, D2D1::Point2F(W * 0.5f, H * 0.36f)));
+    D2D1_RECT_F cdR = makeRect(W * 0.5f - 100.0f, H * 0.36f - 52.0f, W * 0.5f + 100.0f, H * 0.36f + 52.0f);
+    // Drop shadow + vibrant gold/red number
+    drawText(std::to_string(sec), makeRect(cdR.left + 3, cdR.top + 4, cdR.right + 3, cdR.bottom + 4),
+             fmtGiantCountdown_.Get(), D2D1::ColorF(0, 0, 0, 0.65f * alpha), DWRITE_TEXT_ALIGNMENT_CENTER);
+    D2D1_COLOR_F cdCol = (sec <= 3) ? colorFromHex(0xff453a, alpha) : colorFromHex(0xfacc15, alpha);
+    drawText(std::to_string(sec), cdR, fmtGiantCountdown_.Get(), cdCol, DWRITE_TEXT_ALIGNMENT_CENTER);
+    dc_->SetTransform(D2D1::Matrix3x2F::Identity());
+  }
+
+  // --- FLYING CROWNS FROM DESTROYED TOWERS TO SCOREBOARD ---
+  for (const auto& fc : ui.flyingCrowns) {
+    float t = std::clamp(fc.progress, 0.0f, 1.0f);
+    float ease = 1.0f - (1.0f - t) * (1.0f - t) * (1.0f - t);
+    float dstX = fc.forMine ? (cx - 109.0f) : (cx + 109.0f);
+    float dstY = by + bh * 0.5f;
+    float midX = (fc.startX + dstX) * 0.5f + (fc.forMine ? -40.0f : 40.0f);
+    float midY = std::min(fc.startY, dstY) - 85.0f;
+    float inv = 1.0f - ease;
+    float px = inv * inv * fc.startX + 2.0f * inv * ease * midX + ease * ease * dstX;
+    float py = inv * inv * fc.startY + 2.0f * inv * ease * midY + ease * ease * dstY;
+    float sc = 1.45f - ease * 0.55f;
+
+    dc_->SetTransform(D2D1::Matrix3x2F::Scale(sc, sc, D2D1::Point2F(px, py)));
+    D2D1_RECT_F crBox = makeRect(px - 28.0f, py - 24.0f, px + 28.0f, py + 24.0f);
+    fillRoundRect(crBox, 14.0f, fc.forMine ? colorFromHex(0x1d4ed8, 0.92f) : colorFromHex(0xb91c1c, 0.92f),
+                  colorFromHex(0xfacc15, 0.95f), 2.2f);
+    drawText("👑", crBox, fmtBigNum_.Get(), colorFromHex(0xfef08a), DWRITE_TEXT_ALIGNMENT_CENTER);
+    dc_->SetTransform(D2D1::Matrix3x2F::Identity());
+  }
 
   // --- BOTTOM DECK & ELIXIR BAR ---
   float dockW = std::min(W - 20.0f, 590.0f);
@@ -482,7 +606,6 @@ void UiD2D::drawBattleChrome(const UiViewState& ui, const GameStateSnapshot& sna
   fillRoundRect(makeRect(dockL, dockT, dockL + dockW, dockT + dockH), 16.0f,
                 D2D1::ColorF(0.05f, 0.07f, 0.11f, 0.88f), D2D1::ColorF(1, 1, 1, 0.16f), 1.2f);
 
-  // Elixir Bar
   float elxL = dockL + 48.0f;
   float elxR = dockL + dockW - 18.0f;
   float elxT = dockT + 9.0f;
@@ -494,19 +617,17 @@ void UiD2D::drawBattleChrome(const UiViewState& ui, const GameStateSnapshot& sna
     D2D1_COLOR_F eCol = snap.infiniteElixir ? colorFromHex(0xfacc15) : (snap.doubleElixir ? colorFromHex(0xd946ef) : colorFromHex(0xa855f7));
     fillRoundRect(makeRect(elxL, elxT, elxL + fw, elxT + elxH), 8.5f, eCol);
   }
-  // Tick dividers 1..9
   brush_->SetColor(D2D1::ColorF(0, 0, 0, 0.35f));
   for (int i = 1; i < 10; ++i) {
     float tx = elxL + (elxR - elxL) * (static_cast<float>(i) / 10.0f);
     dc_->DrawLine(D2D1::Point2F(tx, elxT + 2.0f), D2D1::Point2F(tx, elxT + elxH - 2.0f), brush_.Get(), 1.0f);
   }
-  // Elixir numeric badge (sits cleanly above lifted hand cards with 6px margin)
   D2D1_RECT_F badgeR = makeRect(dockL + 12.0f, elxT - 3.0f, dockL + 42.0f, elxT + elxH + 2.0f);
   fillRoundRect(badgeR, 11.0f, snap.infiniteElixir ? colorFromHex(0xca8a04) : colorFromHex(0x9333ea), D2D1::ColorF(1, 1, 1, 0.5f), 1.5f);
   std::string elxStr = snap.infiniteElixir ? "∞" : std::to_string(static_cast<int>(std::floor(snap.elixir)));
   drawText(elxStr, badgeR, fmtHeading_.Get(), D2D1::ColorF(1, 1, 1, 1), DWRITE_TEXT_ALIGNMENT_CENTER);
 
-  // 4 Hand Cards + Next Card Preview
+  // 4 Hand Cards with CR Elixir Pour Curtain + Ready Pop!
   float cardsTop = dockT + 42.0f;
   float cardH = 102.0f;
   float nextW = 74.0f;
@@ -518,34 +639,55 @@ void UiD2D::drawBattleChrome(const UiViewState& ui, const GameStateSnapshot& sna
   for (int i = 0; i < 4; ++i) {
     float cxL = startX + i * (cardW + gap);
     bool selected = (ui.selectedSlot == i);
-    float lift = selected ? -8.0f : 0.0f;
+    float readyFlash = ui.cardReadyFlash[static_cast<size_t>(i)];
+    float lift = (selected ? -8.0f : 0.0f) - readyFlash * 5.0f;
     D2D1_RECT_F r = makeRect(cxL, cardsTop + lift, cxL + cardW, cardsTop + cardH + lift);
 
     std::string cid = (static_cast<size_t>(i) < snap.hand.size()) ? snap.hand[static_cast<size_t>(i)] : "";
     const CardDef* card = findCard(cid);
     bool affordable = card && (snap.infiniteElixir || snap.elixir + 0.001f >= static_cast<float>(card->cost));
 
-    D2D1_COLOR_F border = selected ? colorFromHex(0x5ac8fa) : (card ? colorFromHex(rarityHex(card->rarity), affordable ? 0.9f : 0.35f) : D2D1::ColorF(1, 1, 1, 0.15f));
-    fillRoundRect(r, 11.0f, D2D1::ColorF(0.10f, 0.13f, 0.20f, 0.95f), border, selected ? 2.5f : 1.5f);
+    D2D1_COLOR_F border = selected
+                              ? colorFromHex(0x5ac8fa)
+                              : (readyFlash > 0.05f
+                                     ? colorFromHex(0xfef08a)
+                                     : (card ? colorFromHex(rarityHex(card->rarity), affordable ? 0.9f : 0.40f)
+                                             : D2D1::ColorF(1, 1, 1, 0.15f)));
+    fillRoundRect(r, 11.0f, D2D1::ColorF(0.10f, 0.13f, 0.20f, 0.95f), border, (selected || readyFlash > 0.05f) ? 2.5f : 1.5f);
 
     if (card) {
       D2D1_RECT_F imgR = makeRect(r.left + 4.0f, r.top + 4.0f, r.right - 4.0f, r.bottom - 26.0f);
       if (auto* bmp = getArt(cid)) {
-        dc_->DrawBitmap(bmp, imgR, affordable ? 1.0f : 0.38f, D2D1_INTERPOLATION_MODE_HIGH_QUALITY_CUBIC);
+        dc_->DrawBitmap(bmp, imgR, affordable ? 1.0f : 0.55f, D2D1_INTERPOLATION_MODE_HIGH_QUALITY_CUBIC);
       } else {
         fillRoundRect(imgR, 7.0f, colorFromHex(card->accentHex, affordable ? 0.65f : 0.25f));
       }
 
-      // Cost droplet
+      // CR Elixir Pour Curtain: shrinks from bottom-to-top as elixir fills up to card->cost!
+      if (!affordable && card->cost > 0) {
+        float fillPct = std::clamp(snap.elixir / static_cast<float>(card->cost), 0.0f, 1.0f);
+        float curtainH = (r.bottom - r.top) * (1.0f - fillPct);
+        if (curtainH > 1.0f) {
+          D2D1_RECT_F curtR = makeRect(r.left + 2.0f, r.top + 2.0f, r.right - 2.0f, r.top + 2.0f + curtainH);
+          fillRoundRect(curtR, 9.0f, D2D1::ColorF(0.03f, 0.04f, 0.09f, 0.62f));
+          // Glowing purple recharge horizon line
+          brush_->SetColor(colorFromHex(0xc084fc, 0.85f));
+          dc_->DrawLine(D2D1::Point2F(curtR.left + 2.0f, curtR.bottom),
+                        D2D1::Point2F(curtR.right - 2.0f, curtR.bottom), brush_.Get(), 1.8f);
+        }
+      }
+
+      if (readyFlash > 0.02f) {
+        fillRoundRect(r, 11.0f, D2D1::ColorF(1.0f, 0.98f, 0.80f, readyFlash * 0.28f));
+      }
+
       D2D1_RECT_F costR = makeRect(r.left + 4.0f, r.top + 4.0f, r.left + 26.0f, r.top + 24.0f);
       fillRoundRect(costR, 8.0f, affordable ? colorFromHex(0x9333ea) : colorFromHex(0x475569), D2D1::ColorF(1, 1, 1, 0.55f));
       drawText(std::to_string(card->cost), costR, fmtSmall_.Get(), D2D1::ColorF(1, 1, 1, 1), DWRITE_TEXT_ALIGNMENT_CENTER);
 
-      // Hotkey badge
       drawText(std::to_string(i + 1), makeRect(r.right - 20.0f, r.top + 4.0f, r.right - 5.0f, r.top + 18.0f),
                fmtTiny_.Get(), D2D1::ColorF(1, 1, 1, 0.65f), DWRITE_TEXT_ALIGNMENT_TRAILING);
 
-      // Card name
       drawText(card->name, makeRect(r.left + 3.0f, r.bottom - 24.0f, r.right - 3.0f, r.bottom - 3.0f),
                fmtSmall_.Get(), affordable ? D2D1::ColorF(1, 1, 1, 1) : colorFromHex(0x94a3b8), DWRITE_TEXT_ALIGNMENT_CENTER);
 
@@ -568,7 +710,7 @@ void UiD2D::drawBattleChrome(const UiViewState& ui, const GameStateSnapshot& sna
              fmtTiny_.Get(), colorFromHex(0xe2e8f0), DWRITE_TEXT_ALIGNMENT_CENTER);
   }
 
-  // Drag Ghost Card floating under cursor
+  // Drag Ghost Card
   if (ui.draggingCard && !ui.dragCardId.empty()) {
     if (const CardDef* dc = findCard(ui.dragCardId)) {
       float gw = 76.0f, gh = 92.0f;
@@ -584,45 +726,53 @@ void UiD2D::drawBattleChrome(const UiViewState& ui, const GameStateSnapshot& sna
 }
 
 void UiD2D::drawLobby(const UiViewState& ui, float W, float H) {
-  // Subtle vignette keeping live 3D arena visible behind lobby card
   brush_->SetColor(D2D1::ColorF(0.03f, 0.05f, 0.09f, 0.42f));
   dc_->FillRectangle(makeRect(0, 0, W, H), brush_.Get());
 
-  float panelW = std::min(W - 36.0f, 680.0f);
-  float panelH = std::min(H - 36.0f, 640.0f);
+  float panelW = std::min(W - 36.0f, 700.0f);
+  float panelH = std::min(H - 36.0f, 650.0f);
   float pl = (W - panelW) * 0.5f;
   float pt = (H - panelH) * 0.5f;
   D2D1_RECT_F panel = makeRect(pl, pt, pl + panelW, pt + panelH);
-  fillRoundRect(panel, 20.0f, D2D1::ColorF(0.06f, 0.08f, 0.13f, 0.90f), D2D1::ColorF(1, 1, 1, 0.18f), 1.5f);
+  fillRoundRect(panel, 20.0f, D2D1::ColorF(0.06f, 0.08f, 0.13f, 0.91f), D2D1::ColorF(1, 1, 1, 0.18f), 1.5f);
 
-  // Header
-  drawText("Quad Royale · 校园皇室 3D 原生版", makeRect(pl + 22.0f, pt + 14.0f, pl + panelW - 190.0f, pt + 48.0f),
+  // Header + Real Local Trophy/Level Record
+  drawText("Quad Royale · 校园皇室 3D 原生版", makeRect(pl + 22.0f, pt + 12.0f, pl + panelW - 255.0f, pt + 44.0f),
            fmtTitle_.Get(), D2D1::ColorF(1, 1, 1, 1));
-  drawText("1阶竞技场 · 摩登都市校园 (Direct3D 11 + Direct2D)", makeRect(pl + 22.0f, pt + 46.0f, pl + panelW - 190.0f, pt + 66.0f),
-           fmtSmall_.Get(), colorFromHex(0x94a3b8));
+  char recBuf[128];
+  std::snprintf(recBuf, sizeof(recBuf), "🏆 %d 奖杯 · Lv.%d · %d胜 %d负 · 画质:%s",
+                ui.record.trophies, ui.record.level(), ui.record.wins, ui.record.losses, ui.graphics.preset.c_str());
+  drawText(recBuf, makeRect(pl + 22.0f, pt + 44.0f, pl + panelW - 255.0f, pt + 64.0f),
+           fmtSmall_.Get(), colorFromHex(0xfde68a));
 
-  // Real Online Status Pill (Green dot when WS connected!)
-  D2D1_RECT_F stR = makeRect(pl + panelW - 178.0f, pt + 20.0f, pl + panelW - 76.0f, pt + 48.0f);
+  // Online Status Pill
+  D2D1_RECT_F stR = makeRect(pl + panelW - 246.0f, pt + 18.0f, pl + panelW - 144.0f, pt + 46.0f);
   D2D1_COLOR_F dotCol = ui.wsConnected ? colorFromHex(0x22c55e) : (ui.wsConnecting ? colorFromHex(0xf59e0b) : colorFromHex(0xef4444));
   fillRoundRect(stR, 14.0f, D2D1::ColorF(0.08f, 0.11f, 0.18f, 0.95f), dotCol, 1.2f);
   brush_->SetColor(dotCol);
-  dc_->FillEllipse(D2D1::Ellipse(D2D1::Point2F(stR.left + 15.0f, (stR.top + stR.bottom) * 0.5f), 4.5f, 4.5f), brush_.Get());
-  drawText(ui.wsConnected ? "在线已连接" : (ui.wsConnecting ? "连接中..." : "离线"),
-           makeRect(stR.left + 24.0f, stR.top, stR.right - 8.0f, stR.bottom),
+  dc_->FillEllipse(D2D1::Ellipse(D2D1::Point2F(stR.left + 14.0f, (stR.top + stR.bottom) * 0.5f), 4.5f, 4.5f), brush_.Get());
+  drawText(ui.wsConnected ? "在线已连" : (ui.wsConnecting ? "连接中..." : "离线"),
+           makeRect(stR.left + 22.0f, stR.top, stR.right - 6.0f, stR.bottom),
            fmtSmall_.Get(), D2D1::ColorF(1, 1, 1, 1), DWRITE_TEXT_ALIGNMENT_CENTER);
 
-  // Mute button in lobby header
-  D2D1_RECT_F muteR = makeRect(pl + panelW - 68.0f, pt + 20.0f, pl + panelW - 20.0f, pt + 48.0f);
+  // Graphics/Settings Button
+  D2D1_RECT_F setR = makeRect(pl + panelW - 136.0f, pt + 18.0f, pl + panelW - 76.0f, pt + 46.0f);
+  fillRoundRect(setR, 12.0f, colorFromHex(0x1e293b, 0.94f), colorFromHex(0x60a5fa, 0.55f));
+  drawText("⚙ 画质", setR, fmtSmall_.Get(), colorFromHex(0xe0f2fe), DWRITE_TEXT_ALIGNMENT_CENTER);
+  addHit(setR, UiAction::OpenSettings);
+
+  // Mute Button
+  D2D1_RECT_F muteR = makeRect(pl + panelW - 68.0f, pt + 18.0f, pl + panelW - 20.0f, pt + 46.0f);
   fillRoundRect(muteR, 12.0f, colorFromHex(0x1e293b, 0.92f), D2D1::ColorF(1, 1, 1, 0.18f));
   drawText(ui.muted ? "静音" : "音效", muteR, fmtSmall_.Get(), D2D1::ColorF(1, 1, 1, 1), DWRITE_TEXT_ALIGNMENT_CENTER);
   addHit(muteR, UiAction::ToggleMute);
 
-  // Navigation Tabs
-  float tabY = pt + 76.0f;
+  // 4 Navigation Tabs (Battle / Deck / Encyclopedia / Replays)
+  float tabY = pt + 74.0f;
   float tabH = 38.0f;
-  float tabW = (panelW - 44.0f - 16.0f) / 3.0f;
-  const char* tabLabels[3] = {"⚔ 竞技对战", "🃏 卡组编组 (10选8)", "📖 校园图鉴 (14)"};
-  for (int i = 0; i < 3; ++i) {
+  float tabW = (panelW - 44.0f - 24.0f) / 4.0f;
+  const char* tabLabels[4] = {"⚔ 竞技对战", "🃏 卡组 (8)", "📖 图鉴 (14)", "🎞 战报"};
+  for (int i = 0; i < 4; ++i) {
     float tx = pl + 22.0f + i * (tabW + 8.0f);
     D2D1_RECT_F tr = makeRect(tx, tabY, tx + tabW, tabY + tabH);
     bool active = (static_cast<int>(ui.lobbyTab) == i);
@@ -635,15 +785,15 @@ void UiD2D::drawLobby(const UiViewState& ui, float W, float H) {
   D2D1_RECT_F bodyArea = makeRect(pl + 22.0f, tabY + tabH + 14.0f, pl + panelW - 22.0f, pt + panelH - 18.0f);
   if (ui.lobbyTab == LobbyTab::Battle) drawLobbyBattleTab(ui, bodyArea);
   else if (ui.lobbyTab == LobbyTab::Deck) drawLobbyDeckTab(ui, bodyArea);
-  else drawLobbyEncyTab(ui, bodyArea);
+  else if (ui.lobbyTab == LobbyTab::Encyclopedia) drawLobbyEncyTab(ui, bodyArea);
+  else drawLobbyReplaysTab(ui, bodyArea);
 }
 
 void UiD2D::drawLobbyBattleTab(const UiViewState& ui, const D2D1_RECT_F& area) {
   float y = area.top;
   float w = area.right - area.left;
 
-  // 1. Server Address row
-  drawText("联机服务器地址（默认 127.0.0.1:3000，支持局域网 IP:端口）",
+  drawText("联机服务器地址（默认 127.0.0.1:3000，已自动持久化保存）",
            makeRect(area.left, y, area.right, y + 20.0f), fmtSmall_.Get(), colorFromHex(0x94a3b8));
   y += 24.0f;
 
@@ -660,9 +810,8 @@ void UiD2D::drawLobbyBattleTab(const UiViewState& ui, const D2D1_RECT_F& area) {
   fillRoundRect(connBtn, 10.0f, colorFromHex(0x0ea5e9, 0.92f), colorFromHex(0x7dd3fc, 0.8f));
   drawText("重连", connBtn, fmtBody_.Get(), D2D1::ColorF(1, 1, 1, 1), DWRITE_TEXT_ALIGNMENT_CENTER);
   addHit(connBtn, UiAction::ApplyServer);
-  y += 54.0f;
+  y += 52.0f;
 
-  // 2. Active 8-card Deck strip
   char avgBuf[64];
   std::snprintf(avgBuf, sizeof(avgBuf), "当前出战卡组 (%zu/8) · 平均圣水 %.1f", ui.deck.size(), calcAvgCost(ui.deck));
   drawText(avgBuf, makeRect(area.left, y, area.right, y + 20.0f), fmtSmall_.Get(), colorFromHex(0xcbd5e1));
@@ -685,9 +834,8 @@ void UiD2D::drawLobbyBattleTab(const UiViewState& ui, const D2D1_RECT_F& area) {
       }
     }
   }
-  y += slotH + 18.0f;
+  y += slotH + 16.0f;
 
-  // 3. Bot Match + Infinite Elixir Switch (default OFF!)
   D2D1_RECT_F botBtn = makeRect(area.left, y, area.right - 178.0f, y + 50.0f);
   fillRoundRect(botBtn, 14.0f, colorFromHex(0x2563eb, 0.96f), colorFromHex(0x93c5fd, 0.85f), 1.5f);
   drawText("🤖 开始人机对战", botBtn, fmtHeading_.Get(), D2D1::ColorF(1, 1, 1, 1), DWRITE_TEXT_ALIGNMENT_CENTER);
@@ -701,7 +849,7 @@ void UiD2D::drawLobbyBattleTab(const UiViewState& ui, const D2D1_RECT_F& area) {
   addHit(infBtn, UiAction::ToggleInfiniteLobby);
   y += 58.0f;
 
-  // 3b. Compact 3-tier Bot Difficulty segmented selector (easy / normal / hard)
+  // Compact 3-tier Bot Difficulty selector
   D2D1_RECT_F diffBar = makeRect(area.left, y, area.right, y + 36.0f);
   fillRoundRect(diffBar, 10.0f, D2D1::ColorF(0.04f, 0.06f, 0.11f, 0.86f), D2D1::ColorF(1, 1, 1, 0.14f));
   drawText("人机难度", makeRect(diffBar.left + 12.0f, diffBar.top, diffBar.left + 84.0f, diffBar.bottom),
@@ -729,24 +877,22 @@ void UiD2D::drawLobbyBattleTab(const UiViewState& ui, const D2D1_RECT_F& area) {
   }
   y += 46.0f;
 
-  // 4. Quick Match PVP
   D2D1_RECT_F qmBtn = makeRect(area.left, y, area.right, y + 46.0f);
   fillRoundRect(qmBtn, 14.0f, colorFromHex(0x059669, 0.94f), colorFromHex(0x6ee7b7, 0.75f), 1.4f);
   drawText("⚡ 快速在线匹配 (1v1 PVP)", qmBtn, fmtHeading_.Get(), D2D1::ColorF(1, 1, 1, 1), DWRITE_TEXT_ALIGNMENT_CENTER);
   addHit(qmBtn, UiAction::QuickMatch);
   y += 56.0f;
 
-  // 5. Friend Room (Create / 4-digit Join)
   drawText("好友私密房（4位房号联机）", makeRect(area.left, y, area.right, y + 20.0f), fmtSmall_.Get(), colorFromHex(0x94a3b8));
   y += 24.0f;
 
-  D2D1_RECT_F createBtn = makeRect(area.left, y, area.left + w * 0.36f, y + 44.0f);
+  D2D1_RECT_F createBtn = makeRect(area.left, y, area.left + w * 0.36f, y + 42.0f);
   fillRoundRect(createBtn, 12.0f, colorFromHex(0xd97706, 0.92f), colorFromHex(0xfde047, 0.7f));
   drawText("🏠 创建好友房", createBtn, fmtBody_.Get(), D2D1::ColorF(1, 1, 1, 1), DWRITE_TEXT_ALIGNMENT_CENTER);
   addHit(createBtn, UiAction::CreateRoom);
 
   bool codeFocused = (ui.focusedField == FocusField::RoomCode);
-  D2D1_RECT_F codeBox = makeRect(createBtn.right + 10.0f, y, area.right - 116.0f, y + 44.0f);
+  D2D1_RECT_F codeBox = makeRect(createBtn.right + 10.0f, y, area.right - 116.0f, y + 42.0f);
   fillRoundRect(codeBox, 10.0f, D2D1::ColorF(0.03f, 0.05f, 0.09f, 0.95f),
                 codeFocused ? colorFromHex(0x38bdf8) : D2D1::ColorF(1, 1, 1, 0.22f), codeFocused ? 2.0f : 1.0f);
   std::string codeDisp = ui.roomCodeInput.empty() && !codeFocused
@@ -757,17 +903,16 @@ void UiD2D::drawLobbyBattleTab(const UiViewState& ui, const D2D1_RECT_F& area) {
            DWRITE_TEXT_ALIGNMENT_CENTER);
   addHit(codeBox, UiAction::FocusRoomCode);
 
-  D2D1_RECT_F joinBtn = makeRect(area.right - 106.0f, y, area.right, y + 44.0f);
+  D2D1_RECT_F joinBtn = makeRect(area.right - 106.0f, y, area.right, y + 42.0f);
   fillRoundRect(joinBtn, 12.0f, colorFromHex(0x4f46e5, 0.92f), colorFromHex(0xa5b4fc, 0.75f));
   drawText("加入房间", joinBtn, fmtBody_.Get(), D2D1::ColorF(1, 1, 1, 1), DWRITE_TEXT_ALIGNMENT_CENTER);
   addHit(joinBtn, UiAction::JoinRoom);
 
-  // Subtle footer tips bar
-  float tipY = area.bottom - 34.0f;
-  if (tipY > y + 54.0f) {
+  float tipY = area.bottom - 32.0f;
+  if (tipY > y + 48.0f) {
     D2D1_RECT_F tipR = makeRect(area.left, tipY, area.right, area.bottom);
     fillRoundRect(tipR, 10.0f, D2D1::ColorF(0.04f, 0.06f, 0.11f, 0.78f), D2D1::ColorF(1, 1, 1, 0.10f));
-    drawText("快捷键：1~4 选牌 · 点击或拖拽部署 · 右键 / Esc 取消 · M 静音 · 零外部依赖原生 Win32 C++20",
+    drawText("快捷键：1~4 选牌 · 点击或拖拽部署 · 右键/Esc 取消 · M 静音 · D3D11 实例化合批 + Media Foundation",
              tipR, fmtTiny_.Get(), colorFromHex(0x94a3b8), DWRITE_TEXT_ALIGNMENT_CENTER);
   }
 }
@@ -775,12 +920,11 @@ void UiD2D::drawLobbyBattleTab(const UiViewState& ui, const D2D1_RECT_F& area) {
 void UiD2D::drawLobbyDeckTab(const UiViewState& ui, const D2D1_RECT_F& area) {
   float y = area.top;
   char hdr[96];
-  std::snprintf(hdr, sizeof(hdr), "点击卡牌加入或移出卡组 · 已选 %zu / 8 张 · 均费 %.1f 圣水",
+  std::snprintf(hdr, sizeof(hdr), "点击卡牌加入或移出卡组（自动保存）· 已选 %zu / 8 张 · 均费 %.1f 圣水",
                 ui.deck.size(), calcAvgCost(ui.deck));
   drawText(hdr, makeRect(area.left, y, area.right, y + 22.0f), fmtSmall_.Get(), colorFromHex(0xcbd5e1));
   y += 26.0f;
 
-  // 5x2 Grid for all 10 cards
   float gap = 8.0f;
   float w = area.right - area.left;
   float cw = (w - gap * 4.0f) / 5.0f;
@@ -826,7 +970,6 @@ void UiD2D::drawLobbyDeckTab(const UiViewState& ui, const D2D1_RECT_F& area) {
     addHit(r, UiAction::ToggleDeckCard, c.id, static_cast<int>(i));
   }
 
-  // Inspector panel at bottom
   float inspTop = y + 2.0f * (ch + gap) + 6.0f;
   D2D1_RECT_F inspR = makeRect(area.left, inspTop, area.right, area.bottom);
   fillRoundRect(inspR, 12.0f, D2D1::ColorF(0.05f, 0.07f, 0.12f, 0.94f), D2D1::ColorF(1, 1, 1, 0.16f));
@@ -878,6 +1021,160 @@ void UiD2D::drawLobbyEncyTab(const UiViewState& ui, const D2D1_RECT_F& area) {
   }
 
   dc_->PopAxisAlignedClip();
+}
+
+void UiD2D::drawLobbyReplaysTab(const UiViewState& ui, const D2D1_RECT_F& area) {
+  drawText("服务器对战日志（GET /api/replays，滚轮上下浏览）",
+           makeRect(area.left, area.top, area.right - 100.0f, area.top + 26.0f), fmtSmall_.Get(), colorFromHex(0x94a3b8));
+
+  D2D1_RECT_F refBtn = makeRect(area.right - 92.0f, area.top - 2.0f, area.right, area.top + 28.0f);
+  fillRoundRect(refBtn, 8.0f, colorFromHex(0x0ea5e9, 0.90f), colorFromHex(0x7dd3fc, 0.7f));
+  drawText(ui.replaysLoading ? "刷新中..." : "刷新战报", refBtn, fmtSmall_.Get(), D2D1::ColorF(1, 1, 1, 1), DWRITE_TEXT_ALIGNMENT_CENTER);
+  addHit(refBtn, UiAction::RefreshReplays);
+
+  D2D1_RECT_F clipR = makeRect(area.left, area.top + 34.0f, area.right, area.bottom);
+  if (ui.replays.empty()) {
+    std::string msg = ui.replaysLoading
+                          ? "正在从服务器拉取对战记录..."
+                          : (!ui.replaysError.empty() ? ui.replaysError : "暂无已记录战报（完成一局对战后点刷新即可查看）");
+    fillRoundRect(makeRect(clipR.left, clipR.top + 12.0f, clipR.right, clipR.top + 100.0f), 14.0f,
+                  D2D1::ColorF(0.08f, 0.11f, 0.17f, 0.90f), D2D1::ColorF(1, 1, 1, 0.14f));
+    drawText(msg, makeRect(clipR.left + 16.0f, clipR.top + 12.0f, clipR.right - 16.0f, clipR.top + 100.0f),
+             fmtBody_.Get(), colorFromHex(0x94a3b8), DWRITE_TEXT_ALIGNMENT_CENTER);
+    return;
+  }
+
+  dc_->PushAxisAlignedClip(clipR, D2D1_ANTIALIAS_MODE_PER_PRIMITIVE);
+  float rowH = 98.0f;
+  float gap = 8.0f;
+  float y = clipR.top - ui.replayScroll;
+
+  for (const auto& r : ui.replays) {
+    D2D1_RECT_F box = makeRect(clipR.left, y, clipR.right - 6.0f, y + rowH);
+    if (box.bottom >= clipR.top && box.top <= clipR.bottom) {
+      bool isDraw = (r.winner == "draw");
+      bool blueWon = (r.winner == "0");
+      uint32_t accent = isDraw ? 0x94a3b8 : (blueWon ? 0x3b82f6 : 0xef4444);
+      fillRoundRect(box, 12.0f, D2D1::ColorF(0.08f, 0.11f, 0.17f, 0.94f), colorFromHex(accent, 0.65f), 1.3f);
+
+      std::string modeLabel = (r.mode == "pvp")
+                                  ? "1v1 PVP"
+                                  : ("人机 (" + (r.botDifficulty == "easy" ? std::string("简单")
+                                                  : (r.botDifficulty == "hard" ? std::string("困难") : std::string("普通"))) +
+                                     ")");
+      std::string resLabel = isDraw ? "平局" : (blueWon ? "蓝方胜" : "红方胜");
+      std::string durStr = formatTimer(static_cast<float>(r.durationTicks) / 20.0f);
+      std::string title = resLabel + "  ·  👑 " + std::to_string(r.crowns[0]) + " : " + std::to_string(r.crowns[1]) +
+                          "  ·  " + modeLabel + "  ·  时长 " + durStr + " (" + std::to_string(r.actionCount) + "操作)";
+      drawText(title, makeRect(box.left + 12.0f, box.top + 6.0f, box.right - 12.0f, box.top + 28.0f),
+               fmtBody_.Get(), colorFromHex(isDraw ? 0xe2e8f0 : (blueWon ? 0x93c5fd : 0xfca5a5)));
+
+      std::string reason = r.winReason.empty() ? ("战报 ID: " + r.id) : (r.winReason + "  (" + r.id + ")");
+      drawText(reason, makeRect(box.left + 12.0f, box.top + 28.0f, box.right - 12.0f, box.top + 48.0f),
+               fmtSmall_.Get(), colorFromHex(0xfde68a));
+
+      auto fmtDeck = [](const char* prefix, const std::vector<std::string>& dk) {
+        std::string s = prefix;
+        for (size_t i = 0; i < dk.size(); ++i) {
+          if (i > 0) s += " / ";
+          if (const CardDef* c = findCard(dk[i])) s += c->name;
+          else s += dk[i];
+        }
+        return s;
+      };
+      drawText(fmtDeck("蓝卡组: ", r.deck0), makeRect(box.left + 12.0f, box.top + 50.0f, box.right - 12.0f, box.top + 70.0f),
+               fmtTiny_.Get(), colorFromHex(0xbfdbfe));
+      drawText(fmtDeck("红卡组: ", r.deck1), makeRect(box.left + 12.0f, box.top + 70.0f, box.right - 12.0f, box.bottom - 6.0f),
+               fmtTiny_.Get(), colorFromHex(0xfecaca));
+    }
+    y += rowH + gap;
+  }
+  dc_->PopAxisAlignedClip();
+}
+
+void UiD2D::drawSettingsModal(const UiViewState& ui, float W, float H) {
+  D2D1_RECT_F full = makeRect(0, 0, W, H);
+  brush_->SetColor(D2D1::ColorF(0.02f, 0.04f, 0.08f, 0.72f));
+  dc_->FillRectangle(full, brush_.Get());
+  addHit(full, UiAction::CloseSettings);
+
+  float mw = 540.0f, mh = 430.0f;
+  D2D1_RECT_F box = makeRect((W - mw) * 0.5f, (H - mh) * 0.5f, (W + mw) * 0.5f, (H + mh) * 0.5f);
+  fillRoundRect(box, 18.0f, D2D1::ColorF(0.06f, 0.09f, 0.15f, 0.98f), colorFromHex(0x60a5fa, 0.75f), 1.8f);
+  addHit(box, UiAction::ModalBackdrop);  // Swallow clicks inside modal
+
+  drawText("⚙ 画质与渲染设置（实时生效 · 自动持久化）",
+           makeRect(box.left + 20.0f, box.top + 16.0f, box.right - 70.0f, box.top + 48.0f),
+           fmtHeading_.Get(), D2D1::ColorF(1, 1, 1, 1));
+  D2D1_RECT_F closeR = makeRect(box.right - 64.0f, box.top + 16.0f, box.right - 18.0f, box.top + 46.0f);
+  fillRoundRect(closeR, 10.0f, colorFromHex(0x334155, 0.9f), D2D1::ColorF(1, 1, 1, 0.22f));
+  drawText("完成", closeR, fmtSmall_.Get(), D2D1::ColorF(1, 1, 1, 1), DWRITE_TEXT_ALIGNMENT_CENTER);
+  addHit(closeR, UiAction::CloseSettings);
+
+  float y = box.top + 66.0f;
+  float left = box.left + 22.0f;
+  float right = box.right - 22.0f;
+  float rowH = 38.0f;
+
+  // Row 1: Presets
+  drawText("画质预设（默认「高」100% 原画无损）", makeRect(left, y, right, y + 20.0f), fmtSmall_.Get(), colorFromHex(0x94a3b8));
+  y += 24.0f;
+  const std::pair<const char*, const char*> presets[5] = {
+      {"ultra", "极致"}, {"high", "高(默认)"}, {"medium", "中"}, {"low", "低"}, {"custom", "自定义"}};
+  float pw = (right - left - 24.0f) / 5.0f;
+  for (int i = 0; i < 5; ++i) {
+    float px = left + i * (pw + 6.0f);
+    D2D1_RECT_F pr = makeRect(px, y, px + pw, y + rowH);
+    bool act = (ui.graphics.preset == presets[i].first);
+    fillRoundRect(pr, 9.0f, act ? colorFromHex(0x2563eb, 0.95f) : colorFromHex(0x1e293b, 0.86f),
+                  act ? colorFromHex(0x93c5fd) : D2D1::ColorF(1, 1, 1, 0.14f), act ? 1.5f : 1.0f);
+    drawText(presets[i].second, pr, fmtSmall_.Get(), D2D1::ColorF(1, 1, 1, 1), DWRITE_TEXT_ALIGNMENT_CENTER);
+    if (i < 4) addHit(pr, UiAction::SetGfxPreset, presets[i].first, i);
+  }
+  y += rowH + 18.0f;
+
+  auto drawOptionRow = [&](const char* label, const std::vector<std::tuple<const char*, int, bool>>& opts, UiAction act) {
+    drawText(label, makeRect(left, y, left + 128.0f, y + rowH), fmtBody_.Get(), colorFromHex(0xe2e8f0));
+    float startX = left + 132.0f;
+    float gap = 8.0f;
+    float ow = (right - startX - gap * static_cast<float>(opts.size() - 1)) / static_cast<float>(opts.size());
+    for (size_t i = 0; i < opts.size(); ++i) {
+      float ox = startX + static_cast<float>(i) * (ow + gap);
+      D2D1_RECT_F r = makeRect(ox, y + 2.0f, ox + ow, y + rowH - 2.0f);
+      bool sel = std::get<2>(opts[i]);
+      fillRoundRect(r, 9.0f, sel ? colorFromHex(0x0ea5e9, 0.92f) : colorFromHex(0x1e293b, 0.84f),
+                    sel ? colorFromHex(0x7dd3fc) : D2D1::ColorF(1, 1, 1, 0.14f), sel ? 1.5f : 1.0f);
+      drawText(std::get<0>(opts[i]), r, fmtSmall_.Get(), D2D1::ColorF(1, 1, 1, 1), DWRITE_TEXT_ALIGNMENT_CENTER);
+      addHit(r, act, {}, std::get<1>(opts[i]));
+    }
+    y += rowH + 14.0f;
+  };
+
+  drawOptionRow("实时方向阴影",
+                {{"高 2048²", 2048, ui.graphics.shadowSize == 2048},
+                 {"中 1024²", 1024, ui.graphics.shadowSize == 1024},
+                 {"关闭", 0, ui.graphics.shadowSize == 0}},
+                UiAction::SetGfxShadow);
+
+  drawOptionRow("3D 渲染比例",
+                {{"100% 原画", 100, ui.graphics.renderScalePct == 100},
+                 {"85% 均衡", 85, ui.graphics.renderScalePct == 85},
+                 {"70% 流畅", 70, ui.graphics.renderScalePct == 70}},
+                UiAction::SetGfxScale);
+
+  drawOptionRow("硬件 MSAA",
+                {{"4× 抗锯齿", 1, ui.graphics.msaaEnabled},
+                 {"关闭", 0, !ui.graphics.msaaEnabled}},
+                UiAction::ToggleGfxMsaa);
+
+  drawOptionRow("战斗粒子密度",
+                {{"完整特效", 1, ui.graphics.fullParticles},
+                 {"精简省电", 0, !ui.graphics.fullParticles}},
+                UiAction::ToggleGfxParticles);
+
+  drawText("提示：2D 界面与文字始终保持 100% 原生 DPI 锐利渲染，不受 3D 渲染比例影响。",
+           makeRect(left, box.bottom - 34.0f, right, box.bottom - 10.0f),
+           fmtTiny_.Get(), colorFromHex(0x94a3b8), DWRITE_TEXT_ALIGNMENT_CENTER);
 }
 
 void UiD2D::drawWaitingModal(const UiViewState& ui, float W, float H) {
@@ -949,8 +1246,10 @@ void UiD2D::drawResultModal(const UiViewState& ui, float W, float H) {
 
 void UiD2D::drawReconnectBanner(const UiViewState& ui, float W) {
   if (ui.screen == ScreenMode::Battle && !ui.wsConnected) {
-    drawGlassPill(W * 0.5f, 82.0f, "⚠ 网络连接已断开，正在指数退避自动重连...",
-                  colorFromHex(0xfef08a), D2D1::ColorF(0.45f, 0.10f, 0.08f, 0.92f), colorFromHex(0xf87171, 0.85f), 12.5f, 30.0f);
+    // CR classic flashing red Wi-Fi disconnect indicator centered above battlefield!
+    drawWifiDisconnectIcon(W * 0.5f, 118.0f, ui.timeSec);
+    drawGlassPill(W * 0.5f, 162.0f, "网络连接断开，正在自动重连...",
+                  colorFromHex(0xfef08a), D2D1::ColorF(0.45f, 0.10f, 0.08f, 0.92f), colorFromHex(0xf87171, 0.85f), 12.0f, 26.0f);
   } else if (ui.screen == ScreenMode::Battle && ui.opponentDisconnected) {
     std::string msg = "对手暂时掉线，保留战局倒计时 " + std::to_string(ui.opponentGraceSec) + "s";
     drawGlassPill(W * 0.5f, 82.0f, msg, colorFromHex(0xfde68a), D2D1::ColorF(0.20f, 0.14f, 0.04f, 0.90f), colorFromHex(0xf59e0b, 0.8f), 12.0f, 28.0f);
@@ -992,6 +1291,10 @@ void UiD2D::render(
     drawWaitingModal(ui, width, height);
   } else if (ui.screen == ScreenMode::Result) {
     drawResultModal(ui, width, height);
+  }
+
+  if (ui.settingsModalOpen) {
+    drawSettingsModal(ui, width, height);
   }
 
   drawReconnectBanner(ui, width);

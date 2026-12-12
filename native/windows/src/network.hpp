@@ -87,6 +87,11 @@ class NetworkClient {
   // Drain incoming events on the UI/main thread
   std::vector<ServerEvent> pollEvents();
 
+  // Asynchronous HTTP GET /api/replays via WinHTTP
+  void fetchReplaysAsync();
+  bool pollReplays(std::vector<ReplaySummary>& outReplays, std::string& outErr);
+  bool isFetchingReplays() const;
+
  private:
   void enqueueRaw(std::string payload);
   void pushEvent(ServerEvent ev);
@@ -115,6 +120,9 @@ class NetworkClient {
 
   std::mutex eventMutex_;
   std::deque<ServerEvent> eventQueue_;
+
+  struct ReplayFetchState;
+  std::shared_ptr<ReplayFetchState> replayState_;
 
   std::thread workerThread_;
   std::thread senderThread_;

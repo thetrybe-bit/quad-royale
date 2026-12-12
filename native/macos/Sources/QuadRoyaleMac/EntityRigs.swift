@@ -77,6 +77,9 @@ final class TowerRig {
     private var glbMuzzleFlash: SCNNode?
     private var awakeRingNode: SCNNode?
     private var glbRig: LoadedJointRig?
+    private let materials: MaterialBank
+    private var glbFlashTargets: [(node: SCNNode, original: SCNGeometry, flash: SCNGeometry)] = []
+    private var fallbackFlashTargets: [(geom: SCNGeometry, originalMaterials: [SCNMaterial])] = []
 
     let role: TowerRole
     let isMine: Bool
@@ -85,7 +88,10 @@ final class TowerRig {
     private var baseTurretY: Double = 2.68
     private var lastHp: Double
     private(set) var trailHp: Double
+    private(set) var wasDestroyed: Bool
     private var recoil: Double = 0.0
+    private var hitFlashTimer: Double = 0.0
+    private var isHitFlashing: Bool = false
     private var smokeTimer: Double = 0.0
 
     init(
@@ -107,10 +113,12 @@ final class TowerRig {
         flash.position = SCNVector3(CGFloat(0), CGFloat(0), CGFloat(0.94))
         flash.isHidden = true
 
+        self.materials = materials
         self.role = tower.role
         self.isMine = isMine
         self.lastHp = tower.hp
         self.trailHp = tower.hp
+        self.wasDestroyed = tower.destroyed
         self.baseFacingYaw = initialFacingYaw
         self.turretYaw = initialFacingYaw
         self.fallbackMuzzleFlash = flash
@@ -231,6 +239,18 @@ final class TowerRig {
         let modelId = (tower.role == .king) ? "tower_king" : "tower_princess"
         if let rig = glbLibrary.instantiate(modelId: modelId, isMine: isMine) {
             self.glbRig = rig
+            // Cache zero-clone hit-flash geometry bindings before attaching muzzle flash
+            var targets: [(node: SCNNode, original: SCNGeometry, flash: SCNGeometry)] = []
+            if let g = rig.root.geometry {
+                targets.append((rig.root, g, glbLibrary.hitFlashGeometry(for: g, flashMaterial: materials.hitFlashMaterial)))
+            }
+            rig.root.enumerateChildNodes { child, _ in
+                if let g = child.geometry {
+                    targets.append((child, g, glbLibrary.hitFlashGeometry(for: g, flashMaterial: materials.hitFlashMaterial)))
+                }
+            }
+            self.glbFlashTargets = targets
+
             glbContainer.addChildNode(rig.root)
             fallbackNode.isHidden = true
 
@@ -255,6 +275,15 @@ final class TowerRig {
                 barrelNode.addChildNode(gFlash)
                 self.glbMuzzleFlash = gFlash
             }
+        } else {
+            var fbTargets: [(geom: SCNGeometry, originalMaterials: [SCNMaterial])] = []
+            fallbackNode.enumerateChildNodes { child, _ in
+                if child === flash { return }
+                if let g = child.geometry {
+                    fbTargets.append((g, g.materials))
+                }
+            }
+            self.fallbackFlashTargets = fbTargets
         }
 
         // Destroyed Rubble Group
@@ -266,22 +295,30 @@ final class TowerRig {
         rootNode.addChildNode(rubbleNode)
     }
 
+    @discardableResult
     func update(
         tower: TowerSnapshot,
         dt: Double,
         timeSec: Double,
         onSmoke: ((SCNVector3) -> Void)?
-    ) {
-        if tower.hp < lastHp {
+    ) -> Bool {
+        let justDestroyed = !wasDestroyed && tower.destroyed
+        wasDestroyed = tower.destroyed
+
+        if tower.hp < lastHp && !tower.destroyed {
             recoil = 1.0
+            hitFlashTimer = 0.08
         }
         lastHp = tower.hp
         trailHp += (tower.hp - trailHp) * (1.0 - exp(-4.5 * dt))
         recoil = max(0.0, recoil - dt * 5.0)
+        hitFlashTimer = max(0.0, hitFlashTimer - dt)
+
+        setHitFlashing(hitFlashTimer > 0 && !tower.destroyed)
 
         intactNode.isHidden = tower.destroyed
         rubbleNode.isHidden = !tower.destroyed
-        guard !tower.destroyed else { return }
+        guard !tower.destroyed else { return justDestroyed }
 
         let shake = recoil * 0.06
         intactNode.position = SCNVector3(
@@ -352,6 +389,21 @@ final class TowerRig {
                     rootNode.position.z + CGFloat(Double.random(in: -0.31...0.31))
                 )
                 onSmoke(smokePos)
+            }
+        }
+        return justDestroyed
+    }
+
+    private func setHitFlashing(_ active: Bool) {
+        guard active != isHitFlashing else { return }
+        isHitFlashing = active
+        if !glbFlashTargets.isEmpty {
+            for t in glbFlashTargets {
+                t.node.geometry = active ? t.flash : t.original
+            }
+        } else {
+            for t in fallbackFlashTargets {
+                t.geom.materials = active ? [materials.hitFlashMaterial] : t.originalMaterials
             }
         }
     }
@@ -460,6 +512,9 @@ final class UnitRig {
     private var chargeAura: SCNNode?
     private var stunRing: SCNNode?
     private var teslaArcs: [SCNNode] = []
+    private let materials: MaterialBank
+    private var glbFlashTargets: [(node: SCNNode, original: SCNGeometry, flash: SCNGeometry)] = []
+    private var fallbackFlashTargets: [(geom: SCNGeometry, originalMaterials: [SCNMaterial])] = []
 
     let kind: UnitKind
     let owner: Side
@@ -472,6 +527,7 @@ final class UnitRig {
     private(set) var trailHp: Double
     private var walkPhase: Double = Double.random(in: 0...(Double.pi * 2.0))
     private var hitFlash: Double = 0.0
+    private var isHitFlashing: Bool = false
 
     init(
         unit: UnitSnapshot,
@@ -479,6 +535,7 @@ final class UnitRig {
         glbLibrary: GLBModelLibrary,
         materials: MaterialBank
     ) {
+        self.materials = materials
         self.kind = unit.kind
         self.owner = unit.owner
         self.isMine = isMine
@@ -574,10 +631,48 @@ final class UnitRig {
         // Attach GLB model if available
         if let rig = glbLibrary.instantiate(modelId: unit.kind.rawValue, isMine: isMine) {
             self.glbRig = rig
+            var targets: [(node: SCNNode, original: SCNGeometry, flash: SCNGeometry)] = []
+            if let g = rig.root.geometry {
+                targets.append((rig.root, g, glbLibrary.hitFlashGeometry(for: g, flashMaterial: materials.hitFlashMaterial)))
+            }
+            rig.root.enumerateChildNodes { child, _ in
+                if let g = child.geometry {
+                    targets.append((child, g, glbLibrary.hitFlashGeometry(for: g, flashMaterial: materials.hitFlashMaterial)))
+                }
+            }
+            self.glbFlashTargets = targets
+
             bodyGroup.addChildNode(rig.root)
             proceduralGroup.isHidden = true
             if unit.kind == .campusTesla || unit.kind == .buyiKennel {
                 bodyGroup.eulerAngles.y = CGFloat(unit.owner == 0 ? Double.pi : 0.0)
+            }
+        } else {
+            var fbTargets: [(geom: SCNGeometry, originalMaterials: [SCNMaterial])] = []
+            proceduralGroup.enumerateChildNodes { child, _ in
+                if let g = child.geometry {
+                    fbTargets.append((g, g.materials))
+                }
+            }
+            self.fallbackFlashTargets = fbTargets
+        }
+    }
+
+    func clearHitFlash() {
+        hitFlash = 0.0
+        setHitFlashing(false)
+    }
+
+    private func setHitFlashing(_ active: Bool) {
+        guard active != isHitFlashing else { return }
+        isHitFlashing = active
+        if !glbFlashTargets.isEmpty {
+            for t in glbFlashTargets {
+                t.node.geometry = active ? t.flash : t.original
+            }
+        } else {
+            for t in fallbackFlashTargets {
+                t.geom.materials = active ? [materials.hitFlashMaterial] : t.originalMaterials
             }
         }
     }
@@ -597,11 +692,12 @@ final class UnitRig {
         }
 
         if unit.hp < lastHp {
-            hitFlash = 0.1
+            hitFlash = 0.08
         }
         lastHp = unit.hp
         trailHp += (unit.hp - trailHp) * (1.0 - exp(-5.0 * dt))
         hitFlash = max(0.0, hitFlash - dt)
+        setHitFlashing(hitFlash > 0)
 
         // Exact terrain height conformance (bridges 0.21..0.38, walkways 0.048, grass 0.042)
         let groundY = GameConstants.getTerrainHeight(wx: visX, wy: visY)
@@ -1345,12 +1441,24 @@ final class ParticleAndWaveSystem {
     private let materials: MaterialBank
     private var particles: [ParticleSlot] = []
     private var waves: [ShockwaveSlot] = []
-    private let maxParticles = 180
+    private var maxParticles: Int = 180
     private let maxWaves = 28
 
     init(parentNode: SCNNode, materials: MaterialBank) {
         self.parentNode = parentNode
         self.materials = materials
+    }
+
+    func setMaxParticles(_ limit: Int) {
+        maxParticles = max(20, limit)
+        var activeCount = 0
+        for p in particles where p.active {
+            activeCount += 1
+            if activeCount > maxParticles {
+                p.active = false
+                p.node.isHidden = true
+            }
+        }
     }
 
     func reset() {
@@ -1453,11 +1561,20 @@ final class ParticleAndWaveSystem {
     }
 
     private func acquireParticle(material: SCNMaterial) -> ParticleSlot? {
-        for slot in particles where !slot.active {
+        var activeCount = 0
+        var freeSlot: ParticleSlot?
+        for slot in particles {
+            if slot.active {
+                activeCount += 1
+            } else if freeSlot == nil {
+                freeSlot = slot
+            }
+        }
+        guard activeCount < maxParticles else { return nil }
+        if let slot = freeSlot {
             slot.box.materials = [material]
             return slot
         }
-        guard particles.count < maxParticles else { return nil }
         let box = SCNBox(width: 1.0, height: 1.0, length: 1.0, chamferRadius: 0)
         box.materials = [material]
         let node = SCNNode(geometry: box)

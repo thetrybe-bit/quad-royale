@@ -43,6 +43,9 @@ target_link_libraries(QuadRoyale PRIVATE
   ole32
   winhttp
   winmm
+  mfplat
+  mfreadwrite
+  mfuuid
   shell32
   user32
   gdi32

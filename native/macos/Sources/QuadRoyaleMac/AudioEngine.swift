@@ -88,6 +88,7 @@ final class AudioEngine {
     private var bufLose: AVAudioPCMBuffer?
     private var bufTowerFire: AVAudioPCMBuffer?
     private var bufTowerHit: AVAudioPCMBuffer?
+    private var bufCountdownTick: AVAudioPCMBuffer?
 
     private(set) var isMuted: Bool = false
 
@@ -235,6 +236,10 @@ final class AudioEngine {
 
     func playCrown() {
         playSynthBuffer(bufCrown, volume: 0.68, pan: 0.0, cooldownKey: "crown", cooldownMs: 120)
+    }
+
+    func playCountdownTick() {
+        playSynthBuffer(bufCountdownTick, volume: 0.42, pan: 0.0, cooldownKey: "countdown_tick", cooldownMs: 250)
     }
 
     func playEnd(win: Bool) {
@@ -522,6 +527,12 @@ final class AudioEngine {
             let thud = sin(2.0 * .pi * (140.0 * exp(-t * 8.0)) * t) * 0.75
             let grit = Double.random(in: -1.0...1.0) * 0.28 * exp(-t * 35.0)
             return Float((thud + grit) * env * 0.75)
+        }
+
+        bufCountdownTick = synthesize(duration: 0.09) { t, _ in
+            let env = exp(-t * 42.0) * min(1.0, t / 0.003)
+            let ping = sin(2.0 * .pi * 1046.5 * t) * 0.7 + sin(2.0 * .pi * 1568.0 * t) * 0.3
+            return Float(ping * env * 0.65)
         }
     }
 

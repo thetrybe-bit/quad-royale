@@ -3,11 +3,13 @@ param(
   [ValidateSet('Release', 'Debug')]
   [string]$Config = 'Release',
   [switch]$Clean,
-  [switch]$SmokeTest
+  [switch]$SmokeTest,
+  [switch]$Package
 )
 
 $ErrorActionPreference = 'Stop'
 $scriptDir = Split-Path -Parent $MyInvocation.MyCommand.Path
+$repoRoot = Split-Path -Parent (Split-Path -Parent $scriptDir)
 $buildDir = Join-Path $scriptDir 'build'
 
 if ($Clean -and (Test-Path $buildDir)) {
@@ -76,4 +78,25 @@ if ($SmokeTest) {
   if ($LASTEXITCODE -ne 0) {
     throw "Smoke test failed with exit code $LASTEXITCODE"
   }
+}
+
+if ($Package) {
+  $portableDir = Join-Path $buildDir 'QuadRoyale-Portable'
+  if (Test-Path $portableDir) {
+    Remove-Item -Recurse -Force $portableDir
+  }
+  New-Item -ItemType Directory -Path $portableDir | Out-Null
+  Copy-Item -Path $exePath -Destination (Join-Path $portableDir 'QuadRoyale.exe')
+
+  $publicSrc = Join-Path $repoRoot 'public'
+  if (-not (Test-Path $publicSrc)) {
+    throw "public/ assets directory not found at $publicSrc"
+  }
+  Copy-Item -Path $publicSrc -Destination (Join-Path $portableDir 'public') -Recurse
+
+  $launcher = "@echo off`r`ncd /d `"%~dp0`"`r`nstart `"`" `"%~dp0QuadRoyale.exe`" --assets `"%~dp0public`" %*`r`n"
+  Set-Content -Path (Join-Path $portableDir 'Launch-QuadRoyale.bat') -Value $launcher -Encoding ASCII
+
+  $totalMb = [Math]::Round(((Get-ChildItem -Path $portableDir -Recurse -File | Measure-Object -Property Length -Sum).Sum) / 1MB, 2)
+  Write-Host "[build.ps1] Portable bundle created -> $portableDir ($totalMb MB)"
 }

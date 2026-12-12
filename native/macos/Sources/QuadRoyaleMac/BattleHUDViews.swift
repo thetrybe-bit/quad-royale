@@ -1,6 +1,16 @@
 import AppKit
+import CoreGraphics
 import Foundation
 import QuartzCore
+
+private func makeCenteredScaleTransform(scale: CGFloat, bounds: CGRect) -> CATransform3D {
+    let cx = bounds.midX
+    let cy = bounds.midY
+    var t = CATransform3DMakeTranslation(cx, cy, 0.0)
+    t = CATransform3DScale(t, scale, scale, 1.0)
+    t = CATransform3DTranslate(t, -cx, -cy, 0.0)
+    return t
+}
 
 // MARK: - Battle Top HUD Bar (Mute, Bot ∞ Toggle, Leave, Blue/Red Crowns, Timer & Phase Pill)
 
@@ -143,6 +153,37 @@ final class BattleTopBarView: NSView {
         infiniteBtn.isHidden = (mode != .bot)
     }
 
+    func applyGlassBlur(_ enabled: Bool) {
+        leftPill.layer?.backgroundColor = NSColor(hex: 0x0B1120, alpha: enabled ? 0.80 : 0.97).cgColor
+        centerPill.layer?.backgroundColor = NSColor(hex: 0x0B1120, alpha: enabled ? 0.84 : 0.98).cgColor
+    }
+
+    /// Converts the blue (mine) or red (enemy) crown counter center into the target view's coordinate space
+    func crownAnchorInView(_ targetView: NSView, isMine: Bool) -> CGPoint {
+        let lbl = isMine ? blueCrownLabel : redCrownLabel
+        let centerInLabel = NSPoint(x: lbl.bounds.midX, y: lbl.bounds.midY)
+        return targetView.convert(centerInLabel, from: lbl)
+    }
+
+    /// Brief Clash Royale-style scale pop on the scoreboard crown counter when a flying crown lands
+    func popCrownScore(isMine: Bool) {
+        let lbl = isMine ? blueCrownLabel : redCrownLabel
+        lbl.wantsLayer = true
+        guard let layer = lbl.layer else { return }
+        let b = lbl.bounds
+        let anim = CAKeyframeAnimation(keyPath: "transform")
+        anim.values = [
+            NSValue(caTransform3D: CATransform3DIdentity),
+            NSValue(caTransform3D: makeCenteredScaleTransform(scale: 1.38, bounds: b)),
+            NSValue(caTransform3D: makeCenteredScaleTransform(scale: 0.96, bounds: b)),
+            NSValue(caTransform3D: CATransform3DIdentity)
+        ]
+        anim.keyTimes = [0.0, 0.38, 0.72, 1.0]
+        anim.duration = 0.28
+        anim.timingFunction = CAMediaTimingFunction(name: .easeOut)
+        layer.add(anim, forKey: "crownScorePop")
+    }
+
     func update(snapshot: GameStateSnapshot) {
         let secs = max(0, Int(ceil(snapshot.timeRemaining)))
         let m = secs / 60
@@ -198,7 +239,10 @@ final class HandCardSlotView: NSView {
     private let keyBadge = NSTextField(labelWithString: "")
     private let nameLabel = NSTextField(labelWithString: "")
     private let tagLabel = NSTextField(labelWithString: "")
-    private let dimOverlay = NSView()
+    private let pourCurtainView = NSView()
+    private let pourEdgeLine = NSView()
+    private var pourCurtainHeightConstraint: NSLayoutConstraint?
+    private var lastCurtainRatio: Double = 1.0
 
     private(set) var currentCardId: CardId?
     private var isAffordable: Bool = false
@@ -265,11 +309,19 @@ final class HandCardSlotView: NSView {
         tagLabel.alignment = .center
         addSubview(tagLabel)
 
-        dimOverlay.translatesAutoresizingMaskIntoConstraints = false
-        dimOverlay.wantsLayer = true
-        dimOverlay.layer?.backgroundColor = NSColor(hex: 0x050810, alpha: 0.56).cgColor
-        dimOverlay.isHidden = true
-        addSubview(dimOverlay)
+        pourCurtainView.translatesAutoresizingMaskIntoConstraints = false
+        pourCurtainView.wantsLayer = true
+        pourCurtainView.layer?.backgroundColor = NSColor(hex: 0x050812, alpha: 0.62).cgColor
+        pourCurtainView.isHidden = true
+        addSubview(pourCurtainView)
+
+        pourEdgeLine.translatesAutoresizingMaskIntoConstraints = false
+        pourEdgeLine.wantsLayer = true
+        pourEdgeLine.layer?.backgroundColor = NSColor(hex: 0xD946EF, alpha: 0.92).cgColor
+        pourCurtainView.addSubview(pourEdgeLine)
+
+        let curtainH = pourCurtainView.heightAnchor.constraint(equalTo: heightAnchor, multiplier: 1.0)
+        self.pourCurtainHeightConstraint = curtainH
 
         NSLayoutConstraint.activate([
             imageView.topAnchor.constraint(equalTo: topAnchor, constant: 5),
@@ -295,25 +347,52 @@ final class HandCardSlotView: NSView {
             tagLabel.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 3),
             tagLabel.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -3),
 
-            dimOverlay.topAnchor.constraint(equalTo: topAnchor),
-            dimOverlay.leadingAnchor.constraint(equalTo: leadingAnchor),
-            dimOverlay.trailingAnchor.constraint(equalTo: trailingAnchor),
-            dimOverlay.bottomAnchor.constraint(equalTo: bottomAnchor)
+            pourCurtainView.topAnchor.constraint(equalTo: topAnchor),
+            pourCurtainView.leadingAnchor.constraint(equalTo: leadingAnchor),
+            pourCurtainView.trailingAnchor.constraint(equalTo: trailingAnchor),
+            curtainH,
+
+            pourEdgeLine.leadingAnchor.constraint(equalTo: pourCurtainView.leadingAnchor),
+            pourEdgeLine.trailingAnchor.constraint(equalTo: pourCurtainView.trailingAnchor),
+            pourEdgeLine.bottomAnchor.constraint(equalTo: pourCurtainView.bottomAnchor),
+            pourEdgeLine.heightAnchor.constraint(equalToConstant: 2.0)
         ])
     }
 
-    func update(cardId: CardId, image: NSImage, affordable: Bool, selected: Bool) {
+    func update(cardId: CardId, image: NSImage, elixir: Double, isInfinite: Bool, selected: Bool) {
         let card = CardCatalog.card(for: cardId)
-        if currentCardId != cardId {
+        let cardChanged = (currentCardId != cardId)
+        if cardChanged {
             currentCardId = cardId
             imageView.image = image
             costBadge.stringValue = "\(card.cost)"
             nameLabel.stringValue = card.name
             tagLabel.stringValue = card.miniTag
         }
+
+        let costDouble = max(1.0, Double(card.cost))
+        let affordable = isInfinite || (elixir + 1e-4 >= costDouble)
+        let becameAffordable = (!cardChanged && !isAffordable && affordable)
         isAffordable = affordable
         isSelected = selected
-        dimOverlay.isHidden = affordable
+
+        if affordable {
+            pourCurtainView.isHidden = true
+        } else {
+            pourCurtainView.isHidden = false
+            // Recede top-down as elixir pours in bottom-to-top
+            let missingRatio = max(0.02, min(1.0, 1.0 - (elixir / costDouble)))
+            if abs(missingRatio - lastCurtainRatio) > 0.005 {
+                lastCurtainRatio = missingRatio
+                pourCurtainHeightConstraint?.isActive = false
+                let nextC = pourCurtainView.heightAnchor.constraint(
+                    equalTo: heightAnchor,
+                    multiplier: CGFloat(missingRatio)
+                )
+                nextC.isActive = true
+                pourCurtainHeightConstraint = nextC
+            }
+        }
 
         if selected {
             layer?.borderWidth = 2.5
@@ -328,6 +407,31 @@ final class HandCardSlotView: NSView {
             layer?.borderColor = NSColor(white: 1.0, alpha: 0.14).cgColor
             layer?.backgroundColor = NSColor(hex: 0x0F172A, alpha: 0.85).cgColor
         }
+
+        if becameAffordable {
+            playReadyBounce()
+        }
+    }
+
+    private func playReadyBounce() {
+        guard let layer else { return }
+        let b = bounds
+        let scaleAnim = CAKeyframeAnimation(keyPath: "transform")
+        scaleAnim.values = [
+            NSValue(caTransform3D: CATransform3DIdentity),
+            NSValue(caTransform3D: makeCenteredScaleTransform(scale: 1.08, bounds: b)),
+            NSValue(caTransform3D: CATransform3DIdentity)
+        ]
+        scaleAnim.keyTimes = [0.0, 0.45, 1.0]
+        scaleAnim.duration = 0.22
+        scaleAnim.timingFunction = CAMediaTimingFunction(name: .easeOut)
+        layer.add(scaleAnim, forKey: "cardReadyBounce")
+
+        let glowAnim = CABasicAnimation(keyPath: "borderColor")
+        glowAnim.fromValue = NSColor(hex: 0xF0ABFC).cgColor
+        glowAnim.toValue = layer.borderColor
+        glowAnim.duration = 0.34
+        layer.add(glowAnim, forKey: "cardReadyGlow")
     }
 
     override func mouseDown(with event: NSEvent) {
@@ -391,6 +495,10 @@ final class BattleBottomBarView: NSView {
 
     func dockRectInWindow() -> NSRect {
         dockCard.convert(dockCard.bounds, to: nil)
+    }
+
+    func applyGlassBlur(_ enabled: Bool) {
+        dockCard.layer?.backgroundColor = NSColor(hex: 0x0B1120, alpha: enabled ? 0.86 : 0.98).cgColor
     }
 
     private func setupViews() {
@@ -556,12 +664,11 @@ final class BattleBottomBarView: NSView {
         for idx in 0..<4 {
             guard idx < snapshot.hand.count else { continue }
             let cid = snapshot.hand[idx]
-            let card = CardCatalog.card(for: cid)
-            let affordable = isInf || (snapshot.elixir + 1e-4 >= Double(card.cost))
             handSlotViews[idx].update(
                 cardId: cid,
                 image: assets.cardImage(for: cid),
-                affordable: affordable,
+                elixir: snapshot.elixir,
+                isInfinite: isInf,
                 selected: selectedSlot == idx
             )
         }
@@ -1019,4 +1126,380 @@ final class SandboxPreviewBarView: NSView {
 
     @objc private func handleReset() { onResetCamera?() }
     @objc private func handleExit() { onExit?() }
+}
+
+// MARK: - Clash Royale Battle Feel Overlays (Overtime Border, 10..1 Countdown, Flying Crowns, Red Wi-Fi)
+
+@MainActor
+final class OvertimeBorderView: NSView {
+    private var active: Bool = false
+
+    override init(frame frameRect: NSRect) {
+        super.init(frame: frameRect)
+        wantsLayer = true
+        layer?.borderWidth = 5.0
+        layer?.borderColor = NSColor(hex: 0xFACC15, alpha: 0.9).cgColor
+        layer?.shadowColor = NSColor(hex: 0xF59E0B).cgColor
+        layer?.shadowRadius = 14.0
+        layer?.shadowOpacity = 0.85
+        layer?.shadowOffset = .zero
+        isHidden = true
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) {
+        fatalError("init(coder:) has not been implemented")
+    }
+
+    override func hitTest(_ point: NSPoint) -> NSView? { nil }
+
+    func setActive(_ nextActive: Bool) {
+        guard nextActive != active else { return }
+        active = nextActive
+        if active {
+            isHidden = false
+            let pulse = CABasicAnimation(keyPath: "opacity")
+            pulse.fromValue = 0.35
+            pulse.toValue = 0.96
+            pulse.duration = 0.68
+            pulse.autoreverses = true
+            pulse.repeatCount = .infinity
+            pulse.timingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
+            layer?.add(pulse, forKey: "overtimeGoldenPulse")
+        } else {
+            layer?.removeAnimation(forKey: "overtimeGoldenPulse")
+            isHidden = true
+        }
+    }
+}
+
+@MainActor
+final class FinalCountdownView: NSView {
+    private let numberLabel = NSTextField(labelWithString: "")
+    private let subLabel = NSTextField(labelWithString: "")
+    private var triggerSeq: Int = 0
+
+    override init(frame frameRect: NSRect) {
+        super.init(frame: frameRect)
+        wantsLayer = true
+        isHidden = true
+
+        numberLabel.translatesAutoresizingMaskIntoConstraints = false
+        numberLabel.font = NSFont.monospacedDigitSystemFont(ofSize: 82.0, weight: .heavy)
+        numberLabel.textColor = NSColor(hex: 0xFEF08A)
+        numberLabel.alignment = .center
+        numberLabel.wantsLayer = true
+        numberLabel.shadow = {
+            let s = NSShadow()
+            s.shadowColor = NSColor(white: 0.0, alpha: 0.78)
+            s.shadowBlurRadius = 10.0
+            s.shadowOffset = NSSize(width: 0, height: -2)
+            return s
+        }()
+        addSubview(numberLabel)
+
+        subLabel.translatesAutoresizingMaskIntoConstraints = false
+        subLabel.font = NSFont.systemFont(ofSize: 13.0, weight: .heavy)
+        subLabel.textColor = NSColor(hex: 0xFDE68A)
+        subLabel.alignment = .center
+        addSubview(subLabel)
+
+        NSLayoutConstraint.activate([
+            numberLabel.centerXAnchor.constraint(equalTo: centerXAnchor),
+            numberLabel.centerYAnchor.constraint(equalTo: centerYAnchor, constant: -24),
+            subLabel.topAnchor.constraint(equalTo: numberLabel.bottomAnchor, constant: -4),
+            subLabel.centerXAnchor.constraint(equalTo: centerXAnchor)
+        ])
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) {
+        fatalError("init(coder:) has not been implemented")
+    }
+
+    override func hitTest(_ point: NSPoint) -> NSView? { nil }
+
+    func trigger(number: Int, isOvertime: Bool) {
+        triggerSeq += 1
+        let mySeq = triggerSeq
+        numberLabel.stringValue = "\(number)"
+        numberLabel.textColor = (number <= 3) ? NSColor(hex: 0xFF453A) : NSColor(hex: 0xFEF08A)
+        subLabel.stringValue = isOvertime ? "加时赛倒计时" : "常规赛最后倒计时"
+        subLabel.textColor = (number <= 3) ? NSColor(hex: 0xFCA5A5) : NSColor(hex: 0xFDE68A)
+        isHidden = false
+        layoutSubtreeIfNeeded()
+
+        if let lblLayer = numberLabel.layer {
+            lblLayer.removeAllAnimations()
+            let b = numberLabel.bounds
+            let scaleAnim = CAKeyframeAnimation(keyPath: "transform")
+            scaleAnim.values = [
+                NSValue(caTransform3D: makeCenteredScaleTransform(scale: 0.52, bounds: b)),
+                NSValue(caTransform3D: makeCenteredScaleTransform(scale: 1.18, bounds: b)),
+                NSValue(caTransform3D: CATransform3DIdentity)
+            ]
+            scaleAnim.keyTimes = [0.0, 0.34, 1.0]
+            scaleAnim.duration = 0.42
+            scaleAnim.timingFunction = CAMediaTimingFunction(name: .easeOut)
+            lblLayer.add(scaleAnim, forKey: "countdownScale")
+
+            let fadeAnim = CAKeyframeAnimation(keyPath: "opacity")
+            fadeAnim.values = [0.0, 1.0, 0.92, 0.0]
+            fadeAnim.keyTimes = [0.0, 0.14, 0.72, 1.0]
+            fadeAnim.duration = 0.92
+            fadeAnim.fillMode = .forwards
+            fadeAnim.isRemovedOnCompletion = false
+            lblLayer.add(fadeAnim, forKey: "countdownFade")
+        }
+
+        Task { @MainActor [weak self] in
+            try? await Task.sleep(nanoseconds: 930_000_000)
+            guard let self, self.triggerSeq == mySeq else { return }
+            self.isHidden = true
+        }
+    }
+
+    func reset() {
+        triggerSeq += 1
+        numberLabel.layer?.removeAllAnimations()
+        isHidden = true
+    }
+}
+
+@MainActor
+final class FlyingCrownOverlayView: NSView {
+    private var activeLayers: [Int: CALayer] = [:]
+    private var nextToken: Int = 0
+
+    override var isFlipped: Bool { true }
+
+    override init(frame frameRect: NSRect) {
+        super.init(frame: frameRect)
+        wantsLayer = true
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) {
+        fatalError("init(coder:) has not been implemented")
+    }
+
+    override func hitTest(_ point: NSPoint) -> NSView? { nil }
+
+    func launch(
+        from startPt: CGPoint,
+        to endPt: CGPoint,
+        isMine: Bool,
+        onLanded: @escaping @MainActor () -> Void
+    ) {
+        guard let rootLayer = self.layer else {
+            onLanded()
+            return
+        }
+
+        nextToken += 1
+        let token = nextToken
+
+        let badge = CALayer()
+        badge.bounds = CGRect(x: 0, y: 0, width: 44, height: 44)
+        badge.anchorPoint = CGPoint(x: 0.5, y: 0.5)
+        badge.position = startPt
+        badge.cornerRadius = 22.0
+        badge.backgroundColor = NSColor(hex: isMine ? 0x1D4ED8 : 0xB91C1C, alpha: 0.92).cgColor
+        badge.borderWidth = 2.0
+        badge.borderColor = NSColor(hex: 0xFACC15, alpha: 0.95).cgColor
+        badge.shadowColor = NSColor(hex: 0xFACC15).cgColor
+        badge.shadowRadius = 10.0
+        badge.shadowOpacity = 0.85
+        badge.shadowOffset = .zero
+
+        let textLayer = CATextLayer()
+        textLayer.string = "👑"
+        textLayer.fontSize = 24.0
+        textLayer.alignmentMode = .center
+        textLayer.contentsScale = window?.backingScaleFactor ?? NSScreen.main?.backingScaleFactor ?? 2.0
+        textLayer.frame = CGRect(x: 0, y: 6, width: 44, height: 32)
+        badge.addSublayer(textLayer)
+
+        rootLayer.addSublayer(badge)
+        activeLayers[token] = badge
+
+        let path = CGMutablePath()
+        path.move(to: startPt)
+        let midX = (startPt.x + endPt.x) * 0.5 + (isMine ? -48.0 : 48.0)
+        let ctrlY = min(startPt.y, endPt.y) - 64.0
+        path.addQuadCurve(to: endPt, control: CGPoint(x: midX, y: ctrlY))
+
+        let posAnim = CAKeyframeAnimation(keyPath: "position")
+        posAnim.path = path
+        posAnim.calculationMode = .paced
+
+        let scaleAnim = CAKeyframeAnimation(keyPath: "transform.scale")
+        scaleAnim.values = [0.55, 1.35, 1.1, 0.72]
+        scaleAnim.keyTimes = [0.0, 0.28, 0.68, 1.0]
+
+        let rotAnim = CAKeyframeAnimation(keyPath: "transform.rotation.z")
+        rotAnim.values = [-0.24, 0.16, 0.0]
+        rotAnim.keyTimes = [0.0, 0.5, 1.0]
+
+        let group = CAAnimationGroup()
+        group.animations = [posAnim, scaleAnim, rotAnim]
+        group.duration = 0.72
+        group.timingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
+        group.fillMode = .forwards
+        group.isRemovedOnCompletion = false
+        badge.add(group, forKey: "flyCrown")
+
+        Task { @MainActor [weak self] in
+            try? await Task.sleep(nanoseconds: 730_000_000)
+            guard let self, let layer = self.activeLayers.removeValue(forKey: token) else { return }
+            layer.removeFromSuperlayer()
+            onLanded()
+        }
+    }
+
+    func clearAll() {
+        for layer in activeLayers.values {
+            layer.removeAllAnimations()
+            layer.removeFromSuperlayer()
+        }
+        activeLayers.removeAll()
+    }
+}
+
+@MainActor
+private final class WifiSlashIconView: NSView {
+    override init(frame frameRect: NSRect) {
+        super.init(frame: frameRect)
+        wantsLayer = true
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) {
+        fatalError("init(coder:) has not been implemented")
+    }
+
+    override func draw(_ dirtyRect: NSRect) {
+        guard let ctx = NSGraphicsContext.current?.cgContext else { return }
+        ctx.clear(dirtyRect)
+
+        let w = bounds.width
+        let h = bounds.height
+        let center = CGPoint(x: w * 0.5, y: h * 0.24)
+        let redColor = NSColor(hex: 0xEF4444).cgColor
+
+        ctx.saveGState()
+        ctx.setStrokeColor(redColor)
+        ctx.setLineCap(.round)
+        ctx.setLineWidth(3.2)
+
+        // 3 concentric Wi-Fi arcs opening upward (AppKit non-flipped: +pi/2 is up)
+        let radii: [CGFloat] = [w * 0.19, w * 0.31, w * 0.43]
+        for r in radii {
+            ctx.beginPath()
+            ctx.addArc(
+                center: center,
+                radius: r,
+                startAngle: CGFloat.pi * 0.25,
+                endAngle: CGFloat.pi * 0.75,
+                clockwise: false
+            )
+            ctx.strokePath()
+        }
+
+        // Base signal dot
+        ctx.setFillColor(redColor)
+        ctx.fillEllipse(in: CGRect(x: center.x - 3.2, y: center.y - 3.2, width: 6.4, height: 6.4))
+
+        // Bold diagonal slash indicating connection lost
+        ctx.setStrokeColor(NSColor(hex: 0x0B1120).cgColor)
+        ctx.setLineWidth(6.0)
+        ctx.beginPath()
+        ctx.move(to: CGPoint(x: w * 0.16, y: h * 0.16))
+        ctx.addLine(to: CGPoint(x: w * 0.84, y: h * 0.84))
+        ctx.strokePath()
+
+        ctx.setStrokeColor(NSColor(hex: 0xFCA5A5).cgColor)
+        ctx.setLineWidth(2.8)
+        ctx.beginPath()
+        ctx.move(to: CGPoint(x: w * 0.16, y: h * 0.16))
+        ctx.addLine(to: CGPoint(x: w * 0.84, y: h * 0.84))
+        ctx.strokePath()
+
+        ctx.restoreGState()
+    }
+}
+
+@MainActor
+final class DisconnectWifiView: NSView {
+    private let card = NSView()
+    private let wifiIcon = WifiSlashIconView(frame: .zero)
+    private let statusLabel = NSTextField(labelWithString: "连接中断 · 正在重连...")
+
+    override init(frame frameRect: NSRect) {
+        super.init(frame: frameRect)
+        wantsLayer = true
+        isHidden = true
+
+        card.translatesAutoresizingMaskIntoConstraints = false
+        card.wantsLayer = true
+        card.layer?.backgroundColor = NSColor(hex: 0x0B1120, alpha: 0.88).cgColor
+        card.layer?.cornerRadius = 16.0
+        card.layer?.borderWidth = 1.6
+        card.layer?.borderColor = NSColor(hex: 0xEF4444, alpha: 0.82).cgColor
+        addSubview(card)
+
+        wifiIcon.translatesAutoresizingMaskIntoConstraints = false
+        card.addSubview(wifiIcon)
+
+        statusLabel.translatesAutoresizingMaskIntoConstraints = false
+        statusLabel.font = NSFont.systemFont(ofSize: 13.0, weight: .bold)
+        statusLabel.textColor = NSColor(hex: 0xFECACA)
+        statusLabel.alignment = .center
+        card.addSubview(statusLabel)
+
+        NSLayoutConstraint.activate([
+            card.centerXAnchor.constraint(equalTo: centerXAnchor),
+            card.centerYAnchor.constraint(equalTo: centerYAnchor, constant: -16),
+            card.widthAnchor.constraint(greaterThanOrEqualToConstant: 210),
+
+            wifiIcon.topAnchor.constraint(equalTo: card.topAnchor, constant: 12),
+            wifiIcon.centerXAnchor.constraint(equalTo: card.centerXAnchor),
+            wifiIcon.widthAnchor.constraint(equalToConstant: 46),
+            wifiIcon.heightAnchor.constraint(equalToConstant: 42),
+
+            statusLabel.topAnchor.constraint(equalTo: wifiIcon.bottomAnchor, constant: 6),
+            statusLabel.leadingAnchor.constraint(equalTo: card.leadingAnchor, constant: 18),
+            statusLabel.trailingAnchor.constraint(equalTo: card.trailingAnchor, constant: -18),
+            statusLabel.bottomAnchor.constraint(equalTo: card.bottomAnchor, constant: -12)
+        ])
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) {
+        fatalError("init(coder:) has not been implemented")
+    }
+
+    override func hitTest(_ point: NSPoint) -> NSView? { nil }
+
+    func show(attempt: Int) {
+        statusLabel.stringValue = attempt > 0
+            ? "连接中断 · 重连中 (第 \(attempt) 次)"
+            : "连接中断 · 正在重连..."
+        if isHidden {
+            isHidden = false
+            let blink = CABasicAnimation(keyPath: "opacity")
+            blink.fromValue = 0.35
+            blink.toValue = 1.0
+            blink.duration = 0.62
+            blink.autoreverses = true
+            blink.repeatCount = .infinity
+            blink.timingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
+            wifiIcon.layer?.add(blink, forKey: "wifiRedFlash")
+        }
+    }
+
+    func hide() {
+        wifiIcon.layer?.removeAnimation(forKey: "wifiRedFlash")
+        isHidden = true
+    }
 }

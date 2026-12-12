@@ -926,7 +926,7 @@ enum ServerMessage: Decodable {
     }
 }
 
-// MARK: - Server /api/info Response
+// MARK: - Server /api/info & /api/replays Responses
 
 struct ServerInfoResponse: Decodable {
     let port: Int
@@ -934,6 +934,27 @@ struct ServerInfoResponse: Decodable {
     let lanUrls: [String]?
     let activeRooms: Int?
     let onlinePlayers: Int?
+}
+
+struct ReplaySummary: Decodable {
+    let replayVersion: Int
+    let id: String
+    let seed: Int
+    let mode: MatchMode
+    let botDifficulty: BotDifficulty?
+    let startedAt: String
+    let endedAt: String
+    let durationTicks: Int
+    let winner: MatchWinner
+    let winReason: String
+    let crowns: [Int]
+    let deck0: [CardId]
+    let deck1: [CardId]
+    let actionCount: Int
+}
+
+struct ReplaysListResponse: Decodable {
+    let replays: [ReplaySummary]
 }
 
 // MARK: - Static Card / Unit / Trap / Spell Stats (1:1 with shared/cards.ts)

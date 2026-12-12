@@ -243,6 +243,7 @@ final class GLBModelLibrary {
     private var parsedCache: [String: ParsedGLB] = [:]
     private var failedIds: Set<String> = []
     private var templateCache: [TemplateKey: SCNNode] = [:]
+    private var flashGeometryCache: [ObjectIdentifier: SCNGeometry] = [:]
 
     init(assets: AssetRepository) {
         self.assets = assets
@@ -287,6 +288,21 @@ final class GLBModelLibrary {
         let rig = bindStandardJoints(root: root)
         rig.instanceMaterials = ownedMats
         return rig
+    }
+
+    /// Returns a cached shallow SCNGeometry copy bound to the single shared hit-flash material.
+    /// Shares GPU vertex/index buffers with the template geometry (zero material cloning, zero per-hit allocation).
+    func hitFlashGeometry(for original: SCNGeometry, flashMaterial: SCNMaterial) -> SCNGeometry {
+        let key = ObjectIdentifier(original)
+        if let cached = flashGeometryCache[key] {
+            return cached
+        }
+        if let shallowCopy = original.copy() as? SCNGeometry {
+            shallowCopy.materials = [flashMaterial]
+            flashGeometryCache[key] = shallowCopy
+            return shallowCopy
+        }
+        return original
     }
 
     // MARK: - Template Building & Caching

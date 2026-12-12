@@ -49,8 +49,15 @@ struct ProjectedCallout {
     let scale: CGFloat
 }
 
+struct ProjectedDeployClock {
+    let center: CGPoint
+    let progress: CGFloat // Remaining deploy fraction 1.0 -> 0.0
+    let isMine: Bool
+}
+
 struct ArenaOverlayFrameData {
     var hpBars: [ProjectedHpBar] = []
+    var deployClocks: [ProjectedDeployClock] = []
     var pills: [ProjectedPill] = []
     var deployPin: ProjectedDeployPin?
     var callouts: [ProjectedCallout] = []
@@ -77,6 +84,9 @@ final class ArenaHUDOverlayView: NSView {
 
         for bar in frameData.hpBars {
             drawHpBar(ctx: ctx, bar: bar)
+        }
+        for clock in frameData.deployClocks {
+            drawDeployClock(ctx: ctx, clock: clock)
         }
         for pill in frameData.pills {
             drawGlassPill(ctx: ctx, pill: pill)
@@ -285,6 +295,52 @@ final class ArenaHUDOverlayView: NSView {
         attrStr.draw(at: NSPoint(x: -sz.width * 0.5, y: -sz.height * 0.5))
         ctx.restoreGState()
     }
+
+    private func drawDeployClock(ctx: CGContext, clock: ProjectedDeployClock) {
+        let r: CGFloat = 10.5
+        let c = clock.center
+        let frac = max(0.0, min(1.0, clock.progress))
+        guard frac > 0.01 else { return }
+
+        ctx.saveGState()
+
+        // Dark circular face backing
+        let outerRect = CGRect(x: c.x - r, y: c.y - r, width: r * 2.0, height: r * 2.0)
+        ctx.setFillColor(NSColor(srgbRed: 0.05, green: 0.07, blue: 0.11, alpha: 0.86).cgColor)
+        ctx.fillEllipse(in: outerRect)
+
+        // Sweeping remaining pie wedge (in flipped coords, increasing angle sweeps clockwise)
+        let startAngle = -CGFloat.pi * 0.5
+        let endAngle = startAngle + frac * CGFloat.pi * 2.0
+        let wedgeColor = clock.isMine
+            ? NSColor(hex: 0x5AC8FA, alpha: 0.92).cgColor
+            : NSColor(hex: 0xFF6961, alpha: 0.92).cgColor
+        ctx.setFillColor(wedgeColor)
+        ctx.beginPath()
+        ctx.move(to: c)
+        ctx.addArc(center: c, radius: r - 2.0, startAngle: startAngle, endAngle: endAngle, clockwise: false)
+        ctx.closePath()
+        ctx.fillPath()
+
+        // Crisp outer bezel + 12-o'clock tick + moving clock hand
+        ctx.setStrokeColor(NSColor(white: 1.0, alpha: 0.88).cgColor)
+        ctx.setLineWidth(1.5)
+        ctx.strokeEllipse(in: outerRect.insetBy(dx: 0.75, dy: 0.75))
+
+        let handX = c.x + cos(endAngle) * (r - 2.2)
+        let handY = c.y + sin(endAngle) * (r - 2.2)
+        ctx.setStrokeColor(NSColor.white.cgColor)
+        ctx.setLineWidth(1.3)
+        ctx.beginPath()
+        ctx.move(to: c)
+        ctx.addLine(to: CGPoint(x: handX, y: handY))
+        ctx.strokePath()
+
+        ctx.setFillColor(NSColor.white.cgColor)
+        ctx.fillEllipse(in: CGRect(x: c.x - 1.6, y: c.y - 1.6, width: 3.2, height: 3.2))
+
+        ctx.restoreGState()
+    }
 }
 
 // MARK: - SceneKit 3D Arena View
@@ -299,13 +355,30 @@ protocol ArenaSceneViewDelegate: AnyObject {
 
 @MainActor
 final class ArenaSceneView: SCNView {
+    private final class DyingVisual {
+        let node: SCNNode
+        var timer: Double = 0.25
+        let duration: Double = 0.25
+        let startScale: SCNVector3
+        let startY: CGFloat
+
+        init(node: SCNNode) {
+            self.node = node
+            self.startScale = node.scale
+            self.startY = node.position.y
+        }
+    }
+
     weak var interactionDelegate: ArenaSceneViewDelegate?
+    var onTowerDestroyed: ((String, Side, CGPoint?) -> Void)?
 
     let glbLibrary: GLBModelLibrary
     let materials: MaterialBank
     private let arenaScene = SCNScene()
     private let cameraNode = SCNNode()
     private let cameraObj = SCNCamera()
+    private var sunLight: SCNLight?
+    private var graphicsSettings: GraphicsQualitySettings = .highDefault
     private var campusEnv: CampusEnvironment!
     private var particleSystem: ParticleAndWaveSystem!
 
@@ -314,14 +387,18 @@ final class ArenaSceneView: SCNView {
     private var unitRigs: [String: UnitRig] = [:]
     private var trapRigs: [String: TrapRig] = [:]
     private var projectileRigs: [String: ProjectileRig] = [:]
+    private var dyingVisuals: [DyingVisual] = []
     private var seenVfxIds: Set<String> = []
     private var seenVfxOrder: [String] = []
 
-    // 3D Deploy Mask & Preview nodes
+    // 3D Deploy Mask, 1x1 Snap Grid, EMP Target Highlights & Preview nodes
     private let maskGroup = SCNNode()
     private let maskMainNode: SCNNode
     private let maskLeftPocketNode: SCNNode
     private let maskRightPocketNode: SCNNode
+    private let deployGridNode: SCNNode
+    private let empHighlightMat: SCNMaterial
+    private let empTargetRingPool: [SCNNode]
 
     private let previewGroup = SCNNode()
     private let previewTileNode: SCNNode
@@ -375,6 +452,33 @@ final class ArenaSceneView: SCNView {
         maskRight.eulerAngles.x = -.pi / 2.0
         maskRight.castsShadow = false
         self.maskRightPocketNode = maskRight
+
+        // 1x1 Checkerboard Snap Grid shown while selecting/dragging a card
+        let gridMat = materialBank.unlit(hex: 0xFFFFFF, opacity: 0.22)
+        let gridGeom = ProceduralGeometry.makeDeployGridGeometry(material: gridMat)
+        let gridNode = SCNNode(geometry: gridGeom)
+        gridNode.position = SCNVector3(CGFloat(0.0), CGFloat(0.088), CGFloat(0.0))
+        gridNode.castsShadow = false
+        gridNode.isHidden = true
+        self.deployGridNode = gridNode
+
+        // Reusable pool of pulsing red rings for EMP Pulse spell target highlighting
+        let empMat = SCNMaterial()
+        empMat.lightingModel = .constant
+        empMat.diffuse.contents = NSColor(hex: 0xFF3B30, alpha: 0.88)
+        empMat.isDoubleSided = true
+        empMat.writesToDepthBuffer = false
+        self.empHighlightMat = empMat
+        let empRingGeom = ProceduralGeometry.makeFlatRing(innerRadius: 0.78, outerRadius: 1.0, segments: 28, material: empMat)
+        var empPool: [SCNNode] = []
+        empPool.reserveCapacity(24)
+        for _ in 0..<24 {
+            let n = SCNNode(geometry: empRingGeom)
+            n.castsShadow = false
+            n.isHidden = true
+            empPool.append(n)
+        }
+        self.empTargetRingPool = empPool
 
         // Deploy preview nodes with dedicated mutable materials (never touches shared MaterialBank)
         let tileMat = SCNMaterial()
@@ -450,7 +554,7 @@ final class ArenaSceneView: SCNView {
         arenaScene.rootNode.addChildNode(cameraNode)
         self.pointOfView = cameraNode
 
-        CampusEnvironment.setupLighting(in: arenaScene)
+        sunLight = CampusEnvironment.setupLighting(in: arenaScene)
         campusEnv = CampusEnvironment.build(materials: materials)
         arenaScene.rootNode.addChildNode(campusEnv.rootNode)
 
@@ -461,6 +565,10 @@ final class ArenaSceneView: SCNView {
         maskGroup.addChildNode(maskRightPocketNode)
         maskGroup.isHidden = true
         arenaScene.rootNode.addChildNode(maskGroup)
+        arenaScene.rootNode.addChildNode(deployGridNode)
+        for ring in empTargetRingPool {
+            arenaScene.rootNode.addChildNode(ring)
+        }
 
         previewGroup.addChildNode(previewTileNode)
         previewGroup.addChildNode(previewRingNode)
@@ -470,7 +578,18 @@ final class ArenaSceneView: SCNView {
         arenaScene.rootNode.addChildNode(previewGroup)
 
         glbLibrary.preloadAll()
+        applyGraphicsSettings(graphicsSettings)
         updateCamera(dt: 0.0)
+    }
+
+    override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        applyRenderScale()
+    }
+
+    override func viewDidChangeBackingProperties() {
+        super.viewDidChangeBackingProperties()
+        applyRenderScale()
     }
 
     override func updateTrackingAreas() {
@@ -489,6 +608,36 @@ final class ArenaSceneView: SCNView {
     }
 
     // MARK: - Public Controls
+
+    func applyGraphicsSettings(_ settings: GraphicsQualitySettings) {
+        graphicsSettings = settings
+        if let sun = sunLight {
+            switch settings.shadowQuality {
+            case .high:
+                sun.castsShadow = true
+                sun.shadowMapSize = CGSize(width: 2048, height: 2048)
+                sun.shadowSampleCount = 8
+                sun.shadowRadius = 2.4
+            case .medium:
+                sun.castsShadow = true
+                sun.shadowMapSize = CGSize(width: 1024, height: 1024)
+                sun.shadowSampleCount = 4
+                sun.shadowRadius = 1.8
+            case .off:
+                sun.castsShadow = false
+            }
+        }
+        self.antialiasingMode = settings.antialias ? .multisampling4X : .none
+        particleSystem?.setMaxParticles(settings.particleDensity.maxParticles)
+        applyRenderScale()
+    }
+
+    private func applyRenderScale() {
+        wantsLayer = true
+        let backing = window?.backingScaleFactor ?? NSScreen.main?.backingScaleFactor ?? 2.0
+        let targetScale = max(1.0, min(backing, CGFloat(graphicsSettings.renderScale)))
+        layer?.contentsScale = targetScale
+    }
 
     func setMySide(_ side: Side) {
         self.mySide = side
@@ -513,18 +662,63 @@ final class ArenaSceneView: SCNView {
         for rig in unitRigs.values { rig.rootNode.removeFromParentNode() }
         for rig in trapRigs.values { rig.rootNode.removeFromParentNode() }
         for rig in projectileRigs.values { rig.rootNode.removeFromParentNode() }
+        for dying in dyingVisuals { dying.node.removeFromParentNode() }
         towerRigs.removeAll()
         unitRigs.removeAll()
         trapRigs.removeAll()
         projectileRigs.removeAll()
+        dyingVisuals.removeAll()
         seenVfxIds.removeAll()
         seenVfxOrder.removeAll()
         particleSystem.reset()
         maskGroup.isHidden = true
+        deployGridNode.isHidden = true
         previewGroup.isHidden = true
+        for ring in empTargetRingPool { ring.isHidden = true }
         shakeTimer = 0
         shakeIntensity = 0
         SCNTransaction.commit()
+    }
+
+    /// Instant (<16ms) client-side optimistic deploy confirmation ring on card cast
+    func addOptimisticDeployRing(wx: Double, wy: Double, radius: Double, isMine: Bool) {
+        SCNTransaction.begin()
+        SCNTransaction.animationDuration = 0
+        let hex: UInt32 = isMine ? 0x5AC8FA : 0xFF6961
+        particleSystem.spawnShockwave(
+            wx: wx,
+            wy: wy,
+            startRadius: 0.18,
+            endRadius: max(0.85, radius),
+            hex: hex,
+            duration: 0.25
+        )
+        let groundY = GameConstants.getTerrainHeight(wx: wx, wy: wy)
+        let pos = GameConstants.worldToScene(wx: wx, wy: wy, elevation: groundY + 0.22)
+        particleSystem.spawnBurst(
+            origin: pos,
+            count: 5,
+            hex: hex,
+            size: 0.14,
+            speed: 2.2,
+            life: 0.24,
+            gravity: 2.0
+        )
+        SCNTransaction.commit()
+    }
+
+    /// Projects a tower's crown point into top-left-origin overlay coordinates
+    func getTowerScreenPos(towerId: String) -> CGPoint? {
+        guard let rig = towerRigs[towerId] else { return nil }
+        let elev = CGFloat((rig.role == .king ? 3.2 : 3.0) * GameConstants.towerVisualScale)
+        let worldPos = SCNVector3(
+            rig.rootNode.position.x,
+            rig.rootNode.position.y + elev,
+            rig.rootNode.position.z
+        )
+        let projected = projectPoint(worldPos)
+        guard projected.z >= 0.0 && projected.z <= 1.0 else { return nil }
+        return CGPoint(x: projected.x, y: bounds.height - projected.y)
     }
 
     func triggerShake(intensity: Double, duration: Double = 0.25) {
@@ -573,6 +767,8 @@ final class ArenaSceneView: SCNView {
         dt: Double,
         timeSec: Double
     ) -> ArenaOverlayFrameData {
+        var destroyedEvents: [(id: String, owner: Side, screenPt: CGPoint?)] = []
+
         SCNTransaction.begin()
         SCNTransaction.animationDuration = 0
 
@@ -580,22 +776,30 @@ final class ArenaSceneView: SCNView {
 
         if let snap = snapshot {
             mySide = snap.mySide
-            syncTowers(snap: snap, dt: dt, timeSec: timeSec)
+            destroyedEvents = syncTowers(snap: snap, dt: dt, timeSec: timeSec)
             syncUnits(snap: snap, dt: dt, timeSec: timeSec)
             syncTraps(snap: snap)
             syncProjectiles(snap: snap, dt: dt, timeSec: timeSec)
             processVfx(snap: snap)
             updateDeployMask(snap: snap, selectedCard: selectedCard)
+            deployGridNode.isHidden = (selectedCard == nil && preview == nil)
             updateDeployPreview(snap: snap, preview: preview, timeSec: timeSec)
         } else {
             maskGroup.isHidden = true
+            deployGridNode.isHidden = true
             previewGroup.isHidden = true
+            for ring in empTargetRingPool { ring.isHidden = true }
         }
 
+        updateDyingVisuals(dt: dt)
         particleSystem.update(dt: dt)
         updateCamera(dt: dt)
 
         SCNTransaction.commit()
+
+        for evt in destroyedEvents {
+            onTowerDestroyed?(evt.id, evt.owner, evt.screenPt)
+        }
 
         return buildOverlayFrameData(snap: snapshot, preview: preview, timeSec: timeSec)
     }
@@ -635,8 +839,13 @@ final class ArenaSceneView: SCNView {
         }
     }
 
-    private func syncTowers(snap: GameStateSnapshot, dt: Double, timeSec: Double) {
+    private func syncTowers(
+        snap: GameStateSnapshot,
+        dt: Double,
+        timeSec: Double
+    ) -> [(id: String, owner: Side, screenPt: CGPoint?)] {
         var activeIds = Set<String>()
+        var destroyedEvents: [(id: String, owner: Side, screenPt: CGPoint?)] = []
         for t in snap.towers {
             activeIds.insert(t.id)
             let rig: TowerRig
@@ -652,7 +861,7 @@ final class ArenaSceneView: SCNView {
                 towerRigs[t.id] = rig
                 arenaScene.rootNode.addChildNode(rig.rootNode)
             }
-            rig.update(tower: t, dt: dt, timeSec: timeSec) { [weak self] smokePos in
+            let justDestroyed = rig.update(tower: t, dt: dt, timeSec: timeSec) { [weak self] smokePos in
                 self?.particleSystem.spawnBurst(
                     origin: smokePos,
                     count: 1,
@@ -663,11 +872,29 @@ final class ArenaSceneView: SCNView {
                     gravity: -0.5
                 )
             }
+            if justDestroyed {
+                let burstOrigin = GameConstants.worldToScene(
+                    wx: t.x,
+                    wy: t.y,
+                    elevation: 1.5 * GameConstants.towerVisualScale
+                )
+                triggerShake(intensity: 7.5, duration: 0.42)
+                particleSystem.spawnBurst(origin: burstOrigin, count: 10, hex: 0xF97316, size: 0.28, speed: 4.8, life: 0.72, gravity: 3.5)
+                particleSystem.spawnBurst(origin: burstOrigin, count: 8, hex: CampusPalette.stoneWall, size: 0.34, speed: 4.2, life: 0.8)
+                particleSystem.spawnShockwave(wx: t.x, wy: t.y, startRadius: 0.3, endRadius: 2.6, hex: 0xF97316, duration: 0.38)
+                let screenPt = worldToOverlayPoint(
+                    wx: t.x,
+                    wy: t.y,
+                    elevation: (t.role == .king ? 3.2 : 3.0) * GameConstants.towerVisualScale
+                )
+                destroyedEvents.append((id: t.id, owner: t.owner, screenPt: screenPt))
+            }
         }
         for (id, rig) in towerRigs where !activeIds.contains(id) {
             rig.rootNode.removeFromParentNode()
             towerRigs.removeValue(forKey: id)
         }
+        return destroyedEvents
     }
 
     private func syncUnits(snap: GameStateSnapshot, dt: Double, timeSec: Double) {
@@ -690,8 +917,39 @@ final class ArenaSceneView: SCNView {
             rig.update(unit: u, dt: dt, timeSec: timeSec)
         }
         for (id, rig) in unitRigs where !activeIds.contains(id) {
-            rig.rootNode.removeFromParentNode()
             unitRigs.removeValue(forKey: id)
+            rig.clearHitFlash()
+            let groundY = GameConstants.getTerrainHeight(wx: rig.visX, wy: rig.visY)
+            let burstOrigin = GameConstants.worldToScene(wx: rig.visX, wy: rig.visY, elevation: groundY + 0.62)
+            let teamHex: UInt32 = rig.isMine ? CampusPalette.blueLight : CampusPalette.redLight
+            particleSystem.spawnBurst(origin: burstOrigin, count: 7, hex: teamHex, size: 0.18, speed: 3.1, life: 0.42, gravity: 5.5)
+            particleSystem.spawnBurst(origin: burstOrigin, count: 4, hex: 0xC084FC, size: 0.14, speed: 2.4, life: 0.38, gravity: -0.6)
+            dyingVisuals.append(DyingVisual(node: rig.rootNode))
+        }
+    }
+
+    private func updateDyingVisuals(dt: Double) {
+        guard !dyingVisuals.isEmpty else { return }
+        var idx = dyingVisuals.count - 1
+        while idx >= 0 {
+            let item = dyingVisuals[idx]
+            item.timer -= dt
+            if item.timer <= 0 {
+                item.node.removeFromParentNode()
+                dyingVisuals.remove(at: idx)
+            } else {
+                let ratio = max(0.05, item.timer / item.duration)
+                let cRatio = CGFloat(ratio)
+                item.node.scale = SCNVector3(
+                    item.startScale.x * cRatio,
+                    item.startScale.y * cRatio,
+                    item.startScale.z * cRatio
+                )
+                item.node.eulerAngles.x = CGFloat((1.0 - ratio) * 0.72)
+                item.node.position.y = item.startY - CGFloat((1.0 - ratio) * 0.22)
+                item.node.opacity = cRatio
+            }
+            idx -= 1
         }
     }
 
@@ -817,6 +1075,9 @@ final class ArenaSceneView: SCNView {
     }
 
     private func updateDeployPreview(snap: GameStateSnapshot, preview: DeployPreview?, timeSec: Double) {
+        for ring in empTargetRingPool {
+            ring.isHidden = true
+        }
         guard let preview else {
             previewGroup.isHidden = true
             return
@@ -858,6 +1119,43 @@ final class ArenaSceneView: SCNView {
         previewPinNode.eulerAngles.y = CGFloat(timeSec * 3.5)
         previewPinMat.diffuse.contents = NSColor(hex: check.ok ? 0xFFFFFF : 0xFF453A)
         previewPinMat.emission.contents = NSColor(hex: check.ok ? 0x5AC8FA : 0xFF453A)
+
+        // EMP Pulse spell: highlight every enemy unit & intact enemy tower inside radius with pulsing red rings
+        if preview.cardId == .empPulse {
+            let empR = card.spell?.radius ?? 3.2
+            let pulseWave = sin(timeSec * 12.0)
+            let pulseAlpha = CGFloat(0.64 + 0.30 * pulseWave)
+            let pulseScale = 1.0 + 0.08 * pulseWave
+            empHighlightMat.diffuse.contents = NSColor(hex: 0xFF3B30, alpha: pulseAlpha)
+
+            var poolIdx = 0
+            for u in snap.units where u.owner != snap.mySide {
+                guard poolIdx < empTargetRingPool.count else { break }
+                if hypot(u.x - preview.worldX, u.y - preview.worldY) <= empR + u.radius {
+                    let rig = unitRigs[u.id]
+                    let ux = rig?.visX ?? u.x
+                    let uy = rig?.visY ?? u.y
+                    let uGround = GameConstants.getTerrainHeight(wx: ux, wy: uy)
+                    let ring = empTargetRingPool[poolIdx]
+                    ring.position = GameConstants.worldToScene(wx: ux, wy: uy, elevation: uGround + 0.095)
+                    let sr = CGFloat((u.radius + 0.35) * pulseScale)
+                    ring.scale = SCNVector3(sr, CGFloat(1.0), sr)
+                    ring.isHidden = false
+                    poolIdx += 1
+                }
+            }
+            for t in snap.towers where !t.destroyed && t.owner != snap.mySide {
+                guard poolIdx < empTargetRingPool.count else { break }
+                if hypot(t.x - preview.worldX, t.y - preview.worldY) <= empR + t.radius {
+                    let ring = empTargetRingPool[poolIdx]
+                    ring.position = GameConstants.worldToScene(wx: t.x, wy: t.y, elevation: 0.12)
+                    let sr = CGFloat((t.radius + 0.45) * pulseScale)
+                    ring.scale = SCNVector3(sr, CGFloat(1.0), sr)
+                    ring.isHidden = false
+                    poolIdx += 1
+                }
+            }
+        }
     }
 
     private func buildOverlayFrameData(
@@ -936,6 +1234,16 @@ final class ArenaSceneView: SCNView {
                     showNumber: false
                 )
             )
+            if u.deployTimer > 0.01 && u.maxDeployTime > 0.05 {
+                let remaining = CGFloat(max(0.0, min(1.0, u.deployTimer / u.maxDeployTime)))
+                data.deployClocks.append(
+                    ProjectedDeployClock(
+                        center: CGPoint(x: pt.x, y: pt.y - 15.0),
+                        progress: remaining,
+                        isMine: u.owner == snap.mySide
+                    )
+                )
+            }
             if u.slowTimer > 0 {
                 data.pills.append(
                     ProjectedPill(

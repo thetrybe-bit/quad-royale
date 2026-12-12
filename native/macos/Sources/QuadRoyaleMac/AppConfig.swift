@@ -120,6 +120,141 @@ enum DefaultsKey {
     static let sessionId = "quadRoyale.sessionId"
     static let resumeToken = "quadRoyale.resumeToken"
     static let muted = "quadRoyale.muted"
+    static let graphicsSettings = "quadRoyale.graphicsQualityV1"
+    static let playerRecord = "quadRoyale.playerRecordV1"
+}
+
+// MARK: - Player-Controllable Graphics Quality Settings (Default: .high 100% lossless)
+
+enum QualityPreset: String, CaseIterable, Codable, Hashable {
+    case ultra
+    case high
+    case medium
+    case low
+    case custom
+
+    var displayName: String {
+        switch self {
+        case .ultra: return "极致"
+        case .high: return "高 (默认)"
+        case .medium: return "中"
+        case .low: return "低"
+        case .custom: return "自定义"
+        }
+    }
+}
+
+enum ShadowQuality: String, CaseIterable, Codable, Hashable {
+    case high
+    case medium
+    case off
+
+    var displayName: String {
+        switch self {
+        case .high: return "高 (2048²)"
+        case .medium: return "中 (1024²)"
+        case .off: return "关"
+        }
+    }
+}
+
+enum ParticleDensity: String, CaseIterable, Codable, Hashable {
+    case full
+    case reduced
+
+    var displayName: String {
+        switch self {
+        case .full: return "完整 (180)"
+        case .reduced: return "精简 (60)"
+        }
+    }
+
+    var maxParticles: Int {
+        self == .full ? 180 : 60
+    }
+}
+
+struct GraphicsQualitySettings: Codable, Equatable {
+    var preset: QualityPreset
+    var shadowQuality: ShadowQuality
+    var antialias: Bool
+    var renderScale: Double // 2.0, 1.5, or 1.0
+    var glassBlur: Bool
+    var particleDensity: ParticleDensity
+
+    static let highDefault = GraphicsQualitySettings(
+        preset: .high,
+        shadowQuality: .high,
+        antialias: true,
+        renderScale: 2.0,
+        glassBlur: true,
+        particleDensity: .full
+    )
+
+    static func forPreset(_ preset: QualityPreset) -> GraphicsQualitySettings {
+        switch preset {
+        case .ultra:
+            return GraphicsQualitySettings(
+                preset: .ultra,
+                shadowQuality: .high,
+                antialias: true,
+                renderScale: 2.0,
+                glassBlur: true,
+                particleDensity: .full
+            )
+        case .high, .custom:
+            return highDefault
+        case .medium:
+            return GraphicsQualitySettings(
+                preset: .medium,
+                shadowQuality: .medium,
+                antialias: true,
+                renderScale: 1.5,
+                glassBlur: true,
+                particleDensity: .full
+            )
+        case .low:
+            return GraphicsQualitySettings(
+                preset: .low,
+                shadowQuality: .off,
+                antialias: false,
+                renderScale: 1.0,
+                glassBlur: false,
+                particleDensity: .reduced
+            )
+        }
+    }
+}
+
+// MARK: - Local Persistent Player Record
+
+struct PlayerRecord: Codable, Equatable {
+    var wins: Int
+    var losses: Int
+    var draws: Int
+    var totalCrowns: Int
+    var trophies: Int
+
+    static let empty = PlayerRecord(wins: 0, losses: 0, draws: 0, totalCrowns: 0, trophies: 0)
+
+    var level: Int {
+        max(1, 1 + totalCrowns / 6 + wins / 3)
+    }
+
+    mutating func recordMatch(won: Bool, draw: Bool, myCrowns: Int) {
+        let clampedCrowns = max(0, min(3, myCrowns))
+        totalCrowns += clampedCrowns
+        if draw {
+            draws += 1
+            trophies += 5
+        } else if won {
+            wins += 1
+            trophies += 30
+        } else {
+            losses += 1
+            trophies = max(0, trophies - 15)
+        }
+    }
 }
 
 enum ClientStorage {
@@ -206,6 +341,37 @@ enum ClientStorage {
 
     static func saveMuted(_ muted: Bool) {
         UserDefaults.standard.set(muted, forKey: DefaultsKey.muted)
+    }
+
+    static func loadGraphicsSettings() -> GraphicsQualitySettings {
+        guard let data = UserDefaults.standard.data(forKey: DefaultsKey.graphicsSettings),
+              var decoded = try? JSONDecoder().decode(GraphicsQualitySettings.self, from: data) else {
+            return .highDefault
+        }
+        if ![1.0, 1.5, 2.0].contains(decoded.renderScale) {
+            decoded.renderScale = 2.0
+        }
+        return decoded
+    }
+
+    static func saveGraphicsSettings(_ settings: GraphicsQualitySettings) {
+        if let data = try? JSONEncoder().encode(settings) {
+            UserDefaults.standard.set(data, forKey: DefaultsKey.graphicsSettings)
+        }
+    }
+
+    static func loadPlayerRecord() -> PlayerRecord {
+        guard let data = UserDefaults.standard.data(forKey: DefaultsKey.playerRecord),
+              let decoded = try? JSONDecoder().decode(PlayerRecord.self, from: data) else {
+            return .empty
+        }
+        return decoded
+    }
+
+    static func savePlayerRecord(_ record: PlayerRecord) {
+        if let data = try? JSONEncoder().encode(record) {
+            UserDefaults.standard.set(data, forKey: DefaultsKey.playerRecord)
+        }
     }
 }
 

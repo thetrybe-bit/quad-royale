@@ -17,11 +17,14 @@ final class MainWindowController: NSWindowController,
     // Views (layered bottom-to-top in root contentView)
     private let arenaView: ArenaSceneView
     private let hudOverlay: ArenaHUDOverlayView
+    private let overtimeBorderView: OvertimeBorderView
+    private let flyingCrownOverlay: FlyingCrownOverlayView
     private let battleTopBar: BattleTopBarView
     private let battleBottomBar: BattleBottomBarView
+    private let finalCountdownView: FinalCountdownView
+    private let disconnectWifiView: DisconnectWifiView
     private let sandboxBar: SandboxPreviewBarView
     private let eventBanner: FloatingBannerView
-    private let reconnectBanner: FloatingBannerView
     private let lobbyOverlay: LobbyOverlayView
     private let waitingModal: WaitingModalView
     private let resultModal: ResultModalView
@@ -32,6 +35,8 @@ final class MainWindowController: NSWindowController,
     private var deck: [CardId]
     private var infiniteElixirEnabled: Bool
     private var botDifficulty: BotDifficulty
+    private var graphicsSettings: GraphicsQualitySettings
+    private var playerRecord: PlayerRecord
     private var lastRequestedMode: String = "bot" // "bot", "quick", "room"
     private var currentMatchMode: MatchMode = .bot
     private var currentMySide: Side = 0
@@ -45,6 +50,8 @@ final class MainWindowController: NSWindowController,
     private var selectedSlot: Int?
     private var activePreview: DeployPreview?
     private var isDraggingCard: Bool = false
+    private var lastCountdownSecond: Int?
+    private var lastCountdownPhase: MatchPhase?
 
     // Audio Combat Tracking
     private struct TrackedTowerShot {
@@ -72,6 +79,8 @@ final class MainWindowController: NSWindowController,
         let initialDeck = ClientStorage.loadDeck()
         let initialInfinite = ClientStorage.loadInfiniteElixir()
         let initialDifficulty = ClientStorage.loadBotDifficulty()
+        let initialGraphics = ClientStorage.loadGraphicsSettings()
+        let initialRecord = ClientStorage.loadPlayerRecord()
         let sessionId = ClientStorage.loadOrCreateSessionId()
         let resumeToken = ClientStorage.loadResumeToken()
 
@@ -81,6 +90,8 @@ final class MainWindowController: NSWindowController,
         self.deck = initialDeck
         self.infiniteElixirEnabled = initialInfinite
         self.botDifficulty = initialDifficulty
+        self.graphicsSettings = initialGraphics
+        self.playerRecord = initialRecord
         self.network = NetworkClient(
             serverAddress: config.serverAddress,
             sessionId: sessionId,
@@ -91,18 +102,23 @@ final class MainWindowController: NSWindowController,
         let initialRect = NSRect(x: 0, y: 0, width: 1140, height: 800)
         self.arenaView = ArenaSceneView(frame: initialRect, assets: assetRepo)
         self.hudOverlay = ArenaHUDOverlayView(frame: initialRect)
+        self.overtimeBorderView = OvertimeBorderView(frame: initialRect)
+        self.flyingCrownOverlay = FlyingCrownOverlayView(frame: initialRect)
         self.battleTopBar = BattleTopBarView(frame: .zero)
         self.battleBottomBar = BattleBottomBarView(assets: assetRepo)
+        self.finalCountdownView = FinalCountdownView(frame: initialRect)
+        self.disconnectWifiView = DisconnectWifiView(frame: initialRect)
         self.sandboxBar = SandboxPreviewBarView(frame: .zero)
         self.eventBanner = FloatingBannerView(bgHex: 0x0F172A, borderHex: 0x38BDF8, fontSize: 14.0)
-        self.reconnectBanner = FloatingBannerView(bgHex: 0x78350F, borderHex: 0xF59E0B, fontSize: 12.5)
         self.lobbyOverlay = LobbyOverlayView(
             assets: assetRepo,
             initialServer: config.serverAddress,
             initialDeck: initialDeck,
             initialInfinite: initialInfinite,
             initialDifficulty: initialDifficulty,
-            initialMuted: savedMuted
+            initialMuted: savedMuted,
+            initialGraphics: initialGraphics,
+            initialPlayerRecord: initialRecord
         )
         self.waitingModal = WaitingModalView(frame: .zero)
         self.resultModal = ResultModalView(frame: .zero)
@@ -125,6 +141,7 @@ final class MainWindowController: NSWindowController,
 
         setupRootHierarchy(in: window)
         bindDelegates()
+        applyGraphicsSettings(initialGraphics)
         installKeyboardShortcuts()
         startFrameLoop()
 
@@ -178,7 +195,10 @@ final class MainWindowController: NSWindowController,
         pinFill(arenaView)
         pinFill(hudOverlay)
 
-        // 3 & 4: Battle Top & Bottom Bars
+        // 3: Overtime Golden Pulsing Border
+        pinFill(overtimeBorderView)
+
+        // 4 & 5: Battle Top & Bottom Bars
         battleTopBar.translatesAutoresizingMaskIntoConstraints = false
         battleTopBar.isHidden = true
         root.addSubview(battleTopBar)
@@ -199,7 +219,12 @@ final class MainWindowController: NSWindowController,
             battleBottomBar.heightAnchor.constraint(equalToConstant: 164)
         ])
 
-        // 5: Sandbox 3D Orbit Preview Bar
+        // 6, 7, 8: Flying Crown Overlay (above BattleTopBar so crown visibly lands on counter), Final 10..1 Countdown, Red Wi-Fi
+        pinFill(flyingCrownOverlay)
+        pinFill(finalCountdownView)
+        pinFill(disconnectWifiView)
+
+        // 9: Sandbox 3D Orbit Preview Bar
         sandboxBar.translatesAutoresizingMaskIntoConstraints = false
         root.addSubview(sandboxBar)
         NSLayoutConstraint.activate([
@@ -207,30 +232,24 @@ final class MainWindowController: NSWindowController,
             sandboxBar.centerXAnchor.constraint(equalTo: root.centerXAnchor)
         ])
 
-        // 6 & 7: Event Banner + Reconnect Banner
+        // 10: Event Banner
         eventBanner.translatesAutoresizingMaskIntoConstraints = false
         root.addSubview(eventBanner)
 
-        reconnectBanner.translatesAutoresizingMaskIntoConstraints = false
-        root.addSubview(reconnectBanner)
-
         NSLayoutConstraint.activate([
             eventBanner.topAnchor.constraint(equalTo: root.topAnchor, constant: 72),
-            eventBanner.centerXAnchor.constraint(equalTo: root.centerXAnchor),
-
-            reconnectBanner.topAnchor.constraint(equalTo: root.topAnchor, constant: 112),
-            reconnectBanner.centerXAnchor.constraint(equalTo: root.centerXAnchor)
+            eventBanner.centerXAnchor.constraint(equalTo: root.centerXAnchor)
         ])
 
-        // 8, 9, 10: Lobby, Waiting Modal, Result Modal
+        // 11, 12, 13: Lobby, Waiting Modal, Result Modal
         pinFill(lobbyOverlay)
         pinFill(waitingModal)
         pinFill(resultModal)
 
-        // 11: Drag Ghost Card
+        // 14: Drag Ghost Card
         root.addSubview(dragGhost)
 
-        // 12: Topmost Toast (always above Lobby, Waiting, Result & Battle HUD)
+        // 15: Topmost Toast (always above Lobby, Waiting, Result & Battle HUD)
         toastBanner.translatesAutoresizingMaskIntoConstraints = false
         root.addSubview(toastBanner)
         NSLayoutConstraint.activate([
@@ -245,6 +264,17 @@ final class MainWindowController: NSWindowController,
         battleTopBar.delegate = self
         battleBottomBar.delegate = self
         arenaView.interactionDelegate = self
+        arenaView.onTowerDestroyed = { [weak self] towerId, towerOwner, screenPt in
+            guard let self, self.inActiveMatch else { return }
+            let scorerIsMine = (towerOwner != self.currentMySide)
+            let startPt = screenPt
+                ?? self.arenaView.getTowerScreenPos(towerId: towerId)
+                ?? CGPoint(x: self.flyingCrownOverlay.bounds.midX, y: self.flyingCrownOverlay.bounds.midY)
+            let endPt = self.battleTopBar.crownAnchorInView(self.flyingCrownOverlay, isMine: scorerIsMine)
+            self.flyingCrownOverlay.launch(from: startPt, to: endPt, isMine: scorerIsMine) { [weak self] in
+                self?.battleTopBar.popCrownScore(isMine: scorerIsMine)
+            }
+        }
 
         waitingModal.onCancel = { [weak self] in
             guard let self else { return }
@@ -362,10 +392,11 @@ final class MainWindowController: NSWindowController,
         lobbyOverlay.setConnectionState(connected: connected, reconnecting: reconnecting)
 
         if connected {
-            reconnectBanner.hide()
+            disconnectWifiView.hide()
+            refreshReplays(showLoading: false)
         } else {
             if inActiveMatch {
-                reconnectBanner.show(text: "网络断开，正在尝试重连对局…")
+                disconnectWifiView.show(attempt: client.reconnectAttempt)
             }
             if inWaitingModal {
                 inWaitingModal = false
@@ -437,7 +468,12 @@ final class MainWindowController: NSWindowController,
             lobbyOverlay.isHidden = true
             waitingModal.isHidden = true
             resultModal.isHidden = true
-            reconnectBanner.hide()
+            disconnectWifiView.hide()
+            overtimeBorderView.setActive(false)
+            finalCountdownView.reset()
+            flyingCrownOverlay.clearAll()
+            lastCountdownSecond = nil
+            lastCountdownPhase = nil
             battleTopBar.isHidden = false
             battleBottomBar.isHidden = false
             battleTopBar.setMatchMode(mode)
@@ -477,10 +513,31 @@ final class MainWindowController: NSWindowController,
         case .matchEnded(let winner, let crowns, let reason):
             inActiveMatch = false
             cancelCardInteraction()
+            overtimeBorderView.setActive(false)
+            finalCountdownView.reset()
+            disconnectWifiView.hide()
+            lastCountdownSecond = nil
+            lastCountdownPhase = nil
+
             let mySide = snapshot?.mySide ?? currentMySide
+            let myCrowns = mySide < crowns.count ? crowns[mySide] : 0
+            let isDraw: Bool
+            let didWin: Bool
+            switch winner {
+            case .draw:
+                isDraw = true
+                didWin = false
+            case .side(let wSide):
+                isDraw = false
+                didWin = (wSide == mySide)
+            }
+            playerRecord.recordMatch(won: didWin, draw: isDraw, myCrowns: myCrowns)
+            ClientStorage.savePlayerRecord(playerRecord)
+            lobbyOverlay.updatePlayerRecord(playerRecord)
+
             snapshot = nil
             resultModal.show(winner: winner, mySide: mySide, crowns: crowns, reason: reason)
-            if case .side(let wSide) = winner, wSide == mySide {
+            if didWin {
                 audio.playEnd(win: true)
             } else {
                 audio.playEnd(win: false)
@@ -561,6 +618,16 @@ final class MainWindowController: NSWindowController,
 
     func lobbyDidChangeDeck(_ newDeck: [CardId]) {
         self.deck = newDeck
+    }
+
+    func lobbyDidRequestRefreshReplays() {
+        refreshReplays(showLoading: true)
+    }
+
+    func lobbyDidChangeGraphicsSettings(_ settings: GraphicsQualitySettings) {
+        self.graphicsSettings = settings
+        applyGraphicsSettings(settings)
+        showToast("画质已切换：\(settings.preset.displayName)")
     }
 
     func lobbyDidEmitToast(_ message: String) {
@@ -720,6 +787,9 @@ final class MainWindowController: NSWindowController,
             return
         }
 
+        // <16ms immediate client-side optimistic deploy ring before server round-trip
+        let optimisticRadius = card.spell?.radius ?? card.trap?.triggerRadius ?? card.unit.map { $0.radius + 0.45 } ?? 1.15
+        arenaView.addOptimisticDeployRing(wx: wx, wy: wy, radius: optimisticRadius, isMine: true)
         audio.playDeploy()
         _ = network.send(.playCard(slotIndex: slot, x: wx, y: wy))
         cancelCardInteraction()
@@ -728,6 +798,7 @@ final class MainWindowController: NSWindowController,
     private func updateBattleHUD(snap: GameStateSnapshot) {
         battleTopBar.update(snapshot: snap)
         battleBottomBar.update(snapshot: snap, selectedSlot: selectedSlot)
+        overtimeBorderView.setActive(snap.phase == .overtime)
 
         if snap.phase == .overtime && !announcedOvertime {
             announcedOvertime = true
@@ -737,6 +808,37 @@ final class MainWindowController: NSWindowController,
             announcedDouble = true
             eventBanner.show(text: "最后 1 分钟 · 双倍圣水 ×2", accentHex: 0xC084FC, autoHideAfter: 2.2)
             audio.playBgm(.overtime, restart: false, keepCurrentIfMissing: true)
+        }
+
+        if snap.phase == .playing || snap.phase == .overtime {
+            if lastCountdownPhase != snap.phase {
+                lastCountdownPhase = snap.phase
+                lastCountdownSecond = nil
+            }
+            let secLeft = Int(ceil(snap.timeRemaining))
+            if secLeft >= 1 && secLeft <= 10 && lastCountdownSecond != secLeft {
+                lastCountdownSecond = secLeft
+                finalCountdownView.trigger(number: secLeft, isOvertime: snap.phase == .overtime)
+                audio.playCountdownTick()
+            } else if secLeft > 10 {
+                lastCountdownSecond = nil
+            }
+        }
+    }
+
+    private func applyGraphicsSettings(_ settings: GraphicsQualitySettings) {
+        arenaView.applyGraphicsSettings(settings)
+        lobbyOverlay.applyGlassBlur(settings.glassBlur)
+        battleTopBar.applyGlassBlur(settings.glassBlur)
+        battleBottomBar.applyGlassBlur(settings.glassBlur)
+    }
+
+    private func refreshReplays(showLoading: Bool) {
+        if showLoading {
+            lobbyOverlay.updateReplays(nil, loading: true)
+        }
+        network.fetchReplays { [weak self] replays in
+            self?.lobbyOverlay.updateReplays(replays, loading: false)
         }
     }
 
@@ -851,13 +953,21 @@ final class MainWindowController: NSWindowController,
         waitingModal.isHidden = true
         resultModal.isHidden = true
         eventBanner.hide()
-        reconnectBanner.hide()
+        disconnectWifiView.hide()
+        overtimeBorderView.setActive(false)
+        finalCountdownView.reset()
+        flyingCrownOverlay.clearAll()
+        lastCountdownSecond = nil
+        lastCountdownPhase = nil
         setSandboxPreview(false)
 
         lobbyOverlay.isHidden = false
         arenaView.resetMatchState()
         arenaView.setMySide(0)
         audio.playBgm(.lobby, restart: false)
+        if network.isConnected {
+            refreshReplays(showLoading: false)
+        }
     }
 
     private func setSandboxPreview(_ enabled: Bool) {

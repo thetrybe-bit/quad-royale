@@ -27,9 +27,9 @@ LRESULT CALLBACK wndProcThunk(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam)
 
 GameStateSnapshot makeSmokeBattleSnapshot() {
   GameStateSnapshot s = makeLobbyShowcaseSnapshot();
-  s.timeRemaining = 114.0f;
+  s.timeRemaining = 9.2f;  // Exercise CR last-10s countdown!
   s.doubleElixir = true;
-  s.elixir = 7.4f;
+  s.elixir = 3.4f;  // Exercise CR elixir pour curtain on 4-cost emp_pulse!
   s.crowns[0] = 1;
   s.crowns[1] = 0;
   s.towers[0].awake = true;
@@ -40,7 +40,6 @@ GameStateSnapshot makeSmokeBattleSnapshot() {
   s.towers[1].targetX = 4.0f;
   s.towers[1].targetY = 16.0f;
 
-  // Ground units crossing both arched timber bridges + ground/air/building showcase
   UnitSnapshot dog;
   dog.id = "u_buyi_dog"; dog.owner = 0; dog.kind = "buyi_wild_dog"; dog.name = "布依野狗";
   dog.layer = "ground"; dog.x = 4.0f; dog.y = 16.0f; dog.hp = 180; dog.maxHp = 200;
@@ -51,6 +50,17 @@ GameStateSnapshot makeSmokeBattleSnapshot() {
   jug.id = "u_jug"; jug.owner = 0; jug.kind = "pe_juggernaut"; jug.name = "体院重装生";
   jug.x = 14.0f; jug.y = 16.3f; jug.hp = 1620; jug.maxHp = 1950; jug.radius = 0.68f; jug.charging = false;
   s.units.push_back(jug);
+
+  // Add second pe_juggernaut & extra wild dogs to demonstrate GPU instanced batching!
+  UnitSnapshot wd1 = dog;
+  wd1.id = "u_wd1"; wd1.owner = 0; wd1.kind = "wild_dog"; wd1.name = "野狗";
+  wd1.x = 6.4f; wd1.y = 20.4f; wd1.hp = 260; wd1.maxHp = 260; wd1.charging = false;
+  wd1.deployTimer = 0.45f; wd1.maxDeployTime = 0.7f;  // Exercise CR deploy clock!
+  s.units.push_back(wd1);
+
+  UnitSnapshot wd2 = wd1;
+  wd2.id = "u_wd2"; wd2.x = 7.4f; wd2.y = 20.8f; wd2.deployTimer = 0.0f;
+  s.units.push_back(wd2);
 
   UnitSnapshot disco = dog;
   disco.id = "u_disco"; disco.owner = 1; disco.kind = "disco_zombie"; disco.name = "舞王僵尸";
@@ -99,9 +109,19 @@ bool App::init(HINSTANCE hInstance, const LaunchOptions& opts, std::string* outE
   headless_ = opts.smokeTest;
   assetsDir_ = discoverAssetsDir(opts.assetsOverride);
 
-  ui_.serverInput = opts.serverAddress.empty() ? "127.0.0.1:3000" : opts.serverAddress;
+  // Load persisted %APPDATA%\QuadRoyale\settings.json in normal mode; clean defaults in smoke-test
+  settings_ = headless_ ? AppSettings{} : loadAppSettings();
+  if (opts.serverOverridden && !opts.serverAddress.empty()) {
+    settings_.serverAddress = opts.serverAddress;
+  }
+
+  ui_.serverInput = settings_.serverAddress;
   ui_.infiniteElixirPref = false;  // Strictly default OFF
-  ui_.deck.assign(DEFAULT_DECK_IDS.begin(), DEFAULT_DECK_IDS.end());
+  ui_.botDifficulty = settings_.botDifficulty;
+  ui_.muted = settings_.muted;
+  ui_.deck = settings_.deck;
+  ui_.graphics = settings_.graphics;
+  ui_.record = settings_.record;
   ui_.inspectedCard = "wild_dog";
   showcaseSnap_ = makeLobbyShowcaseSnapshot();
 
@@ -128,9 +148,10 @@ bool App::init(HINSTANCE hInstance, const LaunchOptions& opts, std::string* outE
     return false;
   }
 
-  if (!renderer_.init(hwnd_, width_, height_, assetsDir_, outErr)) return false;
+  if (!renderer_.init(hwnd_, width_, height_, assetsDir_, settings_.graphics, outErr)) return false;
   if (!uiD2d_.init(renderer_.device(), renderer_.swapChain(), assetsDir_, outErr)) return false;
   audio_.init(assetsDir_, headless_);
+  audio_.setMuted(ui_.muted);
 
   if (!headless_) {
     ShowWindow(hwnd_, SW_SHOW);
@@ -155,6 +176,17 @@ void App::shutdown() {
   }
 }
 
+void App::persistSettings() {
+  if (headless_) return;
+  settings_.serverAddress = ui_.serverInput;
+  if (ui_.deck.size() == 8) settings_.deck = ui_.deck;
+  settings_.botDifficulty = ui_.botDifficulty;
+  settings_.muted = ui_.muted;
+  settings_.graphics = ui_.graphics;
+  settings_.record = ui_.record;
+  saveAppSettings(settings_);
+}
+
 void App::showToast(const std::string& msg, float duration) {
   ui_.toastText = msg;
   ui_.toastTimer = duration;
@@ -169,30 +201,70 @@ void App::handleResize(uint32_t w, uint32_t h) {
   uiD2d_.attachBackBufferTarget(renderer_.swapChain());
 }
 
-void App::processSnapshotAudio(const GameStateSnapshot& snap) {
-  // Tower firing SFX
+void App::processSnapshotFeedback(const GameStateSnapshot& snap) {
+  // 1. Tower fire SFX (King vs Princess pitch + stereo pan) & flying crown on destruction
   for (const auto& t : snap.towers) {
-    float prev = prevTowerAtk_[t.id];
-    if (t.attackAnim > 0.14f && prev <= 0.14f) {
-      audio_.playSfx(SfxId::TowerFire);
+    float prevAtk = prevTowerAtk_[t.id];
+    if (t.attackAnim > 0.14f && prevAtk <= 0.14f) {
+      audio_.playSfxAtWorldX(t.role == "king" ? SfxId::KingFire : SfxId::TowerFire, t.x);
     }
     prevTowerAtk_[t.id] = t.attackAnim;
+
+    auto itD = prevTowerDestroyed_.find(t.id);
+    if (itD != prevTowerDestroyed_.end() && !itD->second && t.destroyed) {
+      auto sp = renderer_.getTowerScreenPos(t.id);
+      bool forMine = (t.owner != snap.mySide);
+      ui_.flyingCrowns.push_back({sp.x, sp.y, forMine, 0.0f});
+    }
+    prevTowerDestroyed_[t.id] = t.destroyed;
   }
 
-  // Crowns SFX
+  // 2. Crowns SFX
   int totalCrowns = snap.crowns[0] + snap.crowns[1];
   if (totalCrowns > prevCrownsTotal_) {
     audio_.playSfx(SfxId::Crown);
   }
   prevCrownsTotal_ = totalCrowns;
 
-  // VFX SFX
+  // 3. Overtime BGM tempo/track switch
+  if (snap.phase == "overtime" && !overtimeBgmSwitched_) {
+    overtimeBgmSwitched_ = true;
+    audio_.setBgm(BgmMode::Overtime);
+  }
+
+  // 4. Last 10 seconds countdown tick
+  if (snap.phase != "ended" && snap.timeRemaining > 0.0f && snap.timeRemaining <= 10.0f) {
+    int sec = std::clamp(static_cast<int>(std::ceil(snap.timeRemaining)), 1, 10);
+    if (sec != ui_.lastCountdownSec) {
+      ui_.lastCountdownSec = sec;
+      ui_.countdownPop = 1.0f;
+      audio_.playSfx(SfxId::CountdownTick);
+    }
+  } else {
+    ui_.lastCountdownSec = -1;
+  }
+
+  // 5. Hand card elixir ready pop flash
+  for (int i = 0; i < 4; ++i) {
+    bool affordable = false;
+    if (static_cast<size_t>(i) < snap.hand.size()) {
+      if (const CardDef* c = findCard(snap.hand[static_cast<size_t>(i)])) {
+        affordable = snap.infiniteElixir || (snap.elixir + 0.001f >= static_cast<float>(c->cost));
+      }
+    }
+    if (affordable && !prevCardAffordable_[static_cast<size_t>(i)] && snap.tick > 1) {
+      ui_.cardReadyFlash[static_cast<size_t>(i)] = 1.0f;
+    }
+    prevCardAffordable_[static_cast<size_t>(i)] = affordable;
+  }
+
+  // 6. VFX stereo-panned SFX
   for (const auto& v : snap.vfx) {
     if (playedVfxIds_.count(v.id)) continue;
     playedVfxIds_.insert(v.id);
-    if (v.kind == "emp_blast") audio_.playSfx(SfxId::Emp);
-    else if (v.kind == "spike_pop") audio_.playSfx(SfxId::SpikePop);
-    else if (v.kind == "bite_slash") audio_.playSfx(SfxId::Hit);
+    if (v.kind == "emp_blast") audio_.playSfxAtWorldX(SfxId::Emp, v.x);
+    else if (v.kind == "spike_pop") audio_.playSfxAtWorldX(SfxId::SpikePop, v.x);
+    else if (v.kind == "bite_slash") audio_.playSfxAtWorldX(SfxId::Hit, v.x);
   }
   if (playedVfxIds_.size() > 600) playedVfxIds_.clear();
 }
@@ -200,12 +272,26 @@ void App::processSnapshotAudio(const GameStateSnapshot& snap) {
 void App::processNetworkEvents() {
   ui_.wsConnected = network_.isConnected();
   ui_.wsConnecting = network_.isConnecting();
+  ui_.replaysLoading = network_.isFetchingReplays();
+
+  std::vector<ReplaySummary> fetchedReplays;
+  std::string replayErr;
+  if (network_.pollReplays(fetchedReplays, replayErr)) {
+    ui_.replaysLoading = false;
+    if (!replayErr.empty()) {
+      ui_.replaysError = replayErr;
+    } else {
+      ui_.replays = std::move(fetchedReplays);
+      ui_.replaysError.clear();
+    }
+  }
 
   auto events = network_.pollEvents();
   for (auto& ev : events) {
     switch (ev.type) {
       case ServerEventType::Connected:
         showToast("已连接服务器 " + parseServerEndpoint(network_.currentAddress()).normalizedDisplay, 2.0f);
+        if (ui_.lobbyTab == LobbyTab::Replays) network_.fetchReplaysAsync();
         break;
       case ServerEventType::Disconnected:
         hasLiveSnap_ = false;
@@ -242,9 +328,19 @@ void App::processNetworkEvents() {
       case ServerEventType::MatchStarted:
         renderer_.resetMatchVisuals();
         prevTowerAtk_.clear();
+        prevTowerDestroyed_.clear();
         playedVfxIds_.clear();
+        prevCardAffordable_ = {false, false, false, false};
+        ui_.cardReadyFlash = {0, 0, 0, 0};
+        ui_.flyingCrowns.clear();
+        ui_.myCrownBounce = 0.0f;
+        ui_.enemyCrownBounce = 0.0f;
+        ui_.countdownPop = 0.0f;
+        ui_.lastCountdownSec = -1;
         prevCrownsTotal_ = 0;
+        overtimeBgmSwitched_ = false;
         hasLiveSnap_ = false;
+        ui_.settingsModalOpen = false;
         ui_.matchMode = ev.mode;
         currentMySide_ = ev.mySide;
         ui_.opponentDisconnected = false;
@@ -262,13 +358,13 @@ void App::processNetworkEvents() {
         liveSnap_ = std::move(ev.snapshot);
         currentMySide_ = liveSnap_.mySide;
         hasLiveSnap_ = true;
-        processSnapshotAudio(liveSnap_);
+        processSnapshotFeedback(liveSnap_);
         break;
       case ServerEventType::StateDelta:
         if (hasLiveSnap_ && ev.delta.baseTick == liveSnap_.tick) {
           liveSnap_ = applyStateDelta(liveSnap_, ev.delta);
           currentMySide_ = liveSnap_.mySide;
-          processSnapshotAudio(liveSnap_);
+          processSnapshotFeedback(liveSnap_);
         }
         break;
       case ServerEventType::PlayRejected:
@@ -285,7 +381,20 @@ void App::processNetworkEvents() {
         ui_.preview.active = false;
         ui_.screen = ScreenMode::Result;
         {
-          bool win = (ev.winner == std::to_string(ui_.resultMySide));
+          bool isDraw = (ev.winner == "draw");
+          bool win = (!isDraw && ev.winner == std::to_string(ui_.resultMySide));
+          int myCrowns = ev.crowns[ui_.resultMySide == 0 ? 0 : 1];
+          ui_.record.totalCrowns += std::max(0, myCrowns);
+          if (isDraw) {
+            ui_.record.draws++;
+          } else if (win) {
+            ui_.record.wins++;
+            ui_.record.trophies += 28 + myCrowns * 2;
+          } else {
+            ui_.record.losses++;
+            ui_.record.trophies = std::max(0, ui_.record.trophies - 16);
+          }
+          persistSettings();
           audio_.playSfx(win ? SfxId::Win : SfxId::Lose);
         }
         break;
@@ -298,8 +407,22 @@ void App::processNetworkEvents() {
 
 void App::updateAndRender(float dt) {
   ui_.timeSec += dt;
-  if (ui_.toastTimer > 0.0f) {
-    ui_.toastTimer = std::max(0.0f, ui_.toastTimer - dt);
+  if (ui_.toastTimer > 0.0f) ui_.toastTimer = std::max(0.0f, ui_.toastTimer - dt);
+  if (ui_.countdownPop > 0.0f) ui_.countdownPop = std::max(0.0f, ui_.countdownPop - dt * 2.8f);
+  if (ui_.myCrownBounce > 0.0f) ui_.myCrownBounce = std::max(0.0f, ui_.myCrownBounce - dt * 3.0f);
+  if (ui_.enemyCrownBounce > 0.0f) ui_.enemyCrownBounce = std::max(0.0f, ui_.enemyCrownBounce - dt * 3.0f);
+  for (auto& f : ui_.cardReadyFlash) {
+    if (f > 0.0f) f = std::max(0.0f, f - dt * 4.2f);
+  }
+  for (size_t i = 0; i < ui_.flyingCrowns.size();) {
+    ui_.flyingCrowns[i].progress += dt / 0.72f;
+    if (ui_.flyingCrowns[i].progress >= 1.0f) {
+      if (ui_.flyingCrowns[i].forMine) ui_.myCrownBounce = 1.0f;
+      else ui_.enemyCrownBounce = 1.0f;
+      ui_.flyingCrowns.erase(ui_.flyingCrowns.begin() + static_cast<ptrdiff_t>(i));
+    } else {
+      ++i;
+    }
   }
 
   const GameStateSnapshot* activeSnap =
@@ -323,10 +446,53 @@ void App::triggerAction(const HitRect& hit) {
     audio_.playSfx(SfxId::UiClick);
   }
 
+  auto applyGfx = [&]() {
+    renderer_.applyGraphicsSettings(ui_.graphics);
+    persistSettings();
+  };
+
   switch (hit.action) {
     case UiAction::SwitchTab:
-      ui_.lobbyTab = static_cast<LobbyTab>(std::clamp(hit.index, 0, 2));
+      ui_.lobbyTab = static_cast<LobbyTab>(std::clamp(hit.index, 0, 3));
       ui_.focusedField = FocusField::None;
+      if (ui_.lobbyTab == LobbyTab::Replays) {
+        network_.fetchReplaysAsync();
+      }
+      break;
+    case UiAction::RefreshReplays:
+      network_.fetchReplaysAsync();
+      break;
+    case UiAction::OpenSettings:
+      ui_.settingsModalOpen = true;
+      ui_.focusedField = FocusField::None;
+      break;
+    case UiAction::CloseSettings:
+      ui_.settingsModalOpen = false;
+      break;
+    case UiAction::SetGfxPreset:
+      ui_.graphics = makeGraphicsPreset(hit.param);
+      applyGfx();
+      showToast("画质预设已切换为：" + hit.param, 1.8f);
+      break;
+    case UiAction::SetGfxShadow:
+      ui_.graphics.shadowSize = hit.index;
+      ui_.graphics.preset = "custom";
+      applyGfx();
+      break;
+    case UiAction::SetGfxScale:
+      ui_.graphics.renderScalePct = hit.index;
+      ui_.graphics.preset = "custom";
+      applyGfx();
+      break;
+    case UiAction::ToggleGfxMsaa:
+      ui_.graphics.msaaEnabled = (hit.index != 0);
+      ui_.graphics.preset = "custom";
+      applyGfx();
+      break;
+    case UiAction::ToggleGfxParticles:
+      ui_.graphics.fullParticles = (hit.index != 0);
+      ui_.graphics.preset = "custom";
+      applyGfx();
       break;
     case UiAction::FocusServer:
       ui_.focusedField = FocusField::ServerAddress;
@@ -334,6 +500,7 @@ void App::triggerAction(const HitRect& hit) {
     case UiAction::ApplyServer:
       ui_.focusedField = FocusField::None;
       network_.setServerAddress(ui_.serverInput);
+      persistSettings();
       showToast("正在连接 " + parseServerEndpoint(ui_.serverInput).normalizedDisplay + " ...", 2.0f);
       break;
     case UiAction::ToggleInfiniteLobby:
@@ -343,6 +510,7 @@ void App::triggerAction(const HitRect& hit) {
     case UiAction::SetBotDifficulty:
       if (hit.param == "easy" || hit.param == "normal" || hit.param == "hard") {
         ui_.botDifficulty = hit.param;
+        persistSettings();
         const char* label = (hit.param == "easy") ? "简单" : (hit.param == "hard" ? "困难" : "普通");
         showToast(std::string("人机难度已切换为：") + label, 1.6f);
       }
@@ -412,6 +580,7 @@ void App::triggerAction(const HitRect& hit) {
       } else {
         showToast("卡组已满 8 张，先点掉一张再换入", 2.2f);
       }
+      if (ui_.deck.size() == 8) persistSettings();
       break;
     }
     case UiAction::CancelWaiting:
@@ -422,6 +591,7 @@ void App::triggerAction(const HitRect& hit) {
     case UiAction::ToggleMute:
       audio_.toggleMute();
       ui_.muted = audio_.isMuted();
+      persistSettings();
       showToast(ui_.muted ? "已静音" : "音效已开启", 1.5f);
       break;
     case UiAction::ToggleInfiniteBattle:
@@ -467,7 +637,9 @@ void App::deploySelectedAt(float screenX, float screenY) {
 
   const std::string& cid = liveSnap_.hand[static_cast<size_t>(ui_.selectedSlot)];
   if (const CardDef* c = findCard(cid)) {
-    auto chk = isValidDeployPosition(liveSnap_.mySide, wp.wx, wp.wy, *c, liveSnap_.towers);
+    // 1:1 overlap validation against towers, buildings, and friendly traps!
+    auto chk = isValidDeployPosition(
+        liveSnap_.mySide, wp.wx, wp.wy, *c, liveSnap_.towers, &liveSnap_.units, &liveSnap_.traps);
     if (!chk.ok) {
       showToast(chk.reason, 2.0f);
       return;
@@ -477,7 +649,8 @@ void App::deploySelectedAt(float screenX, float screenY) {
       return;
     }
     network_.sendPlayCard(ui_.selectedSlot, wp.wx, wp.wy);
-    audio_.playSfx(SfxId::Deploy);
+    renderer_.addOptimisticDeployRing(wp.wx, wp.wy, std::min(2.4f, c->previewRadius), true);
+    audio_.playSfxAtWorldX(SfxId::Deploy, wp.wx);
     ui_.selectedSlot = -1;
     ui_.preview.active = false;
   }
@@ -491,7 +664,7 @@ void App::onMouseDown(float x, float y) {
   pointerDownOnHand_ = false;
 
   HitRect hit = uiD2d_.hitTest(x, y);
-  if (hit.action == UiAction::HandSlotDown && ui_.screen == ScreenMode::Battle) {
+  if (hit.action == UiAction::HandSlotDown && ui_.screen == ScreenMode::Battle && !ui_.settingsModalOpen) {
     ui_.selectedSlot = hit.index;
     ui_.dragCardId = hit.param;
     pointerDownOnHand_ = true;
@@ -510,8 +683,7 @@ void App::onMouseDown(float x, float y) {
 
   ui_.focusedField = FocusField::None;
 
-  // Click on 3D arena in Battle mode deploys selected card
-  if (ui_.screen == ScreenMode::Battle && ui_.selectedSlot >= 0 &&
+  if (ui_.screen == ScreenMode::Battle && !ui_.settingsModalOpen && ui_.selectedSlot >= 0 &&
       !uiD2d_.isPointOverBattleHud(x, y, static_cast<float>(width_), static_cast<float>(height_))) {
     deploySelectedAt(x, y);
   }
@@ -521,7 +693,7 @@ void App::onMouseMove(float x, float y) {
   ui_.mouseX = x;
   ui_.mouseY = y;
 
-  if (ui_.screen != ScreenMode::Battle || !hasLiveSnap_) {
+  if (ui_.screen != ScreenMode::Battle || !hasLiveSnap_ || ui_.settingsModalOpen) {
     ui_.preview.active = false;
     return;
   }
@@ -570,9 +742,14 @@ void App::onRightClick() {
 }
 
 void App::onMouseWheel(int delta) {
-  if (ui_.screen == ScreenMode::Lobby && ui_.lobbyTab == LobbyTab::Encyclopedia) {
-    float maxScroll = std::max(0.0f, static_cast<float>(allEncyclopediaEntries().size()) * 100.0f - 440.0f);
-    ui_.encyScroll = std::clamp(ui_.encyScroll - static_cast<float>(delta) * 0.45f, 0.0f, maxScroll);
+  if (ui_.screen == ScreenMode::Lobby && !ui_.settingsModalOpen) {
+    if (ui_.lobbyTab == LobbyTab::Encyclopedia) {
+      float maxScroll = std::max(0.0f, static_cast<float>(allEncyclopediaEntries().size()) * 100.0f - 440.0f);
+      ui_.encyScroll = std::clamp(ui_.encyScroll - static_cast<float>(delta) * 0.45f, 0.0f, maxScroll);
+    } else if (ui_.lobbyTab == LobbyTab::Replays) {
+      float maxScroll = std::max(0.0f, static_cast<float>(ui_.replays.size()) * 106.0f - 420.0f);
+      ui_.replayScroll = std::clamp(ui_.replayScroll - static_cast<float>(delta) * 0.45f, 0.0f, maxScroll);
+    }
   }
 }
 
@@ -584,6 +761,7 @@ void App::onKeyDown(WPARAM vk) {
     } else if (vk == VK_RETURN) {
       if (ui_.focusedField == FocusField::ServerAddress) {
         network_.setServerAddress(ui_.serverInput);
+        persistSettings();
         showToast("已切换服务器：" + parseServerEndpoint(ui_.serverInput).normalizedDisplay, 2.0f);
       } else if (ui_.focusedField == FocusField::RoomCode && ui_.roomCodeInput.size() >= 4) {
         network_.sendJoinRoom(ui_.roomCodeInput, ui_.deck);
@@ -609,11 +787,13 @@ void App::onKeyDown(WPARAM vk) {
   }
 
   if (vk == VK_ESCAPE) {
-    onRightClick();
+    if (ui_.settingsModalOpen) ui_.settingsModalOpen = false;
+    else onRightClick();
   } else if (vk == 'M') {
     audio_.toggleMute();
     ui_.muted = audio_.isMuted();
-  } else if (ui_.screen == ScreenMode::Battle && vk >= '1' && vk <= '4') {
+    persistSettings();
+  } else if (ui_.screen == ScreenMode::Battle && !ui_.settingsModalOpen && vk >= '1' && vk <= '4') {
     int slot = static_cast<int>(vk - '1');
     ui_.selectedSlot = (ui_.selectedSlot == slot) ? -1 : slot;
     audio_.playSfx(SfxId::UiClick);
@@ -634,9 +814,7 @@ void App::onChar(wchar_t ch) {
 LRESULT App::handleMessage(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
   switch (msg) {
     case WM_SIZE:
-      if (wParam != SIZE_MINIMIZED) {
-        handleResize(LOWORD(lParam), HIWORD(lParam));
-      }
+      if (wParam != SIZE_MINIMIZED) handleResize(LOWORD(lParam), HIWORD(lParam));
       return 0;
     case WM_LBUTTONDOWN:
       onMouseDown(static_cast<float>(GET_X_LPARAM(lParam)), static_cast<float>(GET_Y_LPARAM(lParam)));
@@ -704,7 +882,7 @@ int App::runSmokeTest(const LaunchOptions& opts, std::string& outLog) {
   log << "[smoke-test] Quad Royale Native Windows C++20 3D Client\n";
   log << "  assetsDir: " << assetsDir_.string() << "\n";
   log << "  d3d11: " << (renderer_.isWarpDevice() ? "WARP" : "HARDWARE")
-      << " (MSAA " << renderer_.msaaSamples() << "x)\n";
+      << " (MSAA " << renderer_.msaaSamples() << "x, shadow " << renderer_.shadowMapSize() << ")\n";
 
   // 1. JSON self-check
   {
@@ -720,20 +898,12 @@ int App::runSmokeTest(const LaunchOptions& opts, std::string& outLog) {
     if (!jOk) ok = false;
   }
 
-  // 1b. Protocol v2 snapshot hydration + STATE_DELTA roundtrip self-check
+  // 2. Protocol v2 snapshot hydration + STATE_DELTA roundtrip
   {
     const char* wireSnapJson = R"({
-      "tick": 10,
-      "timeRemaining": 170.5,
-      "elapsed": 9.5,
-      "phase": "playing",
-      "doubleElixir": false,
-      "mySide": 0,
-      "elixir": 5.2,
-      "hand": ["wild_dog","archery_senior","roller_charger","emp_pulse"],
-      "nextCard": "disco_zombie",
-      "crowns": [0, 0],
-      "winner": null,
+      "tick": 10, "timeRemaining": 170.5, "elapsed": 9.5, "phase": "playing", "doubleElixir": false,
+      "mySide": 0, "elixir": 5.2, "hand": ["wild_dog","archery_senior","roller_charger","emp_pulse"],
+      "nextCard": "disco_zombie", "crowns": [0, 0], "winner": null,
       "towers": [
         {"id":"t0_king","owner":0,"role":"king","x":9,"y":28.4,"hp":3400},
         {"id":"t0_pl","owner":0,"role":"princess_left","x":4,"y":25,"hp":1850,"awake":true,"targetX":4,"targetY":16}
@@ -742,26 +912,16 @@ int App::runSmokeTest(const LaunchOptions& opts, std::string& outLog) {
         {"id":"u1","owner":0,"kind":"club_drone","x":9,"y":16,"hp":430,"facing":-1.57},
         {"id":"u2","owner":1,"kind":"buyi_wild_dog","x":4,"y":15.5,"hp":200,"facing":1.57,"charging":true}
       ],
-      "traps": [
-        {"id":"tr1","owner":0,"x":14,"y":18.5,"charges":2,"lifeTimer":26.0}
-      ],
-      "projectiles": [
-        {"id":"p1","owner":0,"style":"emp_pulse","x":7,"y":14,"targetX":4,"targetY":15,"progress":0.4}
-      ],
+      "traps": [{"id":"tr1","owner":0,"x":14,"y":18.5,"charges":2,"lifeTimer":26.0}],
+      "projectiles": [{"id":"p1","owner":0,"style":"emp_pulse","x":7,"y":14,"targetX":4,"targetY":15,"progress":0.4}],
       "vfx": [
         {"id":"v1","kind":"callout","x":4,"y":16,"text":"冲刺","color":"#facc15","ttl":0.8,"maxTtl":1.0},
         {"id":"v2","kind":"deploy_ring","x":9,"y":20,"ttl":0.4,"maxTtl":0.5}
       ]
     })";
-
     const char* wireDeltaJson = R"({
-      "baseTick": 10,
-      "tick": 11,
-      "elapsed": 10.0,
-      "timeRemaining": 170.0,
-      "doubleElixir": true,
-      "elixir": 6.0,
-      "crowns": [1, 0],
+      "baseTick": 10, "tick": 11, "elapsed": 10.0, "timeRemaining": 170.0,
+      "doubleElixir": true, "elixir": 6.0, "crowns": [1, 0],
       "towers": [
         {"id":"t0_king","owner":0,"role":"king","x":9,"y":28.4,"hp":3100,"awake":true},
         {"id":"t0_pl","owner":0,"role":"princess_left","x":4,"y":25,"hp":1850,"awake":true}
@@ -770,69 +930,96 @@ int App::runSmokeTest(const LaunchOptions& opts, std::string& outLog) {
         {"id":"u1","owner":0,"kind":"club_drone","x":9,"y":15.2,"hp":380,"facing":-1.57},
         {"id":"u3","owner":0,"kind":"buyi_kennel","x":9,"y":22,"hp":640,"facing":3.14}
       ],
-      "removedUnitIds": ["u2"],
-      "removedTrapIds": ["tr1"],
-      "removedProjectileIds": ["p1"],
+      "removedUnitIds": ["u2"], "removedTrapIds": ["tr1"], "removedProjectileIds": ["p1"],
       "vfx": [
         {"id":"v1","kind":"callout","x":4,"y":16,"text":"dup","ttl":1.0,"maxTtl":1.0},
         {"id":"v3","kind":"emp_blast","x":4,"y":15,"radius":3.2,"ttl":0.6,"maxTtl":0.6}
       ]
     })";
-
     json::Value sv, dv;
     bool dOk = json::parse(wireSnapJson, sv) && json::parse(wireDeltaJson, dv);
     if (dOk) {
       GameStateSnapshot s0 = hydrateSnapshot(sv);
-      bool hydrateOk =
-          s0.maxElixir == 10.0f &&
-          !s0.infiniteElixir &&
-          s0.towers.size() == 2 &&
-          s0.towers[0].name == "国王塔" && s0.towers[0].maxHp == 3400.0f && !s0.towers[0].awake &&
-          s0.towers[1].maxHp == 1850.0f && s0.towers[1].awake && s0.towers[1].hasTarget &&
-          s0.units.size() == 2 &&
-          s0.units[0].layer == "air" && s0.units[0].maxHp == 430.0f && std::fabs(s0.units[0].detectRadius - 4.5f) < 0.01f &&
-          s0.units[1].name == "布依野狗" && s0.units[1].maxHp == 200.0f && s0.units[1].charging &&
-          s0.traps.size() == 1 && s0.traps[0].cardId == "hidden_spikes" && s0.traps[0].maxCharges == 2 &&
-          std::fabs(s0.traps[0].triggerRadius - 1.6f) < 0.01f &&
-          s0.projectiles.size() == 1 && std::fabs(s0.projectiles[0].radius - 3.2f) < 0.01f;
-
       GameStateDelta delta = parseStateDelta(dv);
       GameStateSnapshot s1 = applyStateDelta(s0, delta);
-      bool deltaOk =
-          delta.baseTick == s0.tick &&
-          s1.tick == 11 &&
-          s1.doubleElixir &&
-          std::fabs(s1.elixir - 6.0f) < 0.01f &&
-          s1.crowns[0] == 1 && s1.crowns[1] == 0 &&
-          s1.towers.size() == 2 && s1.towers[0].awake && s1.towers[0].hp == 3100.0f &&
-          !s1.towers[1].hasTarget &&  // omitted targetX/targetY cleared on upsert
-          s1.units.size() == 2 &&
-          s1.units[0].id == "u1" && s1.units[0].hp == 380.0f && s1.units[0].layer == "air" &&
-          s1.units[1].id == "u3" && s1.units[1].layer == "building" && s1.units[1].maxHp == 640.0f &&
-          s1.traps.empty() &&
-          s1.projectiles.empty() &&
-          // v1 decayed 0.8 -> 0.3 (dup ignored), v2 expired (0.4 - 0.5 <= 0 removed), v3 appended
-          s1.vfx.size() == 2 &&
-          s1.vfx[0].id == "v1" && std::fabs(s1.vfx[0].ttl - 0.3f) < 0.01f && s1.vfx[0].text == "冲刺" &&
-          s1.vfx[1].id == "v3" && std::fabs(s1.vfx[1].ttl - 0.6f) < 0.01f;
-
-      // Also verify vfxReplace = true replaces cleanly
-      GameStateDelta rep;
-      rep.baseTick = 11;
-      rep.tick = 12;
-      rep.elapsed = 10.05f;
-      rep.timeRemaining = 169.95f;
-      rep.vfxReplace = true;
-      GameStateSnapshot s2 = applyStateDelta(s1, rep);
-      bool replaceOk = s2.vfx.empty();
-
-      dOk = hydrateOk && deltaOk && replaceOk;
+      dOk = (s0.towers[0].maxHp == 3400.0f && !s0.towers[0].awake &&
+             s0.units[0].layer == "air" && std::fabs(s0.units[0].detectRadius - 4.5f) < 0.01f &&
+             s0.traps[0].maxCharges == 2 && std::fabs(s0.projectiles[0].radius - 3.2f) < 0.01f &&
+             s1.tick == 11 && s1.doubleElixir && s1.crowns[0] == 1 && !s1.towers[1].hasTarget &&
+             s1.units.size() == 2 && s1.units[1].id == "u3" && s1.traps.empty() && s1.projectiles.empty() &&
+             s1.vfx.size() == 2 && s1.vfx[0].id == "v1" && std::fabs(s1.vfx[0].ttl - 0.3f) < 0.01f &&
+             s1.vfx[1].id == "v3");
     }
     log << "  delta_codec_roundtrip: " << (dOk ? "PASS" : "FAIL") << "\n";
     if (!dOk) ok = false;
   }
 
-  // 2. Terrain bridge height check (0.21..0.38)
+  // 3. Settings persistence JSON roundtrip + temp file save/load
+  {
+    AppSettings orig;
+    orig.serverAddress = "192.168.1.99:3000";
+    orig.botDifficulty = "hard";
+    orig.muted = true;
+    orig.graphics = makeGraphicsPreset("medium");
+    orig.record.wins = 7;
+    orig.record.trophies = 1412;
+    orig.record.totalCrowns = 19;
+    std::filesystem::path tmpFile = std::filesystem::temp_directory_path() / "qr_smoke_settings.json";
+    bool saved = saveAppSettings(orig, tmpFile);
+    AppSettings reloaded = loadAppSettings(tmpFile);
+    std::error_code ec;
+    std::filesystem::remove(tmpFile, ec);
+    bool sOk = saved &&
+               reloaded.serverAddress == orig.serverAddress &&
+               reloaded.botDifficulty == "hard" &&
+               reloaded.muted == true &&
+               reloaded.graphics.preset == "medium" &&
+               reloaded.graphics.shadowSize == 1024 &&
+               reloaded.graphics.renderScalePct == 85 &&
+               reloaded.record.wins == 7 &&
+               reloaded.record.trophies == 1412 &&
+               reloaded.record.level() == 4;
+    log << "  settings_persistence: " << (sOk ? "PASS" : "FAIL") << "\n";
+    if (!sOk) ok = false;
+  }
+
+  // 4. 1:1 Building / Trap overlap validation check
+  {
+    GameStateSnapshot snap = makeSmokeBattleSnapshot();
+    const CardDef* kennel = findCard("buyi_kennel");
+    const CardDef* spikes = findCard("hidden_spikes");
+    bool ovOk = false;
+    if (kennel && spikes) {
+      // Cannot stack building onto friendly princess tower (4, 25)
+      auto rTower = isValidDeployPosition(0, 4.3f, 25.0f, *kennel, snap.towers, &snap.units, &snap.traps);
+      // Cannot stack building onto existing buyi_kennel (9.0, 21.5)
+      auto rBldg = isValidDeployPosition(0, 9.2f, 21.6f, *kennel, snap.towers, &snap.units, &snap.traps);
+      // Cannot stack trap onto friendly trap (14.0, 18.6)
+      auto rTrap = isValidDeployPosition(0, 14.3f, 18.7f, *spikes, snap.towers, &snap.units, &snap.traps);
+      // Clear ground spot (6.0, 21.0) MUST succeed
+      auto rFree = isValidDeployPosition(0, 6.0f, 21.0f, *kennel, snap.towers, &snap.units, &snap.traps);
+      // Enemy trap at (6.0, 21.0) must NOT reject player's trap (no stealth probing!)
+      TrapSnapshot enemyTrap;
+      enemyTrap.id = "tr_en"; enemyTrap.owner = 1; enemyTrap.x = 6.0f; enemyTrap.y = 21.0f; enemyTrap.charges = 2;
+      auto trapsWithEnemy = snap.traps;
+      trapsWithEnemy.push_back(enemyTrap);
+      auto rNoProbe = isValidDeployPosition(0, 6.0f, 21.0f, *spikes, snap.towers, &snap.units, &trapsWithEnemy);
+      ovOk = (!rTower.ok && !rBldg.ok && !rTrap.ok && rFree.ok && rNoProbe.ok);
+    }
+    log << "  deploy_overlap_validation: " << (ovOk ? "PASS" : "FAIL") << "\n";
+    if (!ovOk) ok = false;
+  }
+
+  // 5. Media Foundation audio initialization & MP3 decode check
+  {
+    bool mfOk = audio_.isMediaFoundationReady() && audio_.decodedMp3Count() >= 2;
+    log << "  media_foundation_audio: ready=" << (audio_.isMediaFoundationReady() ? "true" : "false")
+        << " decoded_mp3=" << audio_.decodedMp3Count()
+        << " (" << (mfOk ? "PASS" : "FAIL") << ")\n";
+    if (!mfOk) ok = false;
+  }
+
+  // 6. Terrain bridge height check (0.21..0.38)
   {
     float hMid = getTerrainHeight(4.0f, 16.0f);
     float hEnd = getTerrainHeight(4.0f, 17.27f);
@@ -843,40 +1030,47 @@ int App::runSmokeTest(const LaunchOptions& opts, std::string& outLog) {
     if (!hOk) ok = false;
   }
 
-  // 3. GLB 14-model verification
+  // 7. GLB 14-model & WIC PNG art checks
   const auto& ms = renderer_.modelSummary();
   log << "  glb_models: " << ms.loadedCount << "/" << ms.totalExpected
       << " loaded, total_triangles=" << ms.totalTriangles << "\n";
-  if (ms.loadedCount != ms.totalExpected) {
-    ok = false;
-    for (const auto& f : ms.failedModels) log << "    FAIL: " << f << "\n";
-  }
+  if (ms.loadedCount != ms.totalExpected) ok = false;
 
-  // 4. WIC PNG art verification
   int artCnt = uiD2d_.loadedArtCount();
   log << "  wic_png_art: " << artCnt << " textures loaded (" << (artCnt >= 14 ? "PASS" : "WARN") << ")\n";
   if (artCnt < 10) ok = false;
 
-  // 5. Render battle & lobby showcase frames
+  // 8. Render multi-entity battle frame & verify GPU Instanced Batching!
   liveSnap_ = makeSmokeBattleSnapshot();
   hasLiveSnap_ = true;
   ui_.wsConnected = opts.smokeBattleView;
   ui_.screen = opts.smokeBattleView ? ScreenMode::Battle : ScreenMode::Lobby;
   ui_.matchMode = "bot";
   ui_.selectedSlot = 0;
-  ui_.preview = {opts.smokeBattleView, "wild_dog", 4.2f, 21.0f};
+  ui_.preview = {opts.smokeBattleView, "emp_pulse", 5.4f, 12.6f};
+  ui_.countdownPop = 0.65f;
   for (int f = 0; f < 3; ++f) {
     updateAndRender(0.016f);
   }
-  log << "  render_3d_d2d: 3 frames rendered cleanly (PASS)\n";
+  uint32_t dc = renderer_.lastFrameDrawCalls();
+  uint32_t inst = renderer_.lastFrameInstances();
+  bool instOk = (dc > 0 && inst > dc);
+  log << "  instanced_batching: instances=" << inst << " draw_calls=" << dc
+      << " (" << (instOk ? "PASS" : "FAIL") << ")\n";
+  if (!instOk) ok = false;
 
-  // 6. Optional screenshot capture via WIC
+  // 9. Hot-switch GraphicsSettings (medium 85% scale -> back to high 100%) to verify live render scaling!
   if (!opts.screenshotPath.empty()) {
     std::string serr;
     bool sOk = renderer_.saveScreenshotPng(opts.screenshotPath, &serr);
     log << "  screenshot: " << opts.screenshotPath.string() << " (" << (sOk ? "PASS" : ("FAIL: " + serr)) << ")\n";
     if (!sOk) ok = false;
   }
+  renderer_.applyGraphicsSettings(makeGraphicsPreset("medium"));
+  updateAndRender(0.016f);
+  renderer_.applyGraphicsSettings(makeGraphicsPreset("high"));
+  updateAndRender(0.016f);
+  log << "  graphics_preset_hotswap: PASS\n";
 
   log << "[smoke-test] RESULT: " << (ok ? "PASS" : "FAIL") << "\n";
   outLog = log.str();

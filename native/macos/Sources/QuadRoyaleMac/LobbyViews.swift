@@ -245,6 +245,8 @@ protocol LobbyOverlayDelegate: AnyObject {
     func lobbyDidToggleMute()
     func lobbyDidToggleSandboxPreview()
     func lobbyDidChangeDeck(_ deck: [CardId])
+    func lobbyDidRequestRefreshReplays()
+    func lobbyDidChangeGraphicsSettings(_ settings: GraphicsQualitySettings)
     func lobbyDidEmitToast(_ message: String)
 }
 
@@ -257,9 +259,12 @@ final class LobbyOverlayView: NSView, NSTextFieldDelegate {
     private var inspectedCard: CardId = .wildDog
     private var infiniteElixirEnabled: Bool = false
     private var botDifficulty: BotDifficulty = .normal
+    private var graphicsSettings: GraphicsQualitySettings
+    private var playerRecord: PlayerRecord
     private var activeTabIndex: Int = 0
 
     private let cardContainer = NSView()
+    private let playerRecordLabel = NSTextField(labelWithString: "🏆 0 · Lv.1 · 0胜0负")
     private let statusDot = NSView()
     private let statusTextLabel = NSTextField(labelWithString: "离线")
     private let serverField = NSTextField()
@@ -270,11 +275,15 @@ final class LobbyOverlayView: NSView, NSTextFieldDelegate {
     private let tabBattleBtn: StyledActionButton
     private let tabDeckBtn: StyledActionButton
     private let tabEncyBtn: StyledActionButton
+    private let tabReplaysBtn: StyledActionButton
+    private let tabSettingsBtn: StyledActionButton
 
     // Panes
     private let battlePane = NSView()
     private let deckPane = NSView()
     private let encyPane = NSView()
+    private let replaysPane = NSView()
+    private let settingsPane = NSView()
 
     // Battle Pane subviews
     private let infiniteToggleBtn: StyledActionButton
@@ -296,18 +305,48 @@ final class LobbyOverlayView: NSView, NSTextFieldDelegate {
     private let inspSummaryLabel = NSTextField(wrappingLabelWithString: "")
     private let inspTipLabel = NSTextField(wrappingLabelWithString: "")
 
+    // Replays Pane subviews
+    private let replaysRecordLabel = NSTextField(labelWithString: "")
+    private let replaysStatusLabel = NSTextField(labelWithString: "等待拉取服务端战报...")
+    private let refreshReplaysBtn: StyledActionButton
+    private let replaysListStack = NSStackView()
+
+    // Graphics Settings Pane buttons
+    private let presetUltraBtn: StyledActionButton
+    private let presetHighBtn: StyledActionButton
+    private let presetMediumBtn: StyledActionButton
+    private let presetLowBtn: StyledActionButton
+    private let presetCustomBtn: StyledActionButton
+
+    private let shadowHighBtn: StyledActionButton
+    private let shadowMediumBtn: StyledActionButton
+    private let shadowOffBtn: StyledActionButton
+    private let aaOnBtn: StyledActionButton
+    private let aaOffBtn: StyledActionButton
+    private let scale20Btn: StyledActionButton
+    private let scale15Btn: StyledActionButton
+    private let scale10Btn: StyledActionButton
+    private let glassOnBtn: StyledActionButton
+    private let glassOffBtn: StyledActionButton
+    private let particlesFullBtn: StyledActionButton
+    private let particlesReducedBtn: StyledActionButton
+
     init(
         assets: AssetRepository,
         initialServer: String,
         initialDeck: [CardId],
         initialInfinite: Bool,
         initialDifficulty: BotDifficulty,
-        initialMuted: Bool
+        initialMuted: Bool,
+        initialGraphics: GraphicsQualitySettings,
+        initialPlayerRecord: PlayerRecord
     ) {
         self.assets = assets
         self.deck = initialDeck
         self.infiniteElixirEnabled = initialInfinite
         self.botDifficulty = initialDifficulty
+        self.graphicsSettings = initialGraphics
+        self.playerRecord = initialPlayerRecord
 
         self.connectButton = StyledActionButton(
             title: "连接",
@@ -328,9 +367,11 @@ final class LobbyOverlayView: NSView, NSTextFieldDelegate {
             cornerRadius: 8.0
         )
 
-        self.tabBattleBtn = StyledActionButton(title: "⚔️ 对战大厅", bgColor: NSColor(hex: 0x2563EB), fontSize: 13.0, cornerRadius: 9.0)
-        self.tabDeckBtn = StyledActionButton(title: "🃏 卡组编组", bgColor: NSColor(hex: 0x1E293B), fontSize: 13.0, cornerRadius: 9.0)
-        self.tabEncyBtn = StyledActionButton(title: "📖 实体图鉴 (14)", bgColor: NSColor(hex: 0x1E293B), fontSize: 13.0, cornerRadius: 9.0)
+        self.tabBattleBtn = StyledActionButton(title: "⚔️ 对战", bgColor: NSColor(hex: 0x2563EB), fontSize: 12.5, cornerRadius: 9.0)
+        self.tabDeckBtn = StyledActionButton(title: "🃏 卡组 (8/8)", bgColor: NSColor(hex: 0x1E293B), fontSize: 12.5, cornerRadius: 9.0)
+        self.tabEncyBtn = StyledActionButton(title: "📖 图鉴", bgColor: NSColor(hex: 0x1E293B), fontSize: 12.5, cornerRadius: 9.0)
+        self.tabReplaysBtn = StyledActionButton(title: "📜 战报", bgColor: NSColor(hex: 0x1E293B), fontSize: 12.5, cornerRadius: 9.0)
+        self.tabSettingsBtn = StyledActionButton(title: "⚙️ 画质", bgColor: NSColor(hex: 0x1E293B), fontSize: 12.5, cornerRadius: 9.0)
 
         self.infiniteToggleBtn = StyledActionButton(
             title: "∞ 无限圣水：关",
@@ -338,24 +379,31 @@ final class LobbyOverlayView: NSView, NSTextFieldDelegate {
             fontSize: 12.0,
             cornerRadius: 8.0
         )
-        self.diffEasyBtn = StyledActionButton(
-            title: "简单",
-            bgColor: NSColor(hex: 0x1E293B),
-            fontSize: 12.0,
-            cornerRadius: 7.0
-        )
-        self.diffNormalBtn = StyledActionButton(
-            title: "普通",
-            bgColor: NSColor(hex: 0x2563EB),
-            fontSize: 12.0,
-            cornerRadius: 7.0
-        )
-        self.diffHardBtn = StyledActionButton(
-            title: "困难",
-            bgColor: NSColor(hex: 0x1E293B),
-            fontSize: 12.0,
-            cornerRadius: 7.0
-        )
+        self.diffEasyBtn = StyledActionButton(title: "简单", bgColor: NSColor(hex: 0x1E293B), fontSize: 12.0, cornerRadius: 7.0)
+        self.diffNormalBtn = StyledActionButton(title: "普通", bgColor: NSColor(hex: 0x2563EB), fontSize: 12.0, cornerRadius: 7.0)
+        self.diffHardBtn = StyledActionButton(title: "困难", bgColor: NSColor(hex: 0x1E293B), fontSize: 12.0, cornerRadius: 7.0)
+
+        self.refreshReplaysBtn = StyledActionButton(title: "🔄 刷新战报", bgColor: NSColor(hex: 0x2563EB), fontSize: 12.0, cornerRadius: 8.0)
+
+        let optBg = NSColor(hex: 0x1E293B)
+        self.presetUltraBtn = StyledActionButton(title: "极致", bgColor: optBg, fontSize: 12.0, cornerRadius: 8.0)
+        self.presetHighBtn = StyledActionButton(title: "高 (默认)", bgColor: NSColor(hex: 0x2563EB), fontSize: 12.0, cornerRadius: 8.0)
+        self.presetMediumBtn = StyledActionButton(title: "中", bgColor: optBg, fontSize: 12.0, cornerRadius: 8.0)
+        self.presetLowBtn = StyledActionButton(title: "低", bgColor: optBg, fontSize: 12.0, cornerRadius: 8.0)
+        self.presetCustomBtn = StyledActionButton(title: "自定义", bgColor: optBg, fontSize: 12.0, cornerRadius: 8.0)
+
+        self.shadowHighBtn = StyledActionButton(title: "高 (2048²)", bgColor: optBg, fontSize: 11.5, cornerRadius: 7.0)
+        self.shadowMediumBtn = StyledActionButton(title: "中 (1024²)", bgColor: optBg, fontSize: 11.5, cornerRadius: 7.0)
+        self.shadowOffBtn = StyledActionButton(title: "关闭", bgColor: optBg, fontSize: 11.5, cornerRadius: 7.0)
+        self.aaOnBtn = StyledActionButton(title: "4× MSAA", bgColor: optBg, fontSize: 11.5, cornerRadius: 7.0)
+        self.aaOffBtn = StyledActionButton(title: "关闭", bgColor: optBg, fontSize: 11.5, cornerRadius: 7.0)
+        self.scale20Btn = StyledActionButton(title: "2.0× 原生", bgColor: optBg, fontSize: 11.5, cornerRadius: 7.0)
+        self.scale15Btn = StyledActionButton(title: "1.5× 平衡", bgColor: optBg, fontSize: 11.5, cornerRadius: 7.0)
+        self.scale10Btn = StyledActionButton(title: "1.0× 流畅", bgColor: optBg, fontSize: 11.5, cornerRadius: 7.0)
+        self.glassOnBtn = StyledActionButton(title: "开启", bgColor: optBg, fontSize: 11.5, cornerRadius: 7.0)
+        self.glassOffBtn = StyledActionButton(title: "关闭", bgColor: optBg, fontSize: 11.5, cornerRadius: 7.0)
+        self.particlesFullBtn = StyledActionButton(title: "完整 (180)", bgColor: optBg, fontSize: 11.5, cornerRadius: 7.0)
+        self.particlesReducedBtn = StyledActionButton(title: "精简 (60)", bgColor: optBg, fontSize: 11.5, cornerRadius: 7.0)
 
         super.init(frame: .zero)
         wantsLayer = true
@@ -366,9 +414,14 @@ final class LobbyOverlayView: NSView, NSTextFieldDelegate {
         wireActions()
         updateInfiniteButton()
         updateDifficultyButtons()
+        updatePlayerRecord(initialPlayerRecord)
+        updateGraphicsSettingsButtons()
+        applyGlassBlur(initialGraphics.glassBlur)
         rebuildBattleDeckStrip()
         rebuildDeckBuilder()
         buildEncyclopediaPane()
+        setupReplaysPane()
+        setupSettingsPane()
         switchTab(0)
     }
 
@@ -420,6 +473,49 @@ final class LobbyOverlayView: NSView, NSTextFieldDelegate {
         muteButton.setButtonTitle(muted ? "🔇" : "🔊")
     }
 
+    func updatePlayerRecord(_ record: PlayerRecord) {
+        playerRecord = record
+        playerRecordLabel.stringValue = "🏆 \(record.trophies) · Lv.\(record.level) · \(record.wins)胜\(record.losses)负"
+        replaysRecordLabel.stringValue = "本机战绩：🏆 \(record.trophies) 杯 · Lv.\(record.level) · \(record.wins)胜 \(record.losses)负 \(record.draws)平 · 累计 👑 \(record.totalCrowns)"
+    }
+
+    func setGraphicsSettings(_ settings: GraphicsQualitySettings) {
+        graphicsSettings = settings
+        updateGraphicsSettingsButtons()
+        applyGlassBlur(settings.glassBlur)
+    }
+
+    func applyGlassBlur(_ enabled: Bool) {
+        layer?.backgroundColor = NSColor(hex: 0x060A14, alpha: enabled ? 0.64 : 0.84).cgColor
+        cardContainer.layer?.backgroundColor = NSColor(hex: 0x0E1525, alpha: enabled ? 0.88 : 0.98).cgColor
+    }
+
+    func updateReplays(_ replays: [ReplaySummary]?, loading: Bool = false) {
+        for v in replaysListStack.arrangedSubviews {
+            replaysListStack.removeArrangedSubview(v)
+            v.removeFromSuperview()
+        }
+
+        if loading {
+            replaysStatusLabel.stringValue = "正在从服务端拉取战报..."
+            return
+        }
+        guard let replays else {
+            replaysStatusLabel.stringValue = "无法拉取 /api/replays（请确认服务端在线）"
+            return
+        }
+        if replays.isEmpty {
+            replaysStatusLabel.stringValue = "暂无服务端对局战报 — 完成一局人机或联机对战后会自动记录"
+            return
+        }
+        replaysStatusLabel.stringValue = "已加载最近 \(replays.count) 场服务端战报（点击刷新同步最新对局）"
+        for summary in replays {
+            let row = makeReplayRow(summary: summary)
+            replaysListStack.addArrangedSubview(row)
+            row.widthAnchor.constraint(equalTo: replaysListStack.widthAnchor).isActive = true
+        }
+    }
+
     func currentServerAddress() -> String {
         let trimmed = serverField.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
         return trimmed.isEmpty ? "127.0.0.1:3000" : trimmed
@@ -452,11 +548,28 @@ final class LobbyOverlayView: NSView, NSTextFieldDelegate {
         headerRow.translatesAutoresizingMaskIntoConstraints = false
         cardContainer.addSubview(headerRow)
 
-        let titleLabel = NSTextField(labelWithString: "QUAD ROYALE · 摩登都市校园")
+        let titleLabel = NSTextField(labelWithString: "QUAD ROYALE")
         titleLabel.translatesAutoresizingMaskIntoConstraints = false
-        titleLabel.font = NSFont.systemFont(ofSize: 18, weight: .heavy)
+        titleLabel.font = NSFont.systemFont(ofSize: 17, weight: .heavy)
         titleLabel.textColor = .white
+        titleLabel.setContentCompressionResistancePriority(.required, for: .horizontal)
         headerRow.addSubview(titleLabel)
+
+        let recordPill = NSView()
+        recordPill.translatesAutoresizingMaskIntoConstraints = false
+        recordPill.wantsLayer = true
+        recordPill.layer?.backgroundColor = NSColor(hex: 0x1E293B, alpha: 0.92).cgColor
+        recordPill.layer?.cornerRadius = 11.0
+        recordPill.layer?.borderWidth = 1.0
+        recordPill.layer?.borderColor = NSColor(hex: 0xFACC15, alpha: 0.35).cgColor
+        headerRow.addSubview(recordPill)
+
+        playerRecordLabel.translatesAutoresizingMaskIntoConstraints = false
+        playerRecordLabel.font = NSFont.monospacedDigitSystemFont(ofSize: 11.0, weight: .bold)
+        playerRecordLabel.textColor = NSColor(hex: 0xFDE68A)
+        playerRecordLabel.lineBreakMode = .byTruncatingTail
+        playerRecordLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        recordPill.addSubview(playerRecordLabel)
 
         let statusPill = NSView()
         statusPill.translatesAutoresizingMaskIntoConstraints = false
@@ -476,6 +589,7 @@ final class LobbyOverlayView: NSView, NSTextFieldDelegate {
         statusTextLabel.translatesAutoresizingMaskIntoConstraints = false
         statusTextLabel.font = NSFont.systemFont(ofSize: 11.5, weight: .bold)
         statusTextLabel.textColor = NSColor(hex: 0xFCA5A5)
+        statusTextLabel.setContentCompressionResistancePriority(.required, for: .horizontal)
         statusPill.addSubview(statusTextLabel)
 
         serverField.translatesAutoresizingMaskIntoConstraints = false
@@ -501,7 +615,16 @@ final class LobbyOverlayView: NSView, NSTextFieldDelegate {
             titleLabel.leadingAnchor.constraint(equalTo: headerRow.leadingAnchor),
             titleLabel.centerYAnchor.constraint(equalTo: headerRow.centerYAnchor),
 
-            statusPill.leadingAnchor.constraint(equalTo: titleLabel.trailingAnchor, constant: 12),
+            recordPill.leadingAnchor.constraint(equalTo: titleLabel.trailingAnchor, constant: 8),
+            recordPill.centerYAnchor.constraint(equalTo: headerRow.centerYAnchor),
+            recordPill.heightAnchor.constraint(equalToConstant: 24),
+
+            playerRecordLabel.leadingAnchor.constraint(equalTo: recordPill.leadingAnchor, constant: 9),
+            playerRecordLabel.trailingAnchor.constraint(equalTo: recordPill.trailingAnchor, constant: -9),
+            playerRecordLabel.centerYAnchor.constraint(equalTo: recordPill.centerYAnchor),
+
+            statusPill.leadingAnchor.constraint(equalTo: recordPill.trailingAnchor, constant: 8),
+            statusPill.trailingAnchor.constraint(lessThanOrEqualTo: serverField.leadingAnchor, constant: -8),
             statusPill.centerYAnchor.constraint(equalTo: headerRow.centerYAnchor),
             statusPill.heightAnchor.constraint(equalToConstant: 24),
 
@@ -516,30 +639,30 @@ final class LobbyOverlayView: NSView, NSTextFieldDelegate {
 
             muteButton.trailingAnchor.constraint(equalTo: headerRow.trailingAnchor),
             muteButton.centerYAnchor.constraint(equalTo: headerRow.centerYAnchor),
-            muteButton.widthAnchor.constraint(equalToConstant: 36),
+            muteButton.widthAnchor.constraint(equalToConstant: 34),
             muteButton.heightAnchor.constraint(equalToConstant: 28),
 
-            sandboxButton.trailingAnchor.constraint(equalTo: muteButton.leadingAnchor, constant: -8),
+            sandboxButton.trailingAnchor.constraint(equalTo: muteButton.leadingAnchor, constant: -6),
             sandboxButton.centerYAnchor.constraint(equalTo: headerRow.centerYAnchor),
-            sandboxButton.widthAnchor.constraint(equalToConstant: 70),
+            sandboxButton.widthAnchor.constraint(equalToConstant: 66),
             sandboxButton.heightAnchor.constraint(equalToConstant: 28),
 
-            connectButton.trailingAnchor.constraint(equalTo: sandboxButton.leadingAnchor, constant: -8),
+            connectButton.trailingAnchor.constraint(equalTo: sandboxButton.leadingAnchor, constant: -6),
             connectButton.centerYAnchor.constraint(equalTo: headerRow.centerYAnchor),
-            connectButton.widthAnchor.constraint(equalToConstant: 56),
+            connectButton.widthAnchor.constraint(equalToConstant: 52),
             connectButton.heightAnchor.constraint(equalToConstant: 28),
 
-            serverField.trailingAnchor.constraint(equalTo: connectButton.leadingAnchor, constant: -8),
+            serverField.trailingAnchor.constraint(equalTo: connectButton.leadingAnchor, constant: -6),
             serverField.centerYAnchor.constraint(equalTo: headerRow.centerYAnchor),
-            serverField.widthAnchor.constraint(equalToConstant: 168)
+            serverField.widthAnchor.constraint(equalToConstant: 152)
         ])
 
-        // Tab Bar
-        let tabBar = NSStackView(views: [tabBattleBtn, tabDeckBtn, tabEncyBtn])
+        // 5-Tab Navigation Bar
+        let tabBar = NSStackView(views: [tabBattleBtn, tabDeckBtn, tabEncyBtn, tabReplaysBtn, tabSettingsBtn])
         tabBar.translatesAutoresizingMaskIntoConstraints = false
         tabBar.orientation = .horizontal
         tabBar.distribution = .fillEqually
-        tabBar.spacing = 10
+        tabBar.spacing = 8
         cardContainer.addSubview(tabBar)
 
         NSLayoutConstraint.activate([
@@ -561,7 +684,7 @@ final class LobbyOverlayView: NSView, NSTextFieldDelegate {
             paneHost.bottomAnchor.constraint(equalTo: cardContainer.bottomAnchor, constant: -18)
         ])
 
-        for pane in [battlePane, deckPane, encyPane] {
+        for pane in [battlePane, deckPane, encyPane, replaysPane, settingsPane] {
             pane.translatesAutoresizingMaskIntoConstraints = false
             paneHost.addSubview(pane)
             NSLayoutConstraint.activate([
@@ -1033,6 +1156,380 @@ final class LobbyOverlayView: NSView, NSTextFieldDelegate {
         return card
     }
 
+    // MARK: - Replays ("战报") Pane
+
+    private func setupReplaysPane() {
+        let headerCard = NSView()
+        headerCard.translatesAutoresizingMaskIntoConstraints = false
+        headerCard.wantsLayer = true
+        headerCard.layer?.backgroundColor = NSColor(hex: 0x131D30, alpha: 0.92).cgColor
+        headerCard.layer?.cornerRadius = 11.0
+        headerCard.layer?.borderWidth = 1.0
+        headerCard.layer?.borderColor = NSColor(hex: 0xFACC15, alpha: 0.28).cgColor
+        replaysPane.addSubview(headerCard)
+
+        replaysRecordLabel.translatesAutoresizingMaskIntoConstraints = false
+        replaysRecordLabel.font = NSFont.monospacedDigitSystemFont(ofSize: 12.0, weight: .bold)
+        replaysRecordLabel.textColor = NSColor(hex: 0xFDE68A)
+        headerCard.addSubview(replaysRecordLabel)
+
+        refreshReplaysBtn.translatesAutoresizingMaskIntoConstraints = false
+        headerCard.addSubview(refreshReplaysBtn)
+
+        replaysStatusLabel.translatesAutoresizingMaskIntoConstraints = false
+        replaysStatusLabel.font = NSFont.systemFont(ofSize: 11.5, weight: .medium)
+        replaysStatusLabel.textColor = NSColor(hex: 0x94A3B8)
+        replaysPane.addSubview(replaysStatusLabel)
+
+        let scrollView = NSScrollView()
+        scrollView.translatesAutoresizingMaskIntoConstraints = false
+        scrollView.drawsBackground = false
+        scrollView.hasVerticalScroller = true
+        scrollView.autohidesScrollers = true
+        replaysPane.addSubview(scrollView)
+
+        let docView = FlippedContentView()
+        docView.translatesAutoresizingMaskIntoConstraints = false
+        scrollView.documentView = docView
+
+        replaysListStack.translatesAutoresizingMaskIntoConstraints = false
+        replaysListStack.orientation = .vertical
+        replaysListStack.alignment = .leading
+        replaysListStack.spacing = 8
+        docView.addSubview(replaysListStack)
+
+        NSLayoutConstraint.activate([
+            headerCard.topAnchor.constraint(equalTo: replaysPane.topAnchor),
+            headerCard.leadingAnchor.constraint(equalTo: replaysPane.leadingAnchor),
+            headerCard.trailingAnchor.constraint(equalTo: replaysPane.trailingAnchor),
+            headerCard.heightAnchor.constraint(equalToConstant: 40),
+
+            replaysRecordLabel.leadingAnchor.constraint(equalTo: headerCard.leadingAnchor, constant: 14),
+            replaysRecordLabel.centerYAnchor.constraint(equalTo: headerCard.centerYAnchor),
+            replaysRecordLabel.trailingAnchor.constraint(lessThanOrEqualTo: refreshReplaysBtn.leadingAnchor, constant: -10),
+
+            refreshReplaysBtn.trailingAnchor.constraint(equalTo: headerCard.trailingAnchor, constant: -10),
+            refreshReplaysBtn.centerYAnchor.constraint(equalTo: headerCard.centerYAnchor),
+            refreshReplaysBtn.widthAnchor.constraint(equalToConstant: 96),
+            refreshReplaysBtn.heightAnchor.constraint(equalToConstant: 26),
+
+            replaysStatusLabel.topAnchor.constraint(equalTo: headerCard.bottomAnchor, constant: 8),
+            replaysStatusLabel.leadingAnchor.constraint(equalTo: replaysPane.leadingAnchor, constant: 4),
+            replaysStatusLabel.trailingAnchor.constraint(equalTo: replaysPane.trailingAnchor, constant: -4),
+
+            scrollView.topAnchor.constraint(equalTo: replaysStatusLabel.bottomAnchor, constant: 8),
+            scrollView.leadingAnchor.constraint(equalTo: replaysPane.leadingAnchor),
+            scrollView.trailingAnchor.constraint(equalTo: replaysPane.trailingAnchor),
+            scrollView.bottomAnchor.constraint(equalTo: replaysPane.bottomAnchor),
+
+            docView.widthAnchor.constraint(equalTo: scrollView.contentView.widthAnchor),
+            replaysListStack.topAnchor.constraint(equalTo: docView.topAnchor, constant: 2),
+            replaysListStack.leadingAnchor.constraint(equalTo: docView.leadingAnchor, constant: 2),
+            replaysListStack.trailingAnchor.constraint(equalTo: docView.trailingAnchor, constant: -12),
+            replaysListStack.bottomAnchor.constraint(equalTo: docView.bottomAnchor, constant: -8)
+        ])
+    }
+
+    private func makeReplayRow(summary: ReplaySummary) -> NSView {
+        let card = NSView()
+        card.translatesAutoresizingMaskIntoConstraints = false
+        card.wantsLayer = true
+        card.layer?.backgroundColor = NSColor(hex: 0x151E30, alpha: 0.94).cgColor
+        card.layer?.cornerRadius = 11.0
+        card.layer?.borderWidth = 1.0
+
+        let outcomeText: String
+        let outcomeBg: UInt32
+        let borderHex: UInt32
+        switch summary.winner {
+        case .draw:
+            outcomeText = "平局"
+            outcomeBg = 0x854D0E
+            borderHex = 0xFACC15
+        case .side(0):
+            outcomeText = (summary.mode == .bot) ? "我方胜" : "蓝方胜"
+            outcomeBg = 0x1D4ED8
+            borderHex = 0x60A5FA
+        default:
+            outcomeText = (summary.mode == .bot) ? "AI 胜" : "红方胜"
+            outcomeBg = 0x991B1B
+            borderHex = 0xF87171
+        }
+        card.layer?.borderColor = NSColor(hex: borderHex, alpha: 0.36).cgColor
+
+        let badge = NSTextField(labelWithString: outcomeText)
+        badge.translatesAutoresizingMaskIntoConstraints = false
+        badge.font = NSFont.systemFont(ofSize: 11.5, weight: .heavy)
+        badge.textColor = .white
+        badge.alignment = .center
+        badge.wantsLayer = true
+        badge.layer?.backgroundColor = NSColor(hex: outcomeBg).cgColor
+        badge.layer?.cornerRadius = 7.0
+        card.addSubview(badge)
+
+        let c0 = summary.crowns.count > 0 ? summary.crowns[0] : 0
+        let c1 = summary.crowns.count > 1 ? summary.crowns[1] : 0
+        let modeDesc: String
+        switch summary.mode {
+        case .bot:
+            let dName = summary.botDifficulty?.displayName ?? "普通"
+            modeDesc = "人机 (\(dName))"
+        case .pvp:
+            modeDesc = "联机对战"
+        }
+
+        let secs = max(0, summary.durationTicks / 20)
+        let durText = String(format: "%02d:%02d", secs / 60, secs % 60)
+        let timeStr = formatReplayTimestamp(summary.endedAt)
+        let timeSuffix = timeStr.isEmpty ? "" : "  ·  \(timeStr)"
+
+        let topMeta = NSTextField(
+            labelWithString: "👑 \(c0) : \(c1)  ·  \(modeDesc)  ·  时长 \(durText)  ·  \(summary.actionCount) 次出牌\(timeSuffix)"
+        )
+        topMeta.translatesAutoresizingMaskIntoConstraints = false
+        topMeta.font = NSFont.monospacedDigitSystemFont(ofSize: 12.0, weight: .bold)
+        topMeta.textColor = .white
+        card.addSubview(topMeta)
+
+        let reasonLbl = NSTextField(labelWithString: "结果：\(summary.winReason)")
+        reasonLbl.translatesAutoresizingMaskIntoConstraints = false
+        reasonLbl.font = NSFont.systemFont(ofSize: 11.0, weight: .medium)
+        reasonLbl.textColor = NSColor(hex: 0xCBD5E1)
+        card.addSubview(reasonLbl)
+
+        let d0Names = summary.deck0.map { CardCatalog.card(for: $0).name }.joined(separator: " / ")
+        let d1Names = summary.deck1.map { CardCatalog.card(for: $0).name }.joined(separator: " / ")
+        let deckLbl = NSTextField(wrappingLabelWithString: "蓝方：\(d0Names)\n红方：\(d1Names)")
+        deckLbl.translatesAutoresizingMaskIntoConstraints = false
+        deckLbl.font = NSFont.systemFont(ofSize: 10.5, weight: .regular)
+        deckLbl.textColor = NSColor(hex: 0x94A3B8)
+        card.addSubview(deckLbl)
+
+        NSLayoutConstraint.activate([
+            badge.topAnchor.constraint(equalTo: card.topAnchor, constant: 10),
+            badge.leadingAnchor.constraint(equalTo: card.leadingAnchor, constant: 12),
+            badge.widthAnchor.constraint(equalToConstant: 56),
+            badge.heightAnchor.constraint(equalToConstant: 20),
+
+            topMeta.centerYAnchor.constraint(equalTo: badge.centerYAnchor),
+            topMeta.leadingAnchor.constraint(equalTo: badge.trailingAnchor, constant: 10),
+            topMeta.trailingAnchor.constraint(lessThanOrEqualTo: card.trailingAnchor, constant: -12),
+
+            reasonLbl.topAnchor.constraint(equalTo: badge.bottomAnchor, constant: 6),
+            reasonLbl.leadingAnchor.constraint(equalTo: card.leadingAnchor, constant: 12),
+            reasonLbl.trailingAnchor.constraint(equalTo: card.trailingAnchor, constant: -12),
+
+            deckLbl.topAnchor.constraint(equalTo: reasonLbl.bottomAnchor, constant: 4),
+            deckLbl.leadingAnchor.constraint(equalTo: card.leadingAnchor, constant: 12),
+            deckLbl.trailingAnchor.constraint(equalTo: card.trailingAnchor, constant: -12),
+            deckLbl.bottomAnchor.constraint(equalTo: card.bottomAnchor, constant: -10)
+        ])
+
+        return card
+    }
+
+    private static let replayIsoFormatterWithFrac: ISO8601DateFormatter = {
+        let fmt = ISO8601DateFormatter()
+        fmt.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+        return fmt
+    }()
+
+    private static let replayIsoFormatterBasic: ISO8601DateFormatter = {
+        let fmt = ISO8601DateFormatter()
+        fmt.formatOptions = [.withInternetDateTime]
+        return fmt
+    }()
+
+    private static let replayDateFormatter: DateFormatter = {
+        let fmt = DateFormatter()
+        fmt.dateFormat = "MM-dd HH:mm"
+        return fmt
+    }()
+
+    private func formatReplayTimestamp(_ isoString: String) -> String {
+        let trimmed = isoString.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return "" }
+        if let date = Self.replayIsoFormatterWithFrac.date(from: trimmed)
+            ?? Self.replayIsoFormatterBasic.date(from: trimmed) {
+            return Self.replayDateFormatter.string(from: date)
+        }
+        if let epochMs = Double(trimmed), epochMs > 0 {
+            let date = Date(timeIntervalSince1970: epochMs / 1000.0)
+            return Self.replayDateFormatter.string(from: date)
+        }
+        return ""
+    }
+
+    // MARK: - Graphics Quality Settings ("画质") Pane
+
+    private func setupSettingsPane() {
+        let scrollView = NSScrollView()
+        scrollView.translatesAutoresizingMaskIntoConstraints = false
+        scrollView.drawsBackground = false
+        scrollView.hasVerticalScroller = true
+        scrollView.autohidesScrollers = true
+        settingsPane.addSubview(scrollView)
+
+        let docView = FlippedContentView()
+        docView.translatesAutoresizingMaskIntoConstraints = false
+        scrollView.documentView = docView
+
+        let stack = NSStackView()
+        stack.translatesAutoresizingMaskIntoConstraints = false
+        stack.orientation = .vertical
+        stack.alignment = .leading
+        stack.spacing = 9
+        docView.addSubview(stack)
+
+        let intro = NSTextField(
+            wrappingLabelWithString: "画质完全由玩家自主控制：默认「高 (100% 原画质)」且永不后台自动降画质，调整任何开关即时生效并永久保存。"
+        )
+        intro.font = NSFont.systemFont(ofSize: 12.0, weight: .semibold)
+        intro.textColor = NSColor(hex: 0x93C5FD)
+        stack.addArrangedSubview(intro)
+        intro.widthAnchor.constraint(equalTo: stack.widthAnchor).isActive = true
+
+        func makeOptionCard(title: String, subtitle: String, buttons: [StyledActionButton]) -> NSView {
+            let box = NSView()
+            box.translatesAutoresizingMaskIntoConstraints = false
+            box.wantsLayer = true
+            box.layer?.backgroundColor = NSColor(hex: 0x141E30, alpha: 0.94).cgColor
+            box.layer?.cornerRadius = 11.0
+            box.layer?.borderWidth = 1.0
+            box.layer?.borderColor = NSColor(white: 1.0, alpha: 0.1).cgColor
+
+            let titleLbl = NSTextField(labelWithString: title)
+            titleLbl.translatesAutoresizingMaskIntoConstraints = false
+            titleLbl.font = NSFont.systemFont(ofSize: 13.0, weight: .bold)
+            titleLbl.textColor = .white
+            box.addSubview(titleLbl)
+
+            let subLbl = NSTextField(labelWithString: subtitle)
+            subLbl.translatesAutoresizingMaskIntoConstraints = false
+            subLbl.font = NSFont.systemFont(ofSize: 10.5, weight: .regular)
+            subLbl.textColor = NSColor(hex: 0x94A3B8)
+            box.addSubview(subLbl)
+
+            let btnRow = NSStackView(views: buttons)
+            btnRow.translatesAutoresizingMaskIntoConstraints = false
+            btnRow.orientation = .horizontal
+            btnRow.distribution = .fillEqually
+            btnRow.spacing = 6
+            box.addSubview(btnRow)
+
+            let rowW: CGFloat = buttons.count >= 5 ? 390 : (buttons.count == 3 ? 286 : 196)
+            NSLayoutConstraint.activate([
+                box.heightAnchor.constraint(equalToConstant: 50),
+
+                titleLbl.topAnchor.constraint(equalTo: box.topAnchor, constant: 8),
+                titleLbl.leadingAnchor.constraint(equalTo: box.leadingAnchor, constant: 14),
+
+                subLbl.topAnchor.constraint(equalTo: titleLbl.bottomAnchor, constant: 2),
+                subLbl.leadingAnchor.constraint(equalTo: box.leadingAnchor, constant: 14),
+                subLbl.trailingAnchor.constraint(lessThanOrEqualTo: btnRow.leadingAnchor, constant: -10),
+
+                btnRow.trailingAnchor.constraint(equalTo: box.trailingAnchor, constant: -12),
+                btnRow.centerYAnchor.constraint(equalTo: box.centerYAnchor),
+                btnRow.widthAnchor.constraint(equalToConstant: rowW),
+                btnRow.heightAnchor.constraint(equalToConstant: 28)
+            ])
+            return box
+        }
+
+        let rows: [NSView] = [
+            makeOptionCard(
+                title: "画质预设",
+                subtitle: "一键切换整套 Metal 渲染与 UI 特效档位",
+                buttons: [presetUltraBtn, presetHighBtn, presetMediumBtn, presetLowBtn, presetCustomBtn]
+            ),
+            makeOptionCard(
+                title: "实时阴影 (Shadow Map)",
+                subtitle: "方向光实时软阴影贴图分辨率（默认 2048²）",
+                buttons: [shadowHighBtn, shadowMediumBtn, shadowOffBtn]
+            ),
+            makeOptionCard(
+                title: "抗锯齿 (MSAA)",
+                subtitle: "Metal 硬件多重采样边缘平滑（默认 4×）",
+                buttons: [aaOnBtn, aaOffBtn]
+            ),
+            makeOptionCard(
+                title: "渲染清晰度 (Render Scale)",
+                subtitle: "Retina 视网膜屏幕渲染缩放倍率（默认 2.0×）",
+                buttons: [scale20Btn, scale15Btn, scale10Btn]
+            ),
+            makeOptionCard(
+                title: "界面毛玻璃 (Glass UI)",
+                subtitle: "大厅与战斗 HUD 半透明磨砂层次效果",
+                buttons: [glassOnBtn, glassOffBtn]
+            ),
+            makeOptionCard(
+                title: "粒子特效密度",
+                subtitle: "爆炸碎片、受击火花与圣水消散粒子上限",
+                buttons: [particlesFullBtn, particlesReducedBtn]
+            )
+        ]
+
+        for row in rows {
+            stack.addArrangedSubview(row)
+            row.widthAnchor.constraint(equalTo: stack.widthAnchor).isActive = true
+        }
+
+        NSLayoutConstraint.activate([
+            scrollView.topAnchor.constraint(equalTo: settingsPane.topAnchor),
+            scrollView.leadingAnchor.constraint(equalTo: settingsPane.leadingAnchor),
+            scrollView.trailingAnchor.constraint(equalTo: settingsPane.trailingAnchor),
+            scrollView.bottomAnchor.constraint(equalTo: settingsPane.bottomAnchor),
+
+            docView.widthAnchor.constraint(equalTo: scrollView.contentView.widthAnchor),
+            stack.topAnchor.constraint(equalTo: docView.topAnchor, constant: 2),
+            stack.leadingAnchor.constraint(equalTo: docView.leadingAnchor, constant: 2),
+            stack.trailingAnchor.constraint(equalTo: docView.trailingAnchor, constant: -12),
+            stack.bottomAnchor.constraint(equalTo: docView.bottomAnchor, constant: -8)
+        ])
+    }
+
+    private func updateGraphicsSettingsButtons() {
+        let onBg = NSColor(hex: 0x2563EB)
+        let onBorder = NSColor(hex: 0x93C5FD, alpha: 0.85)
+        let offBg = NSColor(hex: 0x1E293B)
+        let offBorder = NSColor(white: 1.0, alpha: 0.14)
+
+        func style(_ btn: StyledActionButton, active: Bool, accentBg: NSColor = onBg) {
+            btn.updatePalette(bgColor: active ? accentBg : offBg, borderColor: active ? onBorder : offBorder)
+        }
+
+        style(presetUltraBtn, active: graphicsSettings.preset == .ultra, accentBg: NSColor(hex: 0x7C3AED))
+        style(presetHighBtn, active: graphicsSettings.preset == .high)
+        style(presetMediumBtn, active: graphicsSettings.preset == .medium, accentBg: NSColor(hex: 0x059669))
+        style(presetLowBtn, active: graphicsSettings.preset == .low, accentBg: NSColor(hex: 0xD97706))
+        style(presetCustomBtn, active: graphicsSettings.preset == .custom, accentBg: NSColor(hex: 0x0284C7))
+
+        style(shadowHighBtn, active: graphicsSettings.shadowQuality == .high)
+        style(shadowMediumBtn, active: graphicsSettings.shadowQuality == .medium)
+        style(shadowOffBtn, active: graphicsSettings.shadowQuality == .off)
+
+        style(aaOnBtn, active: graphicsSettings.antialias)
+        style(aaOffBtn, active: !graphicsSettings.antialias)
+
+        style(scale20Btn, active: graphicsSettings.renderScale >= 1.8)
+        style(scale15Btn, active: graphicsSettings.renderScale >= 1.25 && graphicsSettings.renderScale < 1.8)
+        style(scale10Btn, active: graphicsSettings.renderScale < 1.25)
+
+        style(glassOnBtn, active: graphicsSettings.glassBlur)
+        style(glassOffBtn, active: !graphicsSettings.glassBlur)
+
+        style(particlesFullBtn, active: graphicsSettings.particleDensity == .full)
+        style(particlesReducedBtn, active: graphicsSettings.particleDensity == .reduced)
+    }
+
+    private func emitGraphicsUpdate(_ next: GraphicsQualitySettings) {
+        graphicsSettings = next
+        ClientStorage.saveGraphicsSettings(next)
+        updateGraphicsSettingsButtons()
+        applyGlassBlur(next.glassBlur)
+        delegate?.lobbyDidChangeGraphicsSettings(next)
+    }
+
     // MARK: - Dynamic Deck Builder & Strip Refresh
 
     private func averageCostString() -> String {
@@ -1127,7 +1624,7 @@ final class LobbyOverlayView: NSView, NSTextFieldDelegate {
     private func updateDeckStates() {
         let avg = averageCostString()
         deckHeaderLabel.stringValue = "10 选 8 可视化编组 · 已选 \(deck.count)/8 张 · 均费 \(avg)"
-        tabDeckBtn.setButtonTitle("🃏 卡组编组 (\(deck.count)/8)")
+        tabDeckBtn.setButtonTitle("🃏 卡组 (\(deck.count)/8)")
 
         for cid in GameConstants.allCardIds {
             if let tile = deckTileViews[cid] {
@@ -1186,12 +1683,20 @@ final class LobbyOverlayView: NSView, NSTextFieldDelegate {
         battlePane.isHidden = (idx != 0)
         deckPane.isHidden = (idx != 1)
         encyPane.isHidden = (idx != 2)
+        replaysPane.isHidden = (idx != 3)
+        settingsPane.isHidden = (idx != 4)
 
         let activeBg = NSColor(hex: 0x2563EB)
         let inactiveBg = NSColor(hex: 0x1E293B)
         tabBattleBtn.updatePalette(bgColor: idx == 0 ? activeBg : inactiveBg)
         tabDeckBtn.updatePalette(bgColor: idx == 1 ? activeBg : inactiveBg)
         tabEncyBtn.updatePalette(bgColor: idx == 2 ? activeBg : inactiveBg)
+        tabReplaysBtn.updatePalette(bgColor: idx == 3 ? activeBg : inactiveBg)
+        tabSettingsBtn.updatePalette(bgColor: idx == 4 ? activeBg : inactiveBg)
+
+        if idx == 3 {
+            delegate?.lobbyDidRequestRefreshReplays()
+        }
     }
 
     // MARK: - Actions & NSTextFieldDelegate
@@ -1218,6 +1723,53 @@ final class LobbyOverlayView: NSView, NSTextFieldDelegate {
         tabDeckBtn.action = #selector(onTabDeck)
         tabEncyBtn.target = self
         tabEncyBtn.action = #selector(onTabEncy)
+        tabReplaysBtn.target = self
+        tabReplaysBtn.action = #selector(onTabReplays)
+        tabSettingsBtn.target = self
+        tabSettingsBtn.action = #selector(onTabSettings)
+
+        refreshReplaysBtn.target = self
+        refreshReplaysBtn.action = #selector(onRefreshReplays)
+
+        presetUltraBtn.target = self
+        presetUltraBtn.action = #selector(onPresetUltra)
+        presetHighBtn.target = self
+        presetHighBtn.action = #selector(onPresetHigh)
+        presetMediumBtn.target = self
+        presetMediumBtn.action = #selector(onPresetMedium)
+        presetLowBtn.target = self
+        presetLowBtn.action = #selector(onPresetLow)
+        presetCustomBtn.target = self
+        presetCustomBtn.action = #selector(onPresetCustom)
+
+        shadowHighBtn.target = self
+        shadowHighBtn.action = #selector(onShadowHigh)
+        shadowMediumBtn.target = self
+        shadowMediumBtn.action = #selector(onShadowMedium)
+        shadowOffBtn.target = self
+        shadowOffBtn.action = #selector(onShadowOff)
+
+        aaOnBtn.target = self
+        aaOnBtn.action = #selector(onAAOn)
+        aaOffBtn.target = self
+        aaOffBtn.action = #selector(onAAOff)
+
+        scale20Btn.target = self
+        scale20Btn.action = #selector(onScale20)
+        scale15Btn.target = self
+        scale15Btn.action = #selector(onScale15)
+        scale10Btn.target = self
+        scale10Btn.action = #selector(onScale10)
+
+        glassOnBtn.target = self
+        glassOnBtn.action = #selector(onGlassOn)
+        glassOffBtn.target = self
+        glassOffBtn.action = #selector(onGlassOff)
+
+        particlesFullBtn.target = self
+        particlesFullBtn.action = #selector(onParticlesFull)
+        particlesReducedBtn.target = self
+        particlesReducedBtn.action = #selector(onParticlesReduced)
     }
 
     @objc private func onReconnect() {
@@ -1280,7 +1832,69 @@ final class LobbyOverlayView: NSView, NSTextFieldDelegate {
     @objc private func onTabBattle() { switchTab(0) }
     @objc private func onTabDeck() { switchTab(1) }
     @objc private func onTabEncy() { switchTab(2) }
+    @objc private func onTabReplays() { switchTab(3) }
+    @objc private func onTabSettings() { switchTab(4) }
     @objc private func onOpenDeckTab() { switchTab(1) }
+    @objc private func onRefreshReplays() { delegate?.lobbyDidRequestRefreshReplays() }
+
+    @objc private func onPresetUltra() { emitGraphicsUpdate(.forPreset(.ultra)) }
+    @objc private func onPresetHigh() { emitGraphicsUpdate(.forPreset(.high)) }
+    @objc private func onPresetMedium() { emitGraphicsUpdate(.forPreset(.medium)) }
+    @objc private func onPresetLow() { emitGraphicsUpdate(.forPreset(.low)) }
+    @objc private func onPresetCustom() {
+        var next = graphicsSettings
+        next.preset = .custom
+        emitGraphicsUpdate(next)
+    }
+
+    @objc private func onShadowHigh() {
+        var next = graphicsSettings; next.preset = .custom; next.shadowQuality = .high
+        emitGraphicsUpdate(next)
+    }
+    @objc private func onShadowMedium() {
+        var next = graphicsSettings; next.preset = .custom; next.shadowQuality = .medium
+        emitGraphicsUpdate(next)
+    }
+    @objc private func onShadowOff() {
+        var next = graphicsSettings; next.preset = .custom; next.shadowQuality = .off
+        emitGraphicsUpdate(next)
+    }
+    @objc private func onAAOn() {
+        var next = graphicsSettings; next.preset = .custom; next.antialias = true
+        emitGraphicsUpdate(next)
+    }
+    @objc private func onAAOff() {
+        var next = graphicsSettings; next.preset = .custom; next.antialias = false
+        emitGraphicsUpdate(next)
+    }
+    @objc private func onScale20() {
+        var next = graphicsSettings; next.preset = .custom; next.renderScale = 2.0
+        emitGraphicsUpdate(next)
+    }
+    @objc private func onScale15() {
+        var next = graphicsSettings; next.preset = .custom; next.renderScale = 1.5
+        emitGraphicsUpdate(next)
+    }
+    @objc private func onScale10() {
+        var next = graphicsSettings; next.preset = .custom; next.renderScale = 1.0
+        emitGraphicsUpdate(next)
+    }
+    @objc private func onGlassOn() {
+        var next = graphicsSettings; next.preset = .custom; next.glassBlur = true
+        emitGraphicsUpdate(next)
+    }
+    @objc private func onGlassOff() {
+        var next = graphicsSettings; next.preset = .custom; next.glassBlur = false
+        emitGraphicsUpdate(next)
+    }
+    @objc private func onParticlesFull() {
+        var next = graphicsSettings; next.preset = .custom; next.particleDensity = .full
+        emitGraphicsUpdate(next)
+    }
+    @objc private func onParticlesReduced() {
+        var next = graphicsSettings; next.preset = .custom; next.particleDensity = .reduced
+        emitGraphicsUpdate(next)
+    }
 
     @objc private func onResetDefaultDeck() {
         deck = GameConstants.defaultDeck
