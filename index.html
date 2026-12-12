@@ -7,13 +7,6 @@
       content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover"
     />
     <title>校园皇室 · 都市校园实时对战</title>
-    <link rel="preconnect" href="https://fonts.googleapis.com" />
-    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
-    <link
-      href="https://fonts.googleapis.com/css2?family=Noto+Sans+SC:wght@400;500;700;900&family=ZCOOL+KuaiLe&display=swap"
-      rel="stylesheet"
-    />
-    <link rel="stylesheet" href="/client/styles.css" />
   </head>
   <body>
     <svg class="svg-defs-hidden" aria-hidden="true">
@@ -68,9 +61,6 @@
             <button id="btn-preview-reset" class="btn-capsule" type="button">重置</button>
             <button id="btn-preview-back" class="btn-capsule" type="button">返回大厅</button>
           </div>
-
-          <div id="event-banner" class="event-banner hidden"></div>
-          <div id="toast" class="toast hidden"></div>
         </div>
 
         <footer id="hud-bottom" class="hidden">
@@ -235,7 +225,17 @@
                   <button id="btn-create-room" class="room-mini-btn create" type="button">创建</button>
                 </div>
                 <div class="room-join-bar">
-                  <input id="room-code-input" type="text" maxlength="6" placeholder="输入房号" aria-label="好友房间号" />
+                  <input
+                    id="room-code-input"
+                    type="text"
+                    maxlength="4"
+                    inputmode="numeric"
+                    pattern="[0-9]*"
+                    autocomplete="off"
+                    enterkeyhint="go"
+                    placeholder="输入房号"
+                    aria-label="好友房间号"
+                  />
                   <button id="btn-join-room" class="room-mini-btn join" type="button">加入</button>
                 </div>
               </div>
@@ -409,6 +409,9 @@
             <p class="dev-hint">提示：点击右上角齿轮或长按主标题可随时打开此面板</p>
           </div>
         </section>
+
+        <div id="event-banner" class="event-banner hidden" role="status" aria-live="polite"></div>
+        <div id="toast" class="toast hidden" role="status" aria-live="polite"></div>
 
         <section id="splash-overlay" class="overlay splash-overlay" aria-label="开机动画">
           <div id="splash-gate" class="splash-gate hidden" role="button" tabindex="0" aria-label="点击启动并播放开机音效">

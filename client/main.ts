@@ -5,9 +5,15 @@ import {
   BUYI_WILD_DOG_STATS,
   CARD_DEFS,
   DEFAULT_DECK,
+  validateDeck,
   WEAK_WILD_DOG_STATS
 } from '../shared/cards.js';
-import { ARENA_WIDTH, TICK_DT, TOWER_TEMPLATES_SIDE_0 } from '../shared/constants.js';
+import {
+  ARENA_WIDTH,
+  isValidDeployPosition,
+  TICK_DT,
+  TOWER_TEMPLATES_SIDE_0
+} from '../shared/constants.js';
 import type {
   CardDef,
   CardId,
@@ -74,8 +80,17 @@ function formatMiniStat(card: CardDef): string {
   return '';
 }
 
+function escapeHtml(raw: string): string {
+  return raw
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;');
+}
+
 function specCell(label: string, value: string, wide = false): string {
-  return `<div class="spec-cell${wide ? ' wide' : ''}"><span>${label}</span><strong>${value}</strong></div>`;
+  return `<div class="spec-cell${wide ? ' wide' : ''}"><span>${escapeHtml(label)}</span><strong>${escapeHtml(value)}</strong></div>`;
 }
 
 function buildSpecGridHtml(card: CardDef): string {
@@ -148,11 +163,13 @@ class GameClient {
   private renderer: ArenaRenderer3D;
   private input: ArenaInput;
 
-  private deck: CardId[] = [...DEFAULT_DECK];
+  private deck: CardId[] = this.loadDeckPref();
   private inspectedCard: CardId = 'wild_dog';
   private snapshot: GameStateSnapshot | null = null;
   private selectedSlot: number | null = null;
   private preview: DeployPreview | null = null;
+  private pendingDeploySlot: number | null = null;
+  private pendingDeployUntilMs = 0;
   private seenVfxIds = new Set<string>();
   private prevTowerAttackAnim = new Map<string, number>();
   private trackedTowerShots = new Map<
@@ -161,14 +178,19 @@ class GameClient {
   >();
   private lastMode: 'bot' | 'quick' | 'room' = 'bot';
   private currentMatchMode: 'bot' | 'pvp' = 'bot';
+  private mySide: Side = 0;
   private localInfiniteElixir = this.loadInfiniteElixirPref();
   private lanUrls: string[] = [];
   private resolvedLanUrl = '';
   private wsConnected = false;
-  private apiReachable = false;
   private sessionId = this.loadOrCreateSessionId();
+  private resumeToken: string | undefined = this.loadResumeToken();
   private inActiveMatch = false;
+  private waitingForMatch = false;
+  private awaitingResumedSnapshot = false;
+  private reconnectAttempts = 0;
   private reconnectTimer: ReturnType<typeof setTimeout> | null = null;
+  private disposed = false;
 
   // Offline 3D Map Showcase / Turret Attack Preview Sandbox
   private previewMode = false;
@@ -184,13 +206,29 @@ class GameClient {
   private prevNextCard: CardId | null = null;
   private announcedDouble = false;
   private announcedOvertime = false;
+
+  // HUD dirty-check cache (eliminates redundant 20Hz DOM writes)
+  private lastTimerText = '';
+  private lastPhaseKey: 'normal' | 'double' | 'overtime' | '' = '';
+  private lastMyCrownsText = '';
+  private lastEnemyCrownsText = '';
+  private lastElixirNumText = '';
+  private lastElixirRatio = -1;
+  private lastInfiniteUi: boolean | null = null;
+  private lastFullElixirUi: boolean | null = null;
+  private lastNextCardId: CardId | null = null;
+  private animRafMap = new WeakMap<HTMLElement, Map<string, number>>();
+  private rafId: number | null = null;
+
   private bannerTimer: ReturnType<typeof setTimeout> | null = null;
   private toastTimer: ReturnType<typeof setTimeout> | null = null;
   private splashTimers: ReturnType<typeof setTimeout>[] = [];
+  private splashExitTimer: ReturnType<typeof setTimeout> | null = null;
   private splashActive = false;
   private splashRunId = 0;
 
   // DOM refs
+  private gameShellEl = document.getElementById('game-shell')!;
   private hudTop = document.getElementById('hud-top')!;
   private hudBottom = document.getElementById('hud-bottom')!;
   private lobbyOverlay = document.getElementById('lobby-overlay')!;
@@ -253,6 +291,7 @@ class GameClient {
           ? this.snapshot.hand[this.selectedSlot] ?? null
           : null,
       isPreviewOrbit: () => this.previewMode,
+      isMatchActive: () => this.inActiveMatch && !this.previewMode,
       selectSlot: (slot) => {
         this.selectedSlot = slot;
         this.syncHandDom();
@@ -268,10 +307,12 @@ class GameClient {
           this.dragGhostEl.classList.add('hidden');
           return;
         }
-        this.dragGhostImgEl.src = cardArtUrl(cardId);
+        const art = cardArtUrl(cardId);
+        if (this.dragGhostImgEl.getAttribute('src') !== art) {
+          this.dragGhostImgEl.src = art;
+        }
         this.dragGhostCostEl.textContent = String(CARD_DEFS[cardId].cost);
-        this.dragGhostEl.style.left = `${cx}px`;
-        this.dragGhostEl.style.top = `${cy}px`;
+        this.dragGhostEl.style.transform = `translate3d(${cx}px, ${cy}px, 0) translate(-50%, -50%) scale(1.06)`;
         this.dragGhostEl.classList.remove('hidden');
       }
     });
@@ -286,12 +327,118 @@ class GameClient {
     void this.fetchLanInfo();
     this.connectWs();
 
-    // Render live 3D arena towers immediately behind lobby
+    // Prepare showcase snapshot for waiting/preview transitions without burning WebGL while occluded
     const showcase = new GameEngine(DEFAULT_DECK, DEFAULT_DECK, { skipShuffle: true });
     this.snapshot = showcase.getSnapshot(0);
 
-    window.addEventListener('resize', () => this.renderer.resize());
-    requestAnimationFrame((t) => this.loop(t));
+    window.addEventListener('resize', this.onWindowResize);
+    window.addEventListener('online', this.onNetworkOnline);
+    document.addEventListener('visibilitychange', this.onVisibilityChange);
+    window.addEventListener('pagehide', this.onPageUnload);
+    window.addEventListener('beforeunload', this.onPageUnload);
+    this.ensureRenderLoop();
+  }
+
+  private readonly onWindowResize = (): void => {
+    this.renderer.resize();
+    this.input.refreshRect();
+  };
+
+  private readonly onNetworkOnline = (): void => {
+    if (this.disposed || this.wsConnected) return;
+    this.reconnectAttempts = 0;
+    this.connectWs();
+  };
+
+  private readonly onVisibilityChange = (): void => {
+    if (this.disposed) return;
+    if (!document.hidden) {
+      this.ensureRenderLoop();
+      if (!this.wsConnected && !this.reconnectTimer) {
+        this.connectWs();
+      }
+    }
+  };
+
+  private readonly onPageUnload = (): void => {
+    this.dispose();
+  };
+
+  private dispose(): void {
+    if (this.disposed) return;
+    this.disposed = true;
+    if (this.rafId !== null) {
+      cancelAnimationFrame(this.rafId);
+      this.rafId = null;
+    }
+    if (this.reconnectTimer) {
+      clearTimeout(this.reconnectTimer);
+      this.reconnectTimer = null;
+    }
+    if (this.bannerTimer) {
+      clearTimeout(this.bannerTimer);
+      this.bannerTimer = null;
+    }
+    if (this.toastTimer) {
+      clearTimeout(this.toastTimer);
+      this.toastTimer = null;
+    }
+    if (this.splashExitTimer) {
+      clearTimeout(this.splashExitTimer);
+      this.splashExitTimer = null;
+    }
+    this.clearSplashTimers();
+    this.stopPreviewMode();
+
+    window.removeEventListener('resize', this.onWindowResize);
+    window.removeEventListener('online', this.onNetworkOnline);
+    document.removeEventListener('visibilitychange', this.onVisibilityChange);
+    window.removeEventListener('pagehide', this.onPageUnload);
+    window.removeEventListener('beforeunload', this.onPageUnload);
+
+    if (this.ws) {
+      const sock = this.ws;
+      this.ws = null;
+      try {
+        sock.close();
+      } catch {
+        // Ignore close errors
+      }
+    }
+    this.input.dispose();
+    this.sound.dispose();
+    (this.renderer as { dispose?: () => void }).dispose?.();
+  }
+
+  private restartCssAnimation(el: HTMLElement, cls: string): void {
+    let map = this.animRafMap.get(el);
+    if (!map) {
+      map = new Map<string, number>();
+      this.animRafMap.set(el, map);
+    }
+    const prevRaf = map.get(cls);
+    if (prevRaf !== undefined) {
+      cancelAnimationFrame(prevRaf);
+      map.delete(cls);
+    }
+    el.classList.remove(cls);
+    const id = requestAnimationFrame(() => {
+      map?.delete(cls);
+      el.classList.add(cls);
+    });
+    map.set(cls, id);
+  }
+
+  private shouldRender3D(): boolean {
+    if (this.disposed || document.hidden) return false;
+    if (!this.splashOverlayEl.classList.contains('hidden')) return false;
+    if (!this.lobbyOverlay.classList.contains('hidden') && !this.previewMode) return false;
+    return true;
+  }
+
+  private ensureRenderLoop(): void {
+    if (this.rafId !== null || !this.shouldRender3D()) return;
+    this.rafId = requestAnimationFrame((t) => this.loop(t));
   }
 
   private initHandSlots(): void {
@@ -356,9 +503,10 @@ class GameClient {
       btn.addEventListener('pointercancel', resetCardTilt);
 
       btn.addEventListener('pointerdown', (e) => {
+        if (e.pointerType === 'mouse' && e.button !== 0) return;
         e.preventDefault();
         resetCardTilt();
-        if (!this.snapshot) return;
+        if (!this.inActiveMatch || !this.snapshot) return;
         const slotObj = this.handSlotDoms[idx];
         const cardId = slotObj.cardId;
         if (!cardId) return;
@@ -371,7 +519,7 @@ class GameClient {
           this.syncHandDom();
           return;
         }
-        this.input.startCardDrag(idx, cardId, e.clientX, e.clientY);
+        this.input.startCardDrag(idx, cardId, e.clientX, e.clientY, e.pointerId);
       });
 
       this.handSlotsEl.appendChild(btn);
@@ -387,12 +535,32 @@ class GameClient {
     }
   }
 
+  private loadDeckPref(): CardId[] {
+    try {
+      const raw = window.localStorage.getItem('campus_royale_deck');
+      if (!raw) return [...DEFAULT_DECK];
+      const parsed: unknown = JSON.parse(raw);
+      return validateDeck(parsed);
+    } catch {
+      return [...DEFAULT_DECK];
+    }
+  }
+
+  private saveDeckPref(deck: CardId[]): void {
+    if (deck.length !== 8) return;
+    try {
+      window.localStorage.setItem('campus_royale_deck', JSON.stringify(deck));
+    } catch {
+      // Ignore storage quota or private browsing errors
+    }
+  }
+
   private loadInfiniteElixirPref(): boolean {
     try {
       const saved = window.localStorage.getItem('campus_royale_infinite_elixir');
-      return saved === null ? true : saved !== 'false';
+      return saved === 'true';
     } catch {
-      return true;
+      return false;
     }
   }
 
@@ -488,7 +656,7 @@ class GameClient {
     });
 
     document.getElementById('btn-preview-reset')!.addEventListener('click', () => {
-      this.renderer.resetPreviewCamera();
+      this.resetPreviewSandbox();
     });
 
     document.querySelector<HTMLImageElement>('.arena-hero-art')?.addEventListener('error', (e) => {
@@ -514,20 +682,30 @@ class GameClient {
       this.send({ type: 'CREATE_ROOM', deck: this.deck });
     });
 
-    document.getElementById('btn-join-room')!.addEventListener('click', () => {
+    const roomCodeInput = document.getElementById('room-code-input') as HTMLInputElement;
+    const joinRoom = (): void => {
       if (!this.ensureDeckReady()) return;
-      const input = document.getElementById('room-code-input') as HTMLInputElement;
-      const code = input.value.trim();
-      if (!code) {
+      const code = roomCodeInput.value.replace(/\D/g, '').trim();
+      roomCodeInput.value = code;
+      if (code.length < 4) {
         this.showToast('请输入4位房间号');
         return;
       }
       this.stopPreviewMode();
       this.lastMode = 'room';
       this.send({ type: 'JOIN_ROOM', roomCode: code, deck: this.deck });
+    };
+
+    document.getElementById('btn-join-room')!.addEventListener('click', joinRoom);
+    roomCodeInput.addEventListener('keydown', (e) => {
+      if (e.key === 'Enter') {
+        e.preventDefault();
+        joinRoom();
+      }
     });
 
     document.getElementById('btn-cancel-wait')!.addEventListener('click', () => {
+      this.waitingForMatch = false;
       this.send({ type: 'CANCEL_MATCH' });
       this.waitingOverlay.classList.add('hidden');
       this.lobbyOverlay.classList.remove('hidden');
@@ -535,7 +713,9 @@ class GameClient {
 
     document.getElementById('btn-reset-deck')!.addEventListener('click', () => {
       this.deck = [...DEFAULT_DECK];
+      this.saveDeckPref(this.deck);
       this.renderDeckBuilder();
+      this.showToast('已重置为默认出战卡组');
     });
 
     document.querySelectorAll<HTMLButtonElement>('.lobby-tab[data-tab]').forEach((btn) => {
@@ -550,7 +730,11 @@ class GameClient {
     });
 
     document.getElementById('mute-btn')!.addEventListener('click', () => {
-      this.sound.setMuted(!this.sound.muted);
+      const nextMuted = !this.sound.muted;
+      this.sound.setMuted(nextMuted);
+      if (!nextMuted && this.sound.bgmMuted) {
+        this.sound.setBgmMuted(false);
+      }
       this.syncAudioButtons();
     });
 
@@ -577,11 +761,15 @@ class GameClient {
     });
 
     this.replaySplashBtn.addEventListener('click', () => {
-      void this.sound.unlockAudio();
+      void this.sound.unlockAudio(250);
       void this.startSplashSequence(true);
     });
 
     document.getElementById('btn-rematch')!.addEventListener('click', () => {
+      if (!this.wsConnected || !this.ws || this.ws.readyState !== WebSocket.OPEN) {
+        this.showToast('正在连接服务器...');
+        return;
+      }
       this.resultOverlay.classList.add('hidden');
       if (this.lastMode === 'bot') {
         this.send({ type: 'START_BOT', deck: this.deck, infiniteElixir: this.localInfiniteElixir });
@@ -601,7 +789,8 @@ class GameClient {
     const bgmOff = this.sound.muted || this.sound.bgmMuted;
     this.lobbyBgmBtn.classList.toggle('is-muted', bgmOff);
     this.lobbyBgmBtn.setAttribute('aria-pressed', String(!bgmOff));
-    this.lobbyBgmBtn.innerHTML = `${svgIcon(bgmOff ? 'volumeOff' : 'volumeOn')}<span>${bgmOff ? '静音' : '音乐'}</span>`;
+    const label = this.sound.muted ? '已静音' : bgmOff ? '音乐关' : '音乐';
+    this.lobbyBgmBtn.innerHTML = `${svgIcon(bgmOff ? 'volumeOff' : 'volumeOn')}<span>${label}</span>`;
   }
 
   private clearSplashTimers(): void {
@@ -621,20 +810,38 @@ class GameClient {
     this.splashStageLogoEl.classList.add('hidden');
     this.splashStageLoadingEl.classList.add('hidden');
 
-    const unlocked = await this.sound.unlockAudio();
+    // Never hang indefinitely on browsers whose autoplay policy keeps AudioContext.resume() pending
+    const unlocked = this.sound.isAudioUnlocked() || (await this.sound.unlockAudio(120));
+    if (this.disposed) return;
+    if (this.inActiveMatch) {
+      this.finishSplash(false);
+      return;
+    }
     if (unlocked) {
       void this.startSplashSequence(false);
       return;
     }
 
     this.splashGateEl.classList.remove('hidden');
-    const launch = (): void => {
-      this.splashGateEl.removeEventListener('pointerdown', onPointer);
+    let launched = false;
+    const cleanup = (): void => {
+      this.splashGateEl.removeEventListener('pointerdown', onTap);
+      this.splashGateEl.removeEventListener('touchend', onTap);
+      this.splashGateEl.removeEventListener('click', onTap);
       this.splashGateEl.removeEventListener('keydown', onKey);
-      void this.sound.unlockAudio();
+    };
+    const launch = (): void => {
+      if (launched || this.disposed) return;
+      launched = true;
+      cleanup();
+      void this.sound.unlockAudio(250);
+      if (this.inActiveMatch) {
+        this.finishSplash(false);
+        return;
+      }
       void this.startSplashSequence(false);
     };
-    const onPointer = (): void => {
+    const onTap = (): void => {
       launch();
     };
     const onKey = (e: KeyboardEvent): void => {
@@ -643,13 +850,19 @@ class GameClient {
         launch();
       }
     };
-    this.splashGateEl.addEventListener('pointerdown', onPointer);
+    this.splashGateEl.addEventListener('pointerdown', onTap);
+    this.splashGateEl.addEventListener('touchend', onTap);
+    this.splashGateEl.addEventListener('click', onTap);
     this.splashGateEl.addEventListener('keydown', onKey);
   }
 
   private async startSplashSequence(forceReload: boolean): Promise<void> {
     const runId = ++this.splashRunId;
     this.clearSplashTimers();
+    if (this.splashExitTimer) {
+      clearTimeout(this.splashExitTimer);
+      this.splashExitTimer = null;
+    }
     this.splashActive = true;
     this.sound.stopBgm(220, true);
 
@@ -662,7 +875,7 @@ class GameClient {
     this.splashProgressPctEl.textContent = '0%';
     this.splashTipEl.textContent = SPLASH_TIPS[Math.floor(Math.random() * SPLASH_TIPS.length)];
 
-    this.splashStageLogoEl.classList.remove('hidden', 'active', 'blackout', 'fade-out');
+    this.splashStageLogoEl.classList.remove('hidden', 'active', 'blackout');
 
     const info = await this.sound.playSplashIntro({
       forceReload,
@@ -675,8 +888,7 @@ class GameClient {
     if (this.splashRunId !== runId || !this.splashActive) return;
 
     this.splashStageLogoEl.style.setProperty('--beat-scale', String(info.beatScale));
-    void this.splashStageLogoEl.offsetWidth;
-    this.splashStageLogoEl.classList.add('active');
+    this.restartCssAnimation(this.splashStageLogoEl, 'active');
 
     const blackoutMs = Math.max(900, info.stage1CutMs - 260);
     this.scheduleSplashTimer(() => {
@@ -690,8 +902,7 @@ class GameClient {
       if (this.splashRunId !== runId || !this.splashActive) return;
       this.splashStageLogoEl.classList.add('hidden');
       this.splashStageLoadingEl.classList.remove('hidden');
-      void this.splashStageLoadingEl.offsetWidth;
-      this.splashStageLoadingEl.classList.add('active');
+      this.restartCssAnimation(this.splashStageLoadingEl, 'active');
 
       const steps: Array<[number, number]> = [
         [30, 16],
@@ -720,18 +931,34 @@ class GameClient {
     this.splashRunId++;
     this.splashActive = false;
     this.clearSplashTimers();
+    if (this.splashExitTimer) {
+      clearTimeout(this.splashExitTimer);
+      this.splashExitTimer = null;
+    }
     if (stopAudio) {
       this.sound.stopSplashIntro();
     }
-    if (!this.lobbyOverlay.classList.contains('hidden')) {
+    this.splashGateEl.classList.add('hidden');
+    if (!this.lobbyOverlay.classList.contains('hidden') && !this.inActiveMatch) {
       void this.sound.playBgm('lobby', { fadeInMs: 900 });
     }
     void this.sound.preloadSfx();
+
+    if (stopAudio && this.inActiveMatch) {
+      // Immediate hide when jumping straight into an active or resumed match
+      this.splashOverlayEl.classList.add('hidden');
+      this.splashOverlayEl.classList.remove('exiting');
+      this.ensureRenderLoop();
+      return;
+    }
+
     this.splashOverlayEl.classList.add('exiting');
-    setTimeout(() => {
+    this.splashExitTimer = setTimeout(() => {
+      this.splashExitTimer = null;
       if (this.splashActive) return;
       this.splashOverlayEl.classList.add('hidden');
       this.splashOverlayEl.classList.remove('exiting');
+      this.ensureRenderLoop();
     }, 360);
   }
 
@@ -750,12 +977,14 @@ class GameClient {
     this.previewMode = true;
     this.selectedSlot = null;
     this.preview = null;
+    this.input.cancelDrag();
     this.resetCombatAudioState();
     void this.sound.preloadSfx();
     this.renderer.resetMatchState();
     this.renderer.setMySide(0);
     this.renderer.setPreviewOrbit(true);
 
+    this.gameShellEl.classList.remove('in-match');
     this.lobbyOverlay.classList.add('hidden');
     this.waitingOverlay.classList.add('hidden');
     this.resultOverlay.classList.add('hidden');
@@ -763,6 +992,7 @@ class GameClient {
     this.hudBottom.classList.add('hidden');
     this.previewControlsEl.classList.remove('hidden');
     this.renderer.resize();
+    this.input.refreshRect();
 
     this.previewEngine = new GameEngine(DEFAULT_DECK, DEFAULT_DECK, { skipShuffle: true });
     this.snapshot = this.previewEngine.getSnapshot(0);
@@ -770,15 +1000,34 @@ class GameClient {
 
     if (this.previewTickTimer) clearInterval(this.previewTickTimer);
     this.previewTickTimer = setInterval(() => {
-      if (!this.previewEngine) return;
+      if (!this.previewEngine || document.hidden) return;
       this.previewEngine.step(TICK_DT);
       this.snapshot = this.previewEngine.getSnapshot(0);
       this.triggerVfxAudio(this.snapshot);
     }, 50);
+
+    this.ensureRenderLoop();
+  }
+
+  private resetPreviewSandbox(): void {
+    this.renderer.resetPreviewCamera();
+    if (!this.previewMode) return;
+    this.resetCombatAudioState();
+    this.renderer.resetMatchState();
+    this.renderer.setMySide(0);
+    this.previewToggleIdx = 0;
+    this.previewEngine = new GameEngine(DEFAULT_DECK, DEFAULT_DECK, { skipShuffle: true });
+    this.snapshot = this.previewEngine.getSnapshot(0);
+    this.spawnPreviewTestTarget();
   }
 
   private spawnPreviewTestTarget(): void {
     if (!this.previewEngine) return;
+    if (this.previewEngine.phase === 'ended') {
+      this.resetCombatAudioState();
+      this.renderer.resetMatchState();
+      this.previewEngine = new GameEngine(DEFAULT_DECK, DEFAULT_DECK, { skipShuffle: true });
+    }
     const laneX = this.previewToggleIdx % 2 === 0 ? 4.0 : 14.0;
     const showcaseCards: CardId[] = [
       'wild_dog',
@@ -843,9 +1092,24 @@ class GameClient {
       const isTarget = key === tab;
       paneEl.classList.toggle('active', isTarget);
       if (isTarget) {
-        void paneEl.offsetWidth;
-        paneEl.classList.add(dirClass);
+        this.restartCssAnimation(paneEl, dirClass);
       }
+    }
+  }
+
+  private renderCardInspector(animate = false): void {
+    const insp = CARD_DEFS[this.inspectedCard];
+    this.inspectorEl.innerHTML = `
+      <img class="insp-thumb" src="${cardArtUrl(insp.id)}" alt="${escapeHtml(insp.name)}" />
+      <div class="insp-body">
+        <div class="insp-title">${escapeHtml(insp.name)} · ${insp.cost} 圣水（${escapeHtml(CARD_MINI_TAG[insp.id])}）</div>
+        ${buildSpecGridHtml(insp)}
+        <div>${escapeHtml(insp.summary)}</div>
+        <div class="counter-note">${escapeHtml(insp.counterTip)}</div>
+      </div>
+    `;
+    if (animate) {
+      this.restartCssAnimation(this.inspectorEl, 'swap-in');
     }
   }
 
@@ -868,10 +1132,10 @@ class GameClient {
         ${this.buildElixirDropBadgeHtml(card.cost)}
         <div class="deck-card-frame">
           <div class="deck-card-art">
-            <img src="${cardArtUrl(id)}" alt="${card.name}" />
+            <img src="${cardArtUrl(id)}" alt="${escapeHtml(card.name)}" />
           </div>
           <div class="deck-card-footer">
-            <span class="deck-card-name">${card.name}</span>
+            <span class="deck-card-name">${escapeHtml(card.name)}</span>
           </div>
         </div>
       `;
@@ -899,12 +1163,48 @@ class GameClient {
         <div class="deck-item-thumb">
           <span class="deck-item-cost">${card.cost}</span>
           <span class="deck-item-check" aria-hidden="true">✓</span>
-          <img src="${cardArtUrl(id)}" alt="${card.name}" />
+          <img src="${cardArtUrl(id)}" alt="${escapeHtml(card.name)}" />
         </div>
-        <div class="deck-item-name">${card.name}</div>
-        <div class="deck-item-mini-stat">${formatMiniStat(card)}</div>
+        <div class="deck-item-name">${escapeHtml(card.name)}</div>
+        <div class="deck-item-mini-stat">${escapeHtml(formatMiniStat(card))}</div>
       `;
+
+      let pressTimer: ReturnType<typeof setTimeout> | null = null;
+      let longPressed = false;
+      const clearPress = (): void => {
+        if (pressTimer) {
+          clearTimeout(pressTimer);
+          pressTimer = null;
+        }
+      };
+
+      item.addEventListener('pointerdown', (e) => {
+        if (e.pointerType === 'mouse' && e.button !== 0) return;
+        longPressed = false;
+        clearPress();
+        pressTimer = setTimeout(() => {
+          pressTimer = null;
+          longPressed = true;
+          const changed = this.inspectedCard !== id;
+          this.inspectedCard = id;
+          this.renderCardInspector(changed);
+        }, 420);
+      });
+      item.addEventListener('pointerup', clearPress);
+      item.addEventListener('pointercancel', clearPress);
+      item.addEventListener('pointerleave', clearPress);
+      item.addEventListener('contextmenu', (e) => {
+        e.preventDefault();
+        const changed = this.inspectedCard !== id;
+        this.inspectedCard = id;
+        this.renderCardInspector(changed);
+      });
+
       item.addEventListener('click', () => {
+        if (longPressed) {
+          longPressed = false;
+          return;
+        }
         const changedInspected = this.inspectedCard !== id;
         this.inspectedCard = id;
         if (active) {
@@ -916,26 +1216,16 @@ class GameClient {
         } else {
           this.showToast('卡组已满 8 张，先点掉一张再换入');
         }
+        this.saveDeckPref(this.deck);
         this.renderDeckBuilder();
         if (changedInspected) {
-          this.inspectorEl.classList.remove('swap-in');
-          void this.inspectorEl.offsetWidth;
-          this.inspectorEl.classList.add('swap-in');
+          this.restartCssAnimation(this.inspectorEl, 'swap-in');
         }
       });
       this.deckGridEl.appendChild(item);
     }
 
-    const insp = CARD_DEFS[this.inspectedCard];
-    this.inspectorEl.innerHTML = `
-      <img class="insp-thumb" src="${cardArtUrl(insp.id)}" alt="${insp.name}" />
-      <div class="insp-body">
-        <div class="insp-title">${insp.name} · ${insp.cost} 圣水（${CARD_MINI_TAG[insp.id]}）</div>
-        ${buildSpecGridHtml(insp)}
-        <div>${insp.summary}</div>
-        <div class="counter-note">${insp.counterTip}</div>
-      </div>
-    `;
+    this.renderCardInspector(false);
   }
 
   private renderEncyclopedia(): void {
@@ -946,12 +1236,12 @@ class GameClient {
       const row = document.createElement('div');
       row.className = `ency-item rarity-${card.rarity}`;
       row.innerHTML = `
-        <img src="${cardArtUrl(id)}" alt="${card.name}" />
+        <img src="${cardArtUrl(id)}" alt="${escapeHtml(card.name)}" />
         <div class="ency-item-body">
-          <div class="ency-item-title">${card.name} · ${card.cost} 圣水（${CARD_MINI_TAG[id]}）</div>
+          <div class="ency-item-title">${escapeHtml(card.name)} · ${card.cost} 圣水（${escapeHtml(CARD_MINI_TAG[id])}）</div>
           ${buildSpecGridHtml(card)}
-          <div>${card.summary}</div>
-          <div class="counter-note">${card.counterTip}</div>
+          <div>${escapeHtml(card.summary)}</div>
+          <div class="counter-note">${escapeHtml(card.counterTip)}</div>
         </div>
       `;
       this.encyListEl.appendChild(row);
@@ -986,7 +1276,7 @@ class GameClient {
           ${specCell('攻击间隔', `${BUYI_WILD_DOG_STATS.attackInterval}s`)}
           ${specCell('移速 / 过河冲刺', `${BUYI_WILD_DOG_STATS.moveSpeed} / ${BUYI_WILD_DOG_STATS.chargeSpeedMultiplier}×`)}
         </div>
-        <div>由【布依狗窝】每隔 ${CARD_DEFS.buyi_kennel.unit?.summonInterval ?? 5.8} 秒派出 1 只；只攻击建筑与防御塔，越过河道进入敌方半场立即高速冲刺。</div>
+        <div>由【布依狗窝】每隔 ${escapeHtml(String(CARD_DEFS.buyi_kennel.unit?.summonInterval ?? 5.8))} 秒派出 1 只；只攻击建筑与防御塔，越过河道进入敌方半场立即高速冲刺。</div>
       </div>
     `;
     this.encyListEl.appendChild(buyiRow);
@@ -1011,16 +1301,16 @@ class GameClient {
       const row = document.createElement('div');
       row.className = 'ency-item';
       row.innerHTML = `
-        <img src="${tw.img}" alt="${tw.title}" />
+        <img src="${tw.img}" alt="${escapeHtml(tw.title)}" />
         <div class="ency-item-body">
-          <div class="ency-item-title">${tw.title}</div>
+          <div class="ency-item-title">${escapeHtml(tw.title)}</div>
           <div class="spec-grid">
             ${specCell('防御塔血量', String(tw.tpl.maxHp))}
             ${specCell('单次伤害', String(tw.tpl.damage))}
             ${specCell('攻击间隔', `${tw.tpl.attackInterval}s`)}
             ${specCell('射程', String(tw.tpl.range))}
           </div>
-          <div>${tw.desc}</div>
+          <div>${escapeHtml(tw.desc)}</div>
         </div>
       `;
       this.encyListEl.appendChild(row);
@@ -1031,25 +1321,19 @@ class GameClient {
     try {
       const res = await fetch('/api/info');
       if (!res.ok) {
-        this.apiReachable = false;
-        this.syncOnlineStatus();
         return;
       }
       const data = (await res.json()) as { lanUrls: string[]; port: number };
       this.lanUrls = data.lanUrls ?? [];
-      this.apiReachable = true;
       this.resolvedLanUrl =
         this.lanUrls.length > 0 ? this.lanUrls[0] : `http://localhost:${data.port}`;
       this.devLanStatusEl.textContent =
         this.lanUrls.length > 0 ? '局域网联机就绪' : '本机服务运行中';
       this.devLanUrlEl.textContent = this.resolvedLanUrl;
-      this.syncOnlineStatus();
     } catch {
-      this.apiReachable = false;
       this.resolvedLanUrl = window.location.origin;
       this.devLanStatusEl.textContent = '本地开发模式（等待服务端连接）';
       this.devLanUrlEl.textContent = this.resolvedLanUrl;
-      this.syncOnlineStatus();
     }
   }
 
@@ -1069,38 +1353,102 @@ class GameClient {
     }
   }
 
+  private loadResumeToken(): string | undefined {
+    try {
+      const existing = window.sessionStorage.getItem('campus_royale_resume_token');
+      const trimmed = existing?.trim();
+      return trimmed ? trimmed : undefined;
+    } catch {
+      return undefined;
+    }
+  }
+
+  private saveSessionCredentials(sessionId: string, resumeToken?: string): void {
+    try {
+      window.sessionStorage.setItem('campus_royale_session_id', sessionId);
+      if (resumeToken) {
+        window.sessionStorage.setItem('campus_royale_resume_token', resumeToken);
+      }
+    } catch {
+      // Ignore storage quota or private browsing errors
+    }
+  }
+
   private connectWs(): void {
+    if (this.disposed) return;
     if (this.reconnectTimer) {
       clearTimeout(this.reconnectTimer);
       this.reconnectTimer = null;
     }
+    if (this.ws) {
+      const prev = this.ws;
+      this.ws = null;
+      try {
+        prev.close();
+      } catch {
+        // Ignore close errors on stale socket
+      }
+    }
+
     const proto = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
     const url = `${proto}//${window.location.host}/ws`;
     const ws = new WebSocket(url);
     this.ws = ws;
 
     ws.onopen = () => {
+      if (this.disposed || this.ws !== ws) return;
+      this.reconnectAttempts = 0;
       this.wsConnected = true;
       this.syncOnlineStatus();
-      this.send({ type: 'HELLO', sessionId: this.sessionId });
+      this.send({
+        type: 'HELLO',
+        sessionId: this.sessionId,
+        ...(this.resumeToken ? { resumeToken: this.resumeToken } : {})
+      });
     };
 
     ws.onmessage = (ev) => {
-      const msg = JSON.parse(ev.data) as ServerMessage;
-      this.handleServerMessage(msg);
+      if (this.disposed || this.ws !== ws) return;
+      if (typeof ev.data !== 'string') return;
+      let parsed: unknown;
+      try {
+        parsed = JSON.parse(ev.data);
+      } catch {
+        return;
+      }
+      if (!parsed || typeof parsed !== 'object' || typeof (parsed as { type?: unknown }).type !== 'string') {
+        return;
+      }
+      this.handleServerMessage(parsed as ServerMessage);
+    };
+
+    ws.onerror = () => {
+      // Handled by subsequent onclose
     };
 
     ws.onclose = () => {
+      if (this.disposed || this.ws !== ws) return;
+      this.ws = null;
       this.wsConnected = false;
       this.syncOnlineStatus();
+      this.input.cancelDrag();
+
       if (this.inActiveMatch) {
         this.showToast('网络断开，正在尝试重连对局…');
+      } else if (this.waitingForMatch) {
+        this.waitingForMatch = false;
+        this.waitingOverlay.classList.add('hidden');
+        this.lobbyOverlay.classList.remove('hidden');
+        this.showToast('网络连接已断开，匹配/房间已取消');
       }
+
       if (!this.reconnectTimer) {
+        const delayMs = Math.min(10_000, Math.round(1000 * Math.pow(1.5, this.reconnectAttempts)));
+        this.reconnectAttempts = Math.min(this.reconnectAttempts + 1, 8);
         this.reconnectTimer = setTimeout(() => {
           this.reconnectTimer = null;
           this.connectWs();
-        }, 1500);
+        }, delayMs);
       }
     };
   }
@@ -1114,7 +1462,7 @@ class GameClient {
   }
 
   private syncOnlineStatus(): void {
-    const online = this.wsConnected || this.apiReachable;
+    const online = this.wsConnected;
     this.onlineStatusPillEl.classList.toggle('is-online', online);
     this.onlineStatusPillEl.classList.toggle('is-offline', !online);
     this.onlineStatusTextEl.textContent = online ? '在线' : '离线';
@@ -1184,14 +1532,68 @@ class GameClient {
     }
   }
 
+  private resetHudDirtyCache(): void {
+    this.lastTimerText = '';
+    this.lastPhaseKey = '';
+    this.lastMyCrownsText = '';
+    this.lastEnemyCrownsText = '';
+    this.lastElixirNumText = '';
+    this.lastElixirRatio = -1;
+    this.lastInfiniteUi = null;
+    this.lastFullElixirUi = null;
+    this.lastNextCardId = null;
+  }
+
+  private seedResumedMatchState(snap: GameStateSnapshot): void {
+    this.prevMyCrowns = snap.crowns[snap.mySide];
+    this.prevEnemyCrowns = snap.crowns[snap.mySide === 0 ? 1 : 0];
+    this.prevElixirFloor = Math.floor(snap.elixir);
+    this.prevNextCard = snap.nextCard;
+    this.announcedDouble = snap.doubleElixir;
+    this.announcedOvertime = snap.phase === 'overtime';
+
+    this.seenVfxIds.clear();
+    for (const v of snap.vfx) {
+      this.seenVfxIds.add(v.id);
+    }
+    this.prevTowerAttackAnim.clear();
+    for (const t of snap.towers) {
+      this.prevTowerAttackAnim.set(t.id, t.attackAnim);
+    }
+    this.trackedTowerShots.clear();
+
+    if (snap.phase === 'overtime' || snap.doubleElixir) {
+      void this.sound
+        .playBgm('overtime', { fadeInMs: 350, keepCurrentIfMissing: true })
+        .then((played) => {
+          if (!played && this.inActiveMatch) {
+            void this.sound.playBgm('battle', { fadeInMs: 350, resumeCurrent: true });
+          }
+        });
+    } else {
+      void this.sound.playBgm('battle', { fadeInMs: 350, resumeCurrent: true });
+    }
+  }
+
   private handleServerMessage(msg: ServerMessage): void {
     switch (msg.type) {
       case 'SESSION_READY': {
         this.sessionId = msg.sessionId;
-        if (!msg.resumed && this.inActiveMatch) {
-          this.inActiveMatch = false;
-          this.showToast('对局已结束，已返回大厅');
-          this.returnToLobby();
+        if (typeof msg.resumeToken === 'string' && msg.resumeToken.trim()) {
+          this.resumeToken = msg.resumeToken.trim();
+        }
+        this.saveSessionCredentials(this.sessionId, this.resumeToken);
+        if (!msg.resumed) {
+          if (this.inActiveMatch) {
+            this.inActiveMatch = false;
+            this.returnToLobby();
+            this.showToast('对局已结束，已返回大厅');
+          } else if (this.waitingForMatch) {
+            this.waitingForMatch = false;
+            this.waitingOverlay.classList.add('hidden');
+            this.lobbyOverlay.classList.remove('hidden');
+            this.showToast('匹配连接已重置，请重新发起');
+          }
         }
         break;
       }
@@ -1213,6 +1615,7 @@ class GameClient {
         break;
       }
       case 'MATCH_WAITING': {
+        this.waitingForMatch = true;
         this.closeDevPanel();
         this.lobbyOverlay.classList.add('hidden');
         this.waitingOverlay.classList.remove('hidden');
@@ -1228,15 +1631,37 @@ class GameClient {
           codeEl.classList.add('hidden');
         }
         urlEl.textContent = this.lanUrls[0] ?? window.location.href;
+        this.ensureRenderLoop();
         break;
       }
       case 'MATCH_STARTED': {
         this.closeDevPanel();
         this.stopPreviewMode();
+        this.input.cancelDrag();
+        this.waitingForMatch = false;
         this.inActiveMatch = true;
+        this.mySide = msg.mySide;
         this.currentMatchMode = msg.mode;
+        this.lastMode = msg.mode === 'bot' ? 'bot' : msg.roomCode ? 'room' : 'quick';
+        this.finishSplash(true);
         void this.sound.preloadSfx();
+
+        // Always reset renderer & local HUD/combat caches so Side 1 reload never inherits Side 0 showcase tower colors
+        this.snapshot = null;
+        this.selectedSlot = null;
+        this.preview = null;
+        this.pendingDeploySlot = null;
+        this.pendingDeployUntilMs = 0;
+        this.resetCombatAudioState();
+        this.resetHudDirtyCache();
+        for (const dom of this.handSlotDoms) {
+          dom.cardId = null;
+          dom.affordable = false;
+        }
+        this.renderer.resetMatchState();
         this.renderer.setMySide(msg.mySide);
+
+        this.gameShellEl.classList.add('in-match');
         this.lobbyOverlay.classList.add('hidden');
         this.waitingOverlay.classList.add('hidden');
         this.resultOverlay.classList.add('hidden');
@@ -1245,28 +1670,22 @@ class GameClient {
         this.matchInfiniteBtn.classList.toggle('hidden', msg.mode !== 'bot');
         this.syncInfiniteToggleUi();
         this.renderer.resize();
+        this.input.refreshRect();
+        this.ensureRenderLoop();
 
         if (msg.resumed) {
+          this.awaitingResumedSnapshot = true;
           this.showToast('已恢复对局连接');
-          void this.sound.playBgm('battle', { fadeInMs: 350, resumeCurrent: true });
           break;
         }
 
-        this.snapshot = null;
-        this.selectedSlot = null;
-        this.preview = null;
-        this.resetCombatAudioState();
+        this.awaitingResumedSnapshot = false;
         this.prevMyCrowns = 0;
         this.prevEnemyCrowns = 0;
         this.prevElixirFloor = -1;
         this.prevNextCard = null;
         this.announcedDouble = false;
         this.announcedOvertime = false;
-        for (const dom of this.handSlotDoms) {
-          dom.cardId = null;
-          dom.affordable = false;
-        }
-        this.renderer.resetMatchState();
         this.showEventBanner(
           msg.mode === 'bot' && this.localInfiniteElixir
             ? '1阶 · 摩登都市校园 — 无限圣水开战!'
@@ -1278,23 +1697,42 @@ class GameClient {
       }
       case 'STATE_SNAPSHOT': {
         this.snapshot = msg.snapshot;
-        this.triggerVfxAudio(msg.snapshot);
+        if (this.awaitingResumedSnapshot) {
+          this.awaitingResumedSnapshot = false;
+          this.seedResumedMatchState(msg.snapshot);
+        } else {
+          this.triggerVfxAudio(msg.snapshot);
+        }
         this.updateHud();
+        this.ensureRenderLoop();
         break;
       }
       case 'PLAY_REJECTED': {
+        this.pendingDeploySlot = null;
+        this.pendingDeployUntilMs = 0;
         this.showToast(msg.reason);
         break;
       }
       case 'MATCH_ENDED': {
         this.inActiveMatch = false;
-        const mySide = this.snapshot?.mySide ?? 0;
+        this.waitingForMatch = false;
+        this.awaitingResumedSnapshot = false;
+        this.selectedSlot = null;
+        this.preview = null;
+        this.pendingDeploySlot = null;
+        this.pendingDeployUntilMs = 0;
+        this.input.cancelDrag();
+        this.syncHandDom();
+
+        const mySide = this.snapshot?.mySide ?? this.mySide;
         const badge = document.getElementById('result-badge')!;
         const title = document.getElementById('result-title')!;
         const crowns = document.getElementById('result-crowns')!;
+        const rematchBtn = document.getElementById('btn-rematch')!;
+        rematchBtn.classList.toggle('hidden', this.lastMode === 'room');
 
-        const myC = msg.crowns[mySide];
-        const enemyC = msg.crowns[mySide === 0 ? 1 : 0];
+        const myC = Math.max(0, Math.trunc(Number(msg.crowns?.[mySide]) || 0));
+        const enemyC = Math.max(0, Math.trunc(Number(msg.crowns?.[mySide === 0 ? 1 : 0]) || 0));
         if (msg.winner === 'draw') {
           badge.className = 'result-badge draw';
           badge.textContent = '平局';
@@ -1322,7 +1760,18 @@ class GameClient {
             if (!played) this.sound.playEnd(false);
           });
         }
-        crowns.innerHTML = `<span class="rc-side blue">我方 ${myC}</span><span class="rc-sep">:</span><span class="rc-side red">${enemyC} 对手</span>`;
+
+        const mySpan = document.createElement('span');
+        mySpan.className = 'rc-side blue';
+        mySpan.textContent = `我方 ${myC}`;
+        const sepSpan = document.createElement('span');
+        sepSpan.className = 'rc-sep';
+        sepSpan.textContent = ':';
+        const enemySpan = document.createElement('span');
+        enemySpan.className = 'rc-side red';
+        enemySpan.textContent = `${enemyC} 对手`;
+        crowns.replaceChildren(mySpan, sepSpan, enemySpan);
+
         this.resultOverlay.classList.remove('hidden');
         break;
       }
@@ -1343,8 +1792,12 @@ class GameClient {
       else if (v.kind === 'bite_slash') this.sound.playBite();
       else if (v.kind === 'crown_explosion') this.sound.playCrown();
     }
-    if (this.seenVfxIds.size > 400) {
-      this.seenVfxIds.clear();
+    if (this.seenVfxIds.size > 200) {
+      const liveIds = new Set<string>();
+      for (const v of snap.vfx) liveIds.add(v.id);
+      for (const id of this.seenVfxIds) {
+        if (!liveIds.has(id)) this.seenVfxIds.delete(id);
+      }
     }
 
     // Tower cannon firing detection
@@ -1401,7 +1854,17 @@ class GameClient {
   }
 
   private playCard(slot: number, wx: number, wy: number): void {
-    if (!this.snapshot) return;
+    if (!this.inActiveMatch || this.previewMode || !this.snapshot) return;
+    if (!this.wsConnected || !this.ws || this.ws.readyState !== WebSocket.OPEN) {
+      this.showToast('正在连接服务器...');
+      return;
+    }
+
+    const nowMs = performance.now();
+    if (this.pendingDeploySlot === slot && nowMs < this.pendingDeployUntilMs) {
+      return;
+    }
+
     const cardId = this.snapshot.hand[slot];
     if (!cardId) return;
     const card = CARD_DEFS[cardId];
@@ -1409,6 +1872,21 @@ class GameClient {
       this.showToast('圣水不足');
       return;
     }
+
+    const check = isValidDeployPosition(
+      this.snapshot.mySide,
+      wx,
+      wy,
+      card,
+      this.snapshot.towers
+    );
+    if (!check.ok) {
+      this.showToast(check.reason ?? '该位置不可部署');
+      return;
+    }
+
+    this.pendingDeploySlot = slot;
+    this.pendingDeployUntilMs = nowMs + 280;
     this.sound.playDeploy();
     this.send({ type: 'PLAY_CARD', slotIndex: slot, x: wx, y: wy });
     this.selectedSlot = null;
@@ -1419,41 +1897,58 @@ class GameClient {
     const snap = this.snapshot;
     if (!snap) return;
 
-    const secs = Math.ceil(snap.timeRemaining);
+    const secs = Math.max(0, Math.ceil(snap.timeRemaining));
     const m = String(Math.floor(secs / 60)).padStart(2, '0');
     const s = String(secs % 60).padStart(2, '0');
-    this.timerEl.textContent = `${m}:${s}`;
+    const timerText = `${m}:${s}`;
+    if (timerText !== this.lastTimerText) {
+      this.lastTimerText = timerText;
+      this.timerEl.textContent = timerText;
+    }
 
-    if (snap.phase === 'overtime') {
-      this.phasePill.textContent = '加时 · ×2';
-      this.phasePill.classList.remove('hidden', 'double');
-      this.phasePill.classList.add('overtime');
-      this.elixirDropBadge.classList.add('double-mode');
-      if (!this.announcedOvertime) {
-        this.announcedOvertime = true;
-        this.showEventBanner('加时赛 · 突然死亡', true);
-        void this.sound.playBgm('overtime', { fadeInMs: 400, fadeOutMs: 350, keepCurrentIfMissing: true });
+    const phaseKey: 'normal' | 'double' | 'overtime' =
+      snap.phase === 'overtime' ? 'overtime' : snap.doubleElixir ? 'double' : 'normal';
+    if (phaseKey !== this.lastPhaseKey) {
+      this.lastPhaseKey = phaseKey;
+      if (phaseKey === 'overtime') {
+        this.phasePill.textContent = '加时 · ×2';
+        this.phasePill.classList.remove('hidden', 'double');
+        this.phasePill.classList.add('overtime');
+        this.elixirDropBadge.classList.add('double-mode');
+      } else if (phaseKey === 'double') {
+        this.phasePill.textContent = '双倍 ×2';
+        this.phasePill.classList.remove('hidden', 'overtime');
+        this.phasePill.classList.add('double');
+        this.elixirDropBadge.classList.add('double-mode');
+      } else {
+        this.phasePill.classList.add('hidden');
+        this.phasePill.classList.remove('double', 'overtime');
+        this.elixirDropBadge.classList.remove('double-mode');
       }
-    } else if (snap.doubleElixir) {
-      this.phasePill.textContent = '双倍 ×2';
-      this.phasePill.classList.remove('hidden', 'overtime');
-      this.phasePill.classList.add('double');
-      this.elixirDropBadge.classList.add('double-mode');
-      if (!this.announcedDouble) {
-        this.announcedDouble = true;
-        this.showEventBanner('最后 1 分钟 · 双倍圣水 ×2', false);
-        void this.sound.playBgm('overtime', { fadeInMs: 400, fadeOutMs: 350, keepCurrentIfMissing: true });
-      }
-    } else {
-      this.phasePill.classList.add('hidden');
-      this.phasePill.classList.remove('double', 'overtime');
-      this.elixirDropBadge.classList.remove('double-mode');
+    }
+
+    if (snap.phase === 'overtime' && !this.announcedOvertime) {
+      this.announcedOvertime = true;
+      this.showEventBanner('加时赛 · 突然死亡', true);
+      void this.sound.playBgm('overtime', { fadeInMs: 400, fadeOutMs: 350, keepCurrentIfMissing: true });
+    } else if (snap.doubleElixir && !this.announcedDouble && snap.phase !== 'overtime') {
+      this.announcedDouble = true;
+      this.showEventBanner('最后 1 分钟 · 双倍圣水 ×2', false);
+      void this.sound.playBgm('overtime', { fadeInMs: 400, fadeOutMs: 350, keepCurrentIfMissing: true });
     }
 
     const myC = snap.crowns[snap.mySide];
     const enemyC = snap.crowns[snap.mySide === 0 ? 1 : 0];
-    this.myCrownsEl.textContent = String(myC);
-    this.enemyCrownsEl.textContent = String(enemyC);
+    const myCText = String(myC);
+    const enemyCText = String(enemyC);
+    if (myCText !== this.lastMyCrownsText) {
+      this.lastMyCrownsText = myCText;
+      this.myCrownsEl.textContent = myCText;
+    }
+    if (enemyCText !== this.lastEnemyCrownsText) {
+      this.lastEnemyCrownsText = enemyCText;
+      this.enemyCrownsEl.textContent = enemyCText;
+    }
 
     if (myC > this.prevMyCrowns) {
       this.prevMyCrowns = myC;
@@ -1466,47 +1961,58 @@ class GameClient {
 
     const isInfinite = Boolean(snap.infiniteElixir);
     const floorElixir = Math.floor(snap.elixir);
-    this.elixirFillEl.style.width = `${isInfinite ? 100 : (snap.elixir / snap.maxElixir) * 100}%`;
-    this.elixirNumEl.textContent = isInfinite ? '∞' : String(floorElixir);
-    this.elixirDropBadge.classList.toggle('infinite-mode', isInfinite);
-    this.elixirFillEl.classList.toggle('infinite-mode', isInfinite);
-    this.elixirFillEl.classList.toggle(
-      'full-elixir',
-      isInfinite || snap.elixir >= snap.maxElixir - 0.01
-    );
-    if (!isInfinite && this.prevElixirFloor >= 0 && floorElixir > this.prevElixirFloor) {
-      this.elixirDropBadge.classList.remove('elixir-tick');
-      this.elixirFillEl.classList.remove('elixir-sheen');
-      void this.elixirDropBadge.offsetWidth;
-      this.elixirDropBadge.classList.add('elixir-tick');
-      this.elixirFillEl.classList.add('elixir-sheen');
-    }
-    this.prevElixirFloor = floorElixir;
-    if (this.currentMatchMode === 'bot') {
-      this.matchInfiniteBtn.classList.toggle('on', isInfinite);
-      this.matchInfiniteBtn.textContent = '∞';
+    const ratio = isInfinite ? 1 : Math.max(0, Math.min(1, snap.elixir / snap.maxElixir));
+    if (Math.abs(ratio - this.lastElixirRatio) > 0.0005) {
+      this.lastElixirRatio = ratio;
+      this.elixirFillEl.style.transform = `scaleX(${ratio.toFixed(4)})`;
     }
 
-    const nextDef = CARD_DEFS[snap.nextCard];
-    const nextUrl = cardArtUrl(snap.nextCard);
-    if (this.nextCardImgEl.getAttribute('src') !== nextUrl) {
-      this.nextCardImgEl.src = nextUrl;
+    const elixirNumText = isInfinite ? '∞' : String(floorElixir);
+    if (elixirNumText !== this.lastElixirNumText) {
+      this.lastElixirNumText = elixirNumText;
+      this.elixirNumEl.textContent = elixirNumText;
     }
-    this.nextCardNameEl.textContent = nextDef.name;
-    if (this.prevNextCard !== null && this.prevNextCard !== snap.nextCard) {
-      this.nextCardBoxEl.classList.remove('next-cycle');
-      void this.nextCardBoxEl.offsetWidth;
-      this.nextCardBoxEl.classList.add('next-cycle');
+
+    if (isInfinite !== this.lastInfiniteUi) {
+      this.lastInfiniteUi = isInfinite;
+      this.elixirDropBadge.classList.toggle('infinite-mode', isInfinite);
+      this.elixirFillEl.classList.toggle('infinite-mode', isInfinite);
+      if (this.currentMatchMode === 'bot') {
+        this.matchInfiniteBtn.classList.toggle('on', isInfinite);
+      }
     }
-    this.prevNextCard = snap.nextCard;
+
+    const isFull = isInfinite || snap.elixir >= snap.maxElixir - 0.01;
+    if (isFull !== this.lastFullElixirUi) {
+      this.lastFullElixirUi = isFull;
+      this.elixirFillEl.classList.toggle('full-elixir', isFull);
+    }
+
+    if (!isInfinite && this.prevElixirFloor >= 0 && floorElixir > this.prevElixirFloor) {
+      this.restartCssAnimation(this.elixirDropBadge, 'elixir-tick');
+      this.restartCssAnimation(this.elixirFillEl, 'elixir-sheen');
+    }
+    this.prevElixirFloor = floorElixir;
+
+    if (snap.nextCard !== this.lastNextCardId) {
+      this.lastNextCardId = snap.nextCard;
+      const nextDef = CARD_DEFS[snap.nextCard];
+      const nextUrl = cardArtUrl(snap.nextCard);
+      if (this.nextCardImgEl.getAttribute('src') !== nextUrl) {
+        this.nextCardImgEl.src = nextUrl;
+      }
+      this.nextCardNameEl.textContent = nextDef.name;
+      if (this.prevNextCard !== null && this.prevNextCard !== snap.nextCard) {
+        this.restartCssAnimation(this.nextCardBoxEl, 'next-cycle');
+      }
+      this.prevNextCard = snap.nextCard;
+    }
 
     this.syncHandDom();
   }
 
   private triggerCrownPop(el: HTMLElement): void {
-    el.classList.remove('crown-pop');
-    void el.offsetWidth;
-    el.classList.add('crown-pop');
+    this.restartCssAnimation(el, 'crown-pop');
   }
 
   private syncHandDom(): void {
@@ -1523,6 +2029,10 @@ class GameClient {
 
       if (dom.cardId !== cardId) {
         const hadPrev = dom.cardId !== null;
+        if (this.pendingDeploySlot === idx) {
+          this.pendingDeploySlot = null;
+          this.pendingDeployUntilMs = 0;
+        }
         dom.cardId = cardId;
         dom.btn.dataset.kind = card.kind;
         dom.costEl.textContent = String(card.cost);
@@ -1532,16 +2042,12 @@ class GameClient {
         dom.tagEl.textContent = CARD_MINI_TAG[cardId];
 
         if (hadPrev) {
-          dom.btn.classList.remove('cycle-in');
-          void dom.btn.offsetWidth;
-          dom.btn.classList.add('cycle-in');
+          this.restartCssAnimation(dom.btn, 'cycle-in');
         }
       }
 
       if (!dom.affordable && affordable) {
-        dom.btn.classList.remove('ready-pop');
-        void dom.btn.offsetWidth;
-        dom.btn.classList.add('ready-pop');
+        this.restartCssAnimation(dom.btn, 'ready-pop');
       }
       dom.affordable = affordable;
 
@@ -1554,25 +2060,35 @@ class GameClient {
     this.eventBannerEl.textContent = text;
     this.eventBannerEl.classList.toggle('overtime', overtime);
     this.eventBannerEl.classList.remove('hidden');
-    this.eventBannerEl.style.animation = 'none';
-    void this.eventBannerEl.offsetWidth;
-    this.eventBannerEl.style.animation = '';
+    this.restartCssAnimation(this.eventBannerEl, 'anim-in');
     if (this.bannerTimer) clearTimeout(this.bannerTimer);
     this.bannerTimer = setTimeout(() => {
+      this.bannerTimer = null;
       this.eventBannerEl.classList.add('hidden');
     }, 2000);
   }
 
   private returnToLobby(): void {
     this.inActiveMatch = false;
+    this.waitingForMatch = false;
+    this.awaitingResumedSnapshot = false;
+    this.pendingDeploySlot = null;
+    this.pendingDeployUntilMs = 0;
     this.stopPreviewMode();
+    this.input.cancelDrag();
     this.resetCombatAudioState();
+    this.resetHudDirtyCache();
     const showcase = new GameEngine(DEFAULT_DECK, DEFAULT_DECK, { skipShuffle: true });
     this.snapshot = showcase.getSnapshot(0);
     this.selectedSlot = null;
     this.preview = null;
+    this.gameShellEl.classList.remove('in-match');
     this.dragGhostEl.classList.add('hidden');
     this.eventBannerEl.classList.add('hidden');
+    if (this.bannerTimer) {
+      clearTimeout(this.bannerTimer);
+      this.bannerTimer = null;
+    }
     this.hudTop.classList.add('hidden');
     this.hudBottom.classList.add('hidden');
     this.matchInfiniteBtn.classList.add('hidden');
@@ -1582,24 +2098,26 @@ class GameClient {
     this.lobbyOverlay.classList.remove('hidden');
     this.renderer.resetMatchState();
     this.renderer.resize();
+    this.input.refreshRect();
     void this.sound.playBgm('lobby', { fadeInMs: 700, fadeOutMs: 350 });
   }
 
   private showToast(msg: string): void {
     this.toastEl.textContent = msg;
     this.toastEl.classList.remove('hidden');
-    this.toastEl.style.animation = 'none';
-    void this.toastEl.offsetWidth;
-    this.toastEl.style.animation = '';
+    this.restartCssAnimation(this.toastEl, 'anim-in');
     if (this.toastTimer) clearTimeout(this.toastTimer);
     this.toastTimer = setTimeout(() => {
+      this.toastTimer = null;
       this.toastEl.classList.add('hidden');
     }, 1700);
   }
 
   private loop(ts: number): void {
+    this.rafId = null;
+    if (!this.shouldRender3D()) return;
     this.renderer.render(this.snapshot, this.inputCardId(), this.preview, ts / 1000);
-    requestAnimationFrame((t) => this.loop(t));
+    this.rafId = requestAnimationFrame((t) => this.loop(t));
   }
 
   private inputCardId(): CardId | null {

@@ -92,12 +92,15 @@ export interface VoxelMatOpts {
   opacity?: number;
 }
 
+export const DEFAULT_VOXEL_ROUGHNESS = 0.88;
+export const DEFAULT_VOXEL_METALNESS = 0.02;
+
 const matCache = new Map<string, THREE.MeshStandardMaterial>();
 const boxGeoCache = new Map<string, THREE.BoxGeometry>();
 
 export function getVoxelMat(color: number, opts?: VoxelMatOpts): THREE.MeshStandardMaterial {
-  const r = opts?.roughness ?? 0.88;
-  const m = opts?.metalness ?? 0.02;
+  const r = opts?.roughness ?? DEFAULT_VOXEL_ROUGHNESS;
+  const m = opts?.metalness ?? DEFAULT_VOXEL_METALNESS;
   const em = opts?.emissive ?? 0x000000;
   const ei = opts?.emissiveIntensity ?? 0;
   const tr = opts?.transparent ?? false;
@@ -143,6 +146,26 @@ export function makeBox(
   return mesh;
 }
 
+export function worldToThreeInto(
+  wx: number,
+  wy: number,
+  elevation: number,
+  out: THREE.Vector3
+): THREE.Vector3 {
+  return out.set(wx - 9, elevation, wy - 16);
+}
+
 export function worldToThree(wx: number, wy: number, elevation = 0): THREE.Vector3 {
   return new THREE.Vector3(wx - 9, elevation, wy - 16);
+}
+
+export function disposePaletteCaches(): void {
+  for (const mat of matCache.values()) {
+    mat.dispose();
+  }
+  for (const geo of boxGeoCache.values()) {
+    geo.dispose();
+  }
+  matCache.clear();
+  boxGeoCache.clear();
 }
