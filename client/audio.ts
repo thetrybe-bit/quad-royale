@@ -1725,6 +1725,18 @@ export class SoundEngine {
     this.tone(220, 880, 0.35, 'triangle', 0.11);
   }
 
+  public playCrownLand(): void {
+    this.tone(660, 1046, 0.16, 'sine', 0.085);
+  }
+
+  public playCountdownTick(urgent = false): void {
+    if (urgent) {
+      this.tone(980, 740, 0.09, 'triangle', 0.095);
+    } else {
+      this.tone(620, 480, 0.07, 'sine', 0.065);
+    }
+  }
+
   public playEnd(win: boolean): void {
     if (this.endJingleTimer) {
       clearTimeout(this.endJingleTimer);

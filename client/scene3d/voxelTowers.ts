@@ -3,7 +3,9 @@ import type { TowerSnapshot } from '../../shared/types.js';
 import {
   disposeLoadedJointRig,
   getCachedModelSync,
+  getHitFlashMaterial,
   instantiateCustomModel,
+  setJointRigHitFlash,
   tryLoadCustomModel,
   type LoadedJointRig
 } from './modelLoader.js';
@@ -30,28 +32,41 @@ export class VoxelTowerRig {
   private rubbleGroup = new THREE.Group();
   private turretPivot = new THREE.Group();
   private barrelGroup = new THREE.Group();
-  private muzzleFlash: THREE.Mesh;
+  private muzzleFlash: THREE.Mesh | null = null;
   private awakeRing: THREE.Mesh | null = null;
 
   private glbRig: LoadedJointRig | null = null;
   private glbMuzzleFlash: THREE.Mesh | null = null;
+  private fallbackBuilt = false;
+  private fallbackMeshes: THREE.Mesh[] = [];
+  private fallbackOrigMats: (THREE.Material | THREE.Material[])[] = [];
+  private fallbackFlashing = false;
+  private rubbleBuilt = false;
   private disposed = false;
   private ownedGeos: THREE.BufferGeometry[] = [];
   private ownedMats: THREE.Material[] = [];
   private baseFacingYaw: number;
+  private teamMain: number;
 
-  private role: TowerSnapshot['role'];
+  public readonly role: TowerSnapshot['role'];
+  public readonly worldX: number;
+  public readonly worldY: number;
+  public wasDestroyed: boolean;
   private isMine: boolean;
   private currentAwake: boolean;
   private turretYaw = 0;
   private baseTurretY = 2.65;
   private lastHp: number;
   public trailHp: number;
+  private hitFlash = 0;
   private recoil = 0;
   private smokeTimer = 0;
 
   constructor(tower: TowerSnapshot, isMine: boolean) {
     this.role = tower.role;
+    this.worldX = tower.x;
+    this.worldY = tower.y;
+    this.wasDestroyed = tower.destroyed;
     this.isMine = isMine;
     this.currentAwake = tower.awake;
     this.lastHp = tower.hp;
@@ -102,10 +117,67 @@ export class VoxelTowerRig {
     teamRing.position.y = 0.092;
     this.intactGroup.add(teamRing);
 
+    // Golden awake ring for King Tower (built unconditionally so GLB & fallback both display it)
+    if (tower.role === 'king') {
+      const ringGeo = new THREE.RingGeometry(1.98, 2.2, 44);
+      ringGeo.rotateX(-Math.PI / 2);
+      const ringMat = new THREE.MeshBasicMaterial({
+        color: PALETTE.gold,
+        transparent: true,
+        opacity: 0.78,
+        side: THREE.DoubleSide,
+        depthWrite: false
+      });
+      this.ownedGeos.push(ringGeo);
+      this.ownedMats.push(ringMat);
+      this.awakeRing = new THREE.Mesh(ringGeo, ringMat);
+      this.awakeRing.position.y = 0.102;
+      this.awakeRing.visible = tower.awake;
+      this.intactGroup.add(this.awakeRing);
+    }
+
     const teamMain = isMine ? PALETTE.blueMain : PALETTE.redMain;
     const teamDark = isMine ? PALETTE.blueDark : PALETTE.redDark;
     const teamLight = isMine ? PALETTE.blueLight : PALETTE.redLight;
     const roofTileHighlight = isMine ? PALETTE.roofTileBlueLight : PALETTE.roofTileRedLight;
+    this.teamMain = teamMain;
+
+    // Custom GLB Container facing center river
+    this.glbContainer.rotation.y = this.baseFacingYaw;
+    this.intactGroup.add(this.glbContainer);
+
+    // Lazy fallback: only construct procedural voxel fallback & GPU buffers if GLB isn't cached yet
+    const modelId = tower.role === 'king' ? 'tower_king' : 'tower_princess';
+    const cached = getCachedModelSync(modelId);
+    if (cached) {
+      this.attachGlb(cached);
+    } else {
+      this.buildFallbackTower(tower, teamMain, teamDark, teamLight, roofTileHighlight, frontDir);
+      void tryLoadCustomModel(modelId).then((tpl) => {
+        if (tpl && !this.disposed) this.attachGlb(tpl);
+      });
+    }
+
+    if (tower.destroyed) {
+      this.ensureRubbleBuilt();
+    }
+    this.intactGroup.visible = !tower.destroyed;
+    this.rubbleGroup.visible = tower.destroyed;
+
+    this.group.add(this.intactGroup);
+    this.group.add(this.rubbleGroup);
+  }
+
+  private buildFallbackTower(
+    tower: TowerSnapshot,
+    teamMain: number,
+    teamDark: number,
+    teamLight: number,
+    roofTileHighlight: number,
+    frontDir: number
+  ): void {
+    if (this.fallbackBuilt) return;
+    this.fallbackBuilt = true;
 
     const staticBatch = new VoxelBatcher();
     if (tower.role === 'king') {
@@ -173,28 +245,36 @@ export class VoxelTowerRig {
 
     this.turretPivot.add(this.barrelGroup);
     this.fallbackGroup.add(this.turretPivot);
-
     this.intactGroup.add(this.fallbackGroup);
 
-    // Custom GLB Container facing center river
-    this.glbContainer.rotation.y = this.baseFacingYaw;
-    this.intactGroup.add(this.glbContainer);
+    this.fallbackGroup.traverse((obj) => {
+      const mesh = obj as THREE.Mesh;
+      if (mesh.isMesh && mesh !== this.muzzleFlash) {
+        this.fallbackMeshes.push(mesh);
+        this.fallbackOrigMats.push(mesh.material);
+      }
+    });
+  }
 
-    const modelId = tower.role === 'king' ? 'tower_king' : 'tower_princess';
-    const cached = getCachedModelSync(modelId);
-    if (cached) {
-      this.attachGlb(cached);
+  private ensureRubbleBuilt(): void {
+    if (this.rubbleBuilt) return;
+    this.rubbleBuilt = true;
+    this.buildRubble(this.teamMain);
+  }
+
+  private setFallbackHitFlash(active: boolean): void {
+    if (!this.fallbackBuilt || this.fallbackFlashing === active) return;
+    this.fallbackFlashing = active;
+    if (active) {
+      const flashMat = getHitFlashMaterial();
+      for (let i = 0; i < this.fallbackMeshes.length; i++) {
+        this.fallbackMeshes[i].material = flashMat;
+      }
     } else {
-      void tryLoadCustomModel(modelId).then((tpl) => {
-        if (tpl && !this.disposed) this.attachGlb(tpl);
-      });
+      for (let i = 0; i < this.fallbackMeshes.length; i++) {
+        this.fallbackMeshes[i].material = this.fallbackOrigMats[i];
+      }
     }
-
-    this.buildRubble(teamMain);
-    this.rubbleGroup.visible = false;
-
-    this.group.add(this.intactGroup);
-    this.group.add(this.rubbleGroup);
   }
 
   private attachGlb(template: THREE.Group): void {
@@ -203,7 +283,10 @@ export class VoxelTowerRig {
     const rig = instantiateCustomModel(template, modelId, this.isMine);
     this.glbRig = rig;
     this.glbContainer.add(rig.root);
-    this.fallbackGroup.visible = false;
+    if (this.fallbackBuilt) {
+      this.setFallbackHitFlash(false);
+      this.fallbackGroup.visible = false;
+    }
 
     // Keep sleeping King Tower turret retracted immediately on frame 0 (no pop-down flash)
     if (this.role === 'king' && rig.turret && !this.currentAwake) {
@@ -229,12 +312,15 @@ export class VoxelTowerRig {
   public dispose(): void {
     if (this.disposed) return;
     this.disposed = true;
+    this.setFallbackHitFlash(false);
     disposeLoadedJointRig(this.glbRig);
     this.glbRig = null;
     for (const geo of this.ownedGeos) geo.dispose();
     for (const mat of this.ownedMats) mat.dispose();
     this.ownedGeos.length = 0;
     this.ownedMats.length = 0;
+    this.fallbackMeshes.length = 0;
+    this.fallbackOrigMats.length = 0;
     for (const grp of [this.fallbackGroup, this.rubbleGroup]) {
       grp.traverse((obj) => {
         if (obj instanceof THREE.InstancedMesh) {
@@ -409,23 +495,6 @@ export class VoxelTowerRig {
     b.add(0, 2.85, 0, 1.06, 0.08, 1.06, PALETTE.slate);
     b.add(0, 2.93, 0, 0.78, 0.1, 0.78, teamDark);
     b.add(0, 3.01, 0, 0.36, 0.08, 0.36, PALETTE.goldDark);
-
-    // Golden awake ring encircles outer tower base cleanly above courtyardPad & teamRing
-    const ringGeo = new THREE.RingGeometry(1.98, 2.2, 44);
-    ringGeo.rotateX(-Math.PI / 2);
-    const ringMat = new THREE.MeshBasicMaterial({
-      color: PALETTE.gold,
-      transparent: true,
-      opacity: 0.78,
-      side: THREE.DoubleSide,
-      depthWrite: false
-    });
-    this.ownedGeos.push(ringGeo);
-    this.ownedMats.push(ringMat);
-    this.awakeRing = new THREE.Mesh(ringGeo, ringMat);
-    this.awakeRing.position.y = 0.102;
-    this.awakeRing.visible = false;
-    this.intactGroup.add(this.awakeRing);
   }
 
   private buildRubble(teamMain: number): void {
@@ -453,15 +522,29 @@ export class VoxelTowerRig {
   ): void {
     this.currentAwake = tower.awake;
     if (tower.hp < this.lastHp) {
+      this.hitFlash = 0.08;
       this.recoil = 1.0;
     }
     this.lastHp = tower.hp;
     this.trailHp += (tower.hp - this.trailHp) * (1 - Math.exp(-4.5 * dt));
+    this.hitFlash = Math.max(0, this.hitFlash - dt);
     this.recoil = Math.max(0, this.recoil - dt * 5);
 
+    if (tower.destroyed) {
+      this.ensureRubbleBuilt();
+      setJointRigHitFlash(this.glbRig, false);
+      this.setFallbackHitFlash(false);
+    }
     this.intactGroup.visible = !tower.destroyed;
     this.rubbleGroup.visible = tower.destroyed;
     if (tower.destroyed) return;
+
+    // Zero-clone pure-white hit flash on damage
+    if (this.glbRig) {
+      setJointRigHitFlash(this.glbRig, this.hitFlash > 0);
+    } else {
+      this.setFallbackHitFlash(this.hitFlash > 0);
+    }
 
     const shake = this.recoil * 0.06;
     this.intactGroup.position.set(
@@ -510,7 +593,7 @@ export class VoxelTowerRig {
       if (this.glbMuzzleFlash) {
         this.glbMuzzleFlash.visible = tower.attackAnim > 0.12;
       }
-    } else {
+    } else if (this.fallbackBuilt) {
       if (this.role === 'king') {
         const targetY = tower.awake ? this.baseTurretY : this.baseTurretY - 0.85;
         this.turretPivot.position.y += (targetY - this.turretPivot.position.y) * Math.min(1, dt * 8);
@@ -520,7 +603,9 @@ export class VoxelTowerRig {
       this.turretPivot.rotation.y = this.turretYaw;
       const kick = tower.attackAnim > 0 ? Math.sin((tower.attackAnim / 0.22) * Math.PI) * 0.28 : 0;
       this.barrelGroup.position.z = 0.24 - kick;
-      this.muzzleFlash.visible = tower.attackAnim > 0.12;
+      if (this.muzzleFlash) {
+        this.muzzleFlash.visible = tower.attackAnim > 0.12;
+      }
     }
 
     if (tower.hp < tower.maxHp * 0.5 && onSmoke) {

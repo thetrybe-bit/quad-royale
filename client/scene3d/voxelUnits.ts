@@ -4,12 +4,13 @@ import { getTerrainHeight } from './campusMap.js';
 import {
   disposeLoadedJointRig,
   getCachedModelSync,
+  getHitFlashMaterial,
   instantiateCustomModel,
+  setJointRigHitFlash,
   tryLoadCustomModel,
   type LoadedJointRig
 } from './modelLoader.js';
 import { getBoxGeo, makeBox, PALETTE } from './palette.js';
-import { createContactShadow } from './proceduralTextures.js';
 
 function lerpAngle(current: number, target: number, alpha: number): number {
   let diff = ((target - current + Math.PI) % (Math.PI * 2)) - Math.PI;
@@ -59,6 +60,10 @@ export class VoxelUnitRig {
   private bodyGroup = new THREE.Group();
   private proceduralGroup = new THREE.Group();
   private glbRig: LoadedJointRig | null = null;
+  private proceduralBuilt = false;
+  private fallbackMeshes: THREE.Mesh[] = [];
+  private fallbackOrigMats: (THREE.Material | THREE.Material[])[] = [];
+  private fallbackFlashing = false;
   private disposed = false;
   private ownedGeos: THREE.BufferGeometry[] = [];
   private ownedMats: THREE.Material[] = [];
@@ -73,21 +78,27 @@ export class VoxelUnitRig {
   private armR = new THREE.Group();
   private tailPivot = new THREE.Group();
   private rotors: THREE.Group[] = [];
-  private unitAo: THREE.Mesh;
-  private teamRingMesh: THREE.Mesh;
   private radarRing: THREE.Mesh | null = null;
-  private chargeAura: THREE.Mesh | null = null;
-  private stunRing: THREE.Mesh | null = null;
   private teslaArcs: THREE.Mesh[] = [];
 
-  private kind: UnitKind;
+  public readonly kind: UnitKind;
+  public readonly radius: number;
+  public readonly isMine: boolean;
+  public readonly isAir: boolean;
+  public readonly isBuilding: boolean;
+  public readonly stunHeight: number;
+  public readonly chargeAuraRadius: number;
   private owner: Side;
-  private isMine: boolean;
-  private isAir: boolean;
   private currentYaw: number;
   private glbTurretYaw: number;
   public visX: number;
   public visY: number;
+  public groundY: number;
+  public bodyElevation = 0;
+  public isCharging = false;
+  public isStunned = false;
+  public deployScale = 1.0;
+  public deathScale = 1.0;
   public lastHp: number;
   public trailHp: number;
   private walkPhase = Math.random() * Math.PI * 2;
@@ -95,9 +106,14 @@ export class VoxelUnitRig {
 
   constructor(unit: UnitSnapshot, isMine: boolean) {
     this.kind = unit.kind;
+    this.radius = unit.radius;
     this.owner = unit.owner;
     this.isMine = isMine;
     this.isAir = unit.layer === 'air';
+    this.isBuilding = unit.layer === 'building';
+    this.stunHeight = getStunRingHeight(unit.kind);
+    this.chargeAuraRadius =
+      unit.kind === 'buyi_wild_dog' ? 0.56 : unit.kind === 'roller_charger' ? 0.72 : 0;
     this.glbTurretYaw = unit.owner === 0 ? Math.PI : 0;
     this.currentYaw =
       unit.layer === 'building'
@@ -109,42 +125,42 @@ export class VoxelUnitRig {
     this.visY = unit.y;
     this.lastHp = unit.hp;
     this.trailHp = unit.hp;
+    this.isCharging = unit.charging;
+    this.isStunned = unit.stunTimer > 0;
 
-    const groundY = getTerrainHeight(unit.x, unit.y);
-    this.group.position.set(unit.x - 9, this.isAir ? 0 : groundY, unit.y - 16);
+    this.groundY = getTerrainHeight(unit.x, unit.y);
+    this.group.position.set(unit.x - 9, this.isAir ? 0 : this.groundY, unit.y - 16);
     this.bodyGroup.rotation.y = this.currentYaw;
 
-    const teamColor = isMine ? PALETTE.blueMain : PALETTE.redMain;
-    const teamRingColor = isMine ? PALETTE.blueLight : PALETTE.redLight;
+    // Shared auxiliary visuals required by both GLB and procedural fallback
+    if (unit.kind === 'club_drone') {
+      this.bodyGroup.position.y = 2.0;
+      this.bodyElevation = 2.0;
+      this.attachRadarRing(unit.detectRadius ?? 4.5);
+    } else if (unit.kind === 'campus_tesla') {
+      this.attachTeslaArcs();
+    }
 
-    // Ground contact shadow AO under unit (rides on terrain / arched bridge surface)
-    this.unitAo = createContactShadow(
-      unit.radius * 1.35,
-      unit.radius * 1.35,
-      unit.kind === 'club_drone' ? 0.34 : 0.48,
-      this.isAir ? groundY + 0.014 : 0.012
-    );
-    this.group.add(this.unitAo);
+    this.group.add(this.bodyGroup);
 
-    // Crisp ground team identification ring
-    const ringGeo = new THREE.RingGeometry(unit.radius * 0.82, unit.radius * 1.02, 24);
-    ringGeo.rotateX(-Math.PI / 2);
-    const ringMat = new THREE.MeshBasicMaterial({
-      color: teamRingColor,
-      transparent: true,
-      opacity: 0.66,
-      side: THREE.DoubleSide,
-      depthWrite: false
-    });
-    this.ownedGeos.push(ringGeo);
-    this.ownedMats.push(ringMat);
-    this.teamRingMesh = new THREE.Mesh(ringGeo, ringMat);
-    this.teamRingMesh.position.y = this.isAir ? groundY + 0.022 : 0.02;
-    this.group.add(this.teamRingMesh);
+    // Lazy fallback: only construct procedural voxel mesh tree when GLB is not yet cached
+    const cached = getCachedModelSync(unit.kind);
+    if (cached) {
+      this.attachGlb(cached);
+    } else {
+      const teamColor = isMine ? PALETTE.blueMain : PALETTE.redMain;
+      this.buildProceduralFallback(unit, teamColor);
+      void tryLoadCustomModel(unit.kind).then((tpl) => {
+        if (tpl && !this.disposed) this.attachGlb(tpl);
+      });
+    }
+  }
 
+  private buildProceduralFallback(unit: UnitSnapshot, teamColor: number): void {
+    if (this.proceduralBuilt) return;
+    this.proceduralBuilt = true;
     this.bodyGroup.add(this.proceduralGroup);
 
-    // Build procedural fallback 3D voxel rig
     switch (unit.kind) {
       case 'wild_dog':
         this.buildDog('wild', teamColor);
@@ -154,7 +170,6 @@ export class VoxelUnitRig {
         break;
       case 'buyi_wild_dog':
         this.buildDog('buyi', teamColor);
-        this.attachChargeAura(0.42, 0.56);
         break;
       case 'buyi_kennel':
         this.buildBuyiKennel(teamColor);
@@ -166,7 +181,7 @@ export class VoxelUnitRig {
         this.buildRollerCharger(teamColor);
         break;
       case 'club_drone':
-        this.buildClubDrone(teamColor, unit.detectRadius ?? 4.5);
+        this.buildClubDrone(teamColor);
         break;
       case 'pe_juggernaut':
         this.buildPeJuggernaut(teamColor);
@@ -181,33 +196,57 @@ export class VoxelUnitRig {
         this.buildPeJuggernaut(teamColor);
     }
 
-    // Stun halo dynamically sized and elevated per unit kind
-    const stunGeo = new THREE.RingGeometry(unit.radius * 0.65, unit.radius * 0.84, 20);
-    stunGeo.rotateX(-Math.PI / 2);
-    const stunMat = new THREE.MeshBasicMaterial({
-      color: PALETTE.purpleEmp,
+    this.proceduralGroup.traverse((obj) => {
+      const mesh = obj as THREE.Mesh;
+      if (mesh.isMesh) {
+        this.fallbackMeshes.push(mesh);
+        this.fallbackOrigMats.push(mesh.material);
+      }
+    });
+  }
+
+  private attachRadarRing(detectRadius: number): void {
+    const radGeo = new THREE.RingGeometry(detectRadius - 0.1, detectRadius, 48);
+    radGeo.rotateX(-Math.PI / 2);
+    const radMat = new THREE.MeshBasicMaterial({
+      color: this.isMine ? PALETTE.cyanGlow : PALETTE.redLight,
       transparent: true,
-      opacity: 0.9,
+      opacity: 0.38,
       side: THREE.DoubleSide,
       depthWrite: false
     });
-    this.ownedGeos.push(stunGeo);
-    this.ownedMats.push(stunMat);
-    this.stunRing = new THREE.Mesh(stunGeo, stunMat);
-    this.stunRing.position.y = getStunRingHeight(unit.kind);
-    this.stunRing.visible = false;
-    this.bodyGroup.add(this.stunRing);
+    this.ownedGeos.push(radGeo);
+    this.ownedMats.push(radMat);
+    this.radarRing = new THREE.Mesh(radGeo, radMat);
+    this.radarRing.position.y = Math.max(0.095, this.groundY + 0.028);
+    this.group.add(this.radarRing);
+  }
 
-    this.group.add(this.bodyGroup);
-
-    // Attach custom sculpted/voxel .glb model (sync if preloaded, else async swap)
-    const cached = getCachedModelSync(unit.kind);
-    if (cached) {
-      this.attachGlb(cached);
-    } else {
-      void tryLoadCustomModel(unit.kind).then((tpl) => {
-        if (tpl && !this.disposed) this.attachGlb(tpl);
+  private attachTeslaArcs(): void {
+    for (let i = 0; i < 3; i++) {
+      const arc = makeBox(0.14, 0.14, 0.14, PALETTE.cyanGlow, {
+        emissive: PALETTE.cyanGlow,
+        emissiveIntensity: 1.2,
+        castShadow: false
       });
+      arc.position.set(0, 2.08, 0);
+      this.bodyGroup.add(arc);
+      this.teslaArcs.push(arc);
+    }
+  }
+
+  private setFallbackHitFlash(active: boolean): void {
+    if (!this.proceduralBuilt || this.fallbackFlashing === active) return;
+    this.fallbackFlashing = active;
+    if (active) {
+      const flashMat = getHitFlashMaterial();
+      for (let i = 0; i < this.fallbackMeshes.length; i++) {
+        this.fallbackMeshes[i].material = flashMat;
+      }
+    } else {
+      for (let i = 0; i < this.fallbackMeshes.length; i++) {
+        this.fallbackMeshes[i].material = this.fallbackOrigMats[i];
+      }
     }
   }
 
@@ -216,7 +255,10 @@ export class VoxelUnitRig {
     const rig = instantiateCustomModel(template, this.kind, this.isMine);
     this.glbRig = rig;
     this.bodyGroup.add(rig.root);
-    this.proceduralGroup.visible = false;
+    if (this.proceduralBuilt) {
+      this.setFallbackHitFlash(false);
+      this.proceduralGroup.visible = false;
+    }
 
     if (this.kind === 'campus_tesla' || this.kind === 'buyi_kennel') {
       this.bodyGroup.rotation.y = this.owner === 0 ? Math.PI : 0;
@@ -226,12 +268,15 @@ export class VoxelUnitRig {
   public dispose(): void {
     if (this.disposed) return;
     this.disposed = true;
+    this.setFallbackHitFlash(false);
     disposeLoadedJointRig(this.glbRig);
     this.glbRig = null;
     for (const geo of this.ownedGeos) geo.dispose();
     for (const mat of this.ownedMats) mat.dispose();
     this.ownedGeos.length = 0;
     this.ownedMats.length = 0;
+    this.fallbackMeshes.length = 0;
+    this.fallbackOrigMats.length = 0;
   }
 
   private resetGlbJoints(rig: LoadedJointRig): void {
@@ -394,24 +439,6 @@ export class VoxelUnitRig {
     this.proceduralGroup.add(ball);
   }
 
-  private attachChargeAura(innerRadius: number, outerRadius: number): void {
-    const auraGeo = new THREE.RingGeometry(innerRadius, outerRadius, 24);
-    auraGeo.rotateX(-Math.PI / 2);
-    const auraMat = new THREE.MeshBasicMaterial({
-      color: PALETTE.gold,
-      transparent: true,
-      opacity: 0.9,
-      side: THREE.DoubleSide,
-      depthWrite: false
-    });
-    this.ownedGeos.push(auraGeo);
-    this.ownedMats.push(auraMat);
-    this.chargeAura = new THREE.Mesh(auraGeo, auraMat);
-    this.chargeAura.position.y = 0.028;
-    this.chargeAura.visible = false;
-    this.group.add(this.chargeAura);
-  }
-
   private buildBuyiKennel(teamColor: number): void {
     const base = makeBox(1.5, 0.24, 1.5, PALETTE.plinthStone);
     base.position.y = 0.12;
@@ -464,11 +491,9 @@ export class VoxelUnitRig {
       pivot.add(arm);
       this.proceduralGroup.add(pivot);
     }
-
-    this.attachChargeAura(0.55, 0.72);
   }
 
-  private buildClubDrone(teamColor: number, detectRadius: number): void {
+  private buildClubDrone(teamColor: number): void {
     this.bodyGroup.position.y = 2.0;
 
     const hull = makeBox(0.64, 0.36, 0.64, PALETTE.stoneTrim);
@@ -500,21 +525,6 @@ export class VoxelUnitRig {
       this.proceduralGroup.add(rotorPivot);
       this.rotors.push(rotorPivot);
     }
-
-    const radGeo = new THREE.RingGeometry(detectRadius - 0.1, detectRadius, 48);
-    radGeo.rotateX(-Math.PI / 2);
-    const radMat = new THREE.MeshBasicMaterial({
-      color: this.isMine ? PALETTE.cyanGlow : PALETTE.redLight,
-      transparent: true,
-      opacity: 0.38,
-      side: THREE.DoubleSide,
-      depthWrite: false
-    });
-    this.ownedGeos.push(radGeo);
-    this.ownedMats.push(radMat);
-    this.radarRing = new THREE.Mesh(radGeo, radMat);
-    this.radarRing.position.y = 0.095;
-    this.group.add(this.radarRing);
   }
 
   private buildPeJuggernaut(teamColor: number): void {
@@ -623,17 +633,6 @@ export class VoxelUnitRig {
     const coil = makeBox(0.68, 0.2, 0.68, 0xb45309);
     coil.position.y = 1.94;
     this.proceduralGroup.add(base, kiosk, glass, trim, mast, coil);
-
-    for (let i = 0; i < 3; i++) {
-      const arc = makeBox(0.14, 0.14, 0.14, PALETTE.cyanGlow, {
-        emissive: PALETTE.cyanGlow,
-        emissiveIntensity: 1.2,
-        castShadow: false
-      });
-      arc.position.set(0, 2.08, 0);
-      this.bodyGroup.add(arc);
-      this.teslaArcs.push(arc);
-    }
   }
 
   public update(u: UnitSnapshot, dt: number, timeSec: number): void {
@@ -651,17 +650,23 @@ export class VoxelUnitRig {
     }
 
     if (u.hp < this.lastHp) {
-      this.hitFlash = 0.1;
+      this.hitFlash = 0.085;
     }
     this.lastHp = u.hp;
     this.trailHp += (u.hp - this.trailHp) * (1 - Math.exp(-5 * dt));
     this.hitFlash = Math.max(0, this.hitFlash - dt);
 
+    // Zero-clone pure-white hit flash on damage
+    if (this.glbRig) {
+      setJointRigHitFlash(this.glbRig, this.hitFlash > 0);
+    } else {
+      this.setFallbackHitFlash(this.hitFlash > 0);
+    }
+
     const groundY = getTerrainHeight(this.visX, this.visY);
+    this.groundY = groundY;
     if (this.isAir) {
       this.group.position.set(this.visX - 9, 0, this.visY - 16);
-      this.unitAo.position.y = groundY + 0.014;
-      this.teamRingMesh.position.y = groundY + 0.022;
       if (this.radarRing) {
         this.radarRing.position.y = Math.max(0.095, groundY + 0.028);
       }
@@ -678,9 +683,16 @@ export class VoxelUnitRig {
       this.bodyGroup.rotation.y = this.owner === 0 ? Math.PI : 0;
     }
 
-    const deployScale =
-      u.deployTimer > 0 ? 0.55 + 0.45 * (1 - u.deployTimer / Math.max(0.1, u.maxDeployTime)) : 1.0;
-    const hitScale = this.hitFlash > 0 ? 1.09 : 1.0;
+    // CR-style deploy activation scale + anticipation pulse while deployTimer > 0
+    let deployScale = 1.0;
+    if (u.deployTimer > 0) {
+      const frac = 1 - Math.max(0, Math.min(1, u.deployTimer / Math.max(0.1, u.maxDeployTime)));
+      const pulse = 1 + Math.sin(timeSec * 15) * 0.035;
+      deployScale = (0.72 + 0.28 * frac) * pulse;
+    }
+    this.deployScale = deployScale;
+    this.deathScale = 1.0;
+    const hitScale = this.hitFlash > 0 ? 1.08 : 1.0;
     const baseScale = this.glbRig
       ? 1.0
       : this.kind === 'weak_wild_dog'
@@ -690,15 +702,8 @@ export class VoxelUnitRig {
           : 1.0;
     this.bodyGroup.scale.setScalar(baseScale * deployScale * hitScale);
 
-    if (this.stunRing) {
-      this.stunRing.visible = u.stunTimer > 0;
-      if (u.stunTimer > 0) {
-        this.stunRing.rotation.y = timeSec * 4.2;
-      }
-    }
-    if (this.chargeAura) {
-      this.chargeAura.visible = u.charging;
-    }
+    this.isStunned = u.stunTimer > 0;
+    this.isCharging = u.charging;
 
     const atkWave = u.attackAnim > 0 ? Math.sin((u.attackAnim / 0.25) * Math.PI) : 0;
     const isMoving = jump > 0.01 && u.deployTimer <= 0 && u.stunTimer <= 0 && u.attackAnim <= 0;
@@ -706,9 +711,47 @@ export class VoxelUnitRig {
 
     if (this.glbRig) {
       this.updateGlbAnimation(u, dt, timeSec, atkWave, isMoving, legSwing);
-    } else {
+    } else if (this.proceduralBuilt) {
       this.updateProceduralAnimation(u, dt, timeSec, atkWave, isMoving, legSwing);
     }
+    this.bodyElevation = this.bodyGroup.position.y;
+  }
+
+  /**
+   * 0.25s lightweight death dissipation animation (pop + shrink/tumble, zero material clone).
+   */
+  public updateDying(dt: number, progress: number): void {
+    const t = Math.max(0, Math.min(1, progress));
+    this.isCharging = false;
+    this.isStunned = false;
+    if (this.radarRing) this.radarRing.visible = false;
+
+    const flashActive = t < 0.28;
+    if (this.glbRig) {
+      setJointRigHitFlash(this.glbRig, flashActive);
+    } else {
+      this.setFallbackHitFlash(flashActive);
+    }
+
+    const pop = 1 + Math.sin(t * Math.PI) * 0.16;
+    const s = Math.max(0.01, (1 - t * t) * pop);
+    this.deathScale = s;
+    const baseScale = this.glbRig
+      ? 1.0
+      : this.kind === 'weak_wild_dog'
+        ? 0.78
+        : this.kind === 'wild_dog'
+          ? 0.96
+          : 1.0;
+
+    if (this.isBuilding) {
+      this.bodyGroup.scale.set(baseScale * (1 + t * 0.12), baseScale * s, baseScale * (1 + t * 0.12));
+    } else {
+      this.bodyGroup.scale.setScalar(baseScale * s);
+      this.bodyGroup.position.y += (0.85 - t * 2.1) * dt;
+      this.bodyGroup.rotation.z += dt * 4.5;
+    }
+    this.bodyElevation = this.bodyGroup.position.y;
   }
 
   private applyKennelSummonMotion(target: THREE.Object3D, u: UnitSnapshot, timeSec: number): void {
@@ -931,18 +974,49 @@ export class VoxelTrapRig {
   public readonly group = new THREE.Group();
   private proceduralGroup = new THREE.Group();
   private glbRig: LoadedJointRig | null = null;
+  private proceduralBuilt = false;
   private disposed = false;
   private ownedGeos: THREE.BufferGeometry[] = [];
   private ownedMats: THREE.Material[] = [];
   private lastStealthDim: boolean | null = null;
-  private plate: THREE.Mesh;
-  private plateMat: THREE.MeshStandardMaterial;
+  private plate: THREE.Mesh | null = null;
+  private plateMat: THREE.MeshStandardMaterial | null = null;
   private spikesGroup = new THREE.Group();
   private ring: THREE.Mesh;
 
   constructor(trap: TrapSnapshot, isMine: boolean) {
     const groundY = getTerrainHeight(trap.x, trap.y);
     this.group.position.set(trap.x - 9, groundY, trap.y - 16);
+
+    const ringGeo = new THREE.RingGeometry(trap.triggerRadius - 0.08, trap.triggerRadius, 32);
+    ringGeo.rotateX(-Math.PI / 2);
+    const ringMat = new THREE.MeshBasicMaterial({
+      color: isMine ? PALETTE.cyanGlow : PALETTE.redLight,
+      transparent: true,
+      opacity: 0.6,
+      side: THREE.DoubleSide,
+      depthWrite: false
+    });
+    this.ownedGeos.push(ringGeo);
+    this.ownedMats.push(ringMat);
+    this.ring = new THREE.Mesh(ringGeo, ringMat);
+    this.ring.position.y = 0.022;
+    this.group.add(this.ring);
+
+    const cached = getCachedModelSync('hidden_spikes');
+    if (cached) {
+      this.attachGlb(cached, trap, isMine);
+    } else {
+      this.buildProceduralTrap(trap, isMine);
+      void tryLoadCustomModel('hidden_spikes').then((tpl) => {
+        if (tpl && !this.disposed) this.attachGlb(tpl, trap, isMine);
+      });
+    }
+  }
+
+  private buildProceduralTrap(trap: TrapSnapshot, isMine: boolean): void {
+    if (this.proceduralBuilt) return;
+    this.proceduralBuilt = true;
 
     // Per-instance material so stealth opacity toggles never mutate global palette cache
     this.plateMat = new THREE.MeshStandardMaterial({
@@ -970,30 +1044,6 @@ export class VoxelTrapRig {
     this.spikesGroup.visible = trap.revealed;
     this.proceduralGroup.add(this.spikesGroup);
     this.group.add(this.proceduralGroup);
-
-    const ringGeo = new THREE.RingGeometry(trap.triggerRadius - 0.08, trap.triggerRadius, 32);
-    ringGeo.rotateX(-Math.PI / 2);
-    const ringMat = new THREE.MeshBasicMaterial({
-      color: isMine ? PALETTE.cyanGlow : PALETTE.redLight,
-      transparent: true,
-      opacity: 0.6,
-      side: THREE.DoubleSide,
-      depthWrite: false
-    });
-    this.ownedGeos.push(ringGeo);
-    this.ownedMats.push(ringMat);
-    this.ring = new THREE.Mesh(ringGeo, ringMat);
-    this.ring.position.y = 0.022;
-    this.group.add(this.ring);
-
-    const cached = getCachedModelSync('hidden_spikes');
-    if (cached) {
-      this.attachGlb(cached, trap, isMine);
-    } else {
-      void tryLoadCustomModel('hidden_spikes').then((tpl) => {
-        if (tpl && !this.disposed) this.attachGlb(tpl, trap, isMine);
-      });
-    }
   }
 
   private attachGlb(template: THREE.Group, trap: TrapSnapshot, isMine: boolean): void {
@@ -1001,7 +1051,9 @@ export class VoxelTrapRig {
     // Isolate materials per trap so each trap controls its own stealth transparency independently
     const rig = instantiateCustomModel(template, 'hidden_spikes', isMine, { isolateMaterials: true });
     this.glbRig = rig;
-    this.proceduralGroup.visible = false;
+    if (this.proceduralBuilt) {
+      this.proceduralGroup.visible = false;
+    }
     this.group.add(rig.root);
 
     if (rig.spikes) {
@@ -1045,7 +1097,7 @@ export class VoxelTrapRig {
         this.glbRig.spikes.visible = trap.revealed || this.glbRig.spikes.position.y > restY - 0.5;
       }
       this.applyStealthOpacity(isMine && !trap.revealed);
-    } else {
+    } else if (this.proceduralBuilt && this.plateMat) {
       const popHeight = trap.revealed ? (trap.triggeredFlash > 0 ? 0.24 : 0.05) : -0.52;
       this.spikesGroup.position.y += (popHeight - this.spikesGroup.position.y) * 0.35;
       this.spikesGroup.visible = trap.revealed || this.spikesGroup.position.y > -0.48;

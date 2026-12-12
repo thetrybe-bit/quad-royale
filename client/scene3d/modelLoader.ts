@@ -50,6 +50,9 @@ export interface LoadedJointRig {
   rest: Record<string, JointRestTransform>;
   materials: THREE.MeshStandardMaterial[];
   ownedMaterials: THREE.Material[];
+  meshes: THREE.Mesh[];
+  origMaterials: (THREE.Material | THREE.Material[])[];
+  hitFlashing?: boolean;
 }
 
 interface TeamColorSwap {
@@ -163,6 +166,45 @@ const resolvedCache = new Map<string, THREE.Group>();
 const failedUntil = new Map<string, number>();
 const sharedMaterialVariantCache = new Map<string, Map<THREE.Material, THREE.Material>>();
 const tmpRgb = { r: 0, g: 0, b: 0 };
+let sharedHitFlashMat: THREE.MeshBasicMaterial | null = null;
+
+/**
+ * Single shared pure-white material for zero-clone, zero-VRAM hit flash on units and towers.
+ */
+export function getHitFlashMaterial(): THREE.MeshBasicMaterial {
+  if (!sharedHitFlashMat) {
+    sharedHitFlashMat = new THREE.MeshBasicMaterial({
+      color: 0xffffff,
+      toneMapped: false
+    });
+  }
+  return sharedHitFlashMat;
+}
+
+/**
+ * Toggle zero-clone pure-white hit flash on a LoadedJointRig by swapping mesh material pointers
+ * and restoring exact original shared material references when cleared.
+ */
+export function setJointRigHitFlash(
+  rig: LoadedJointRig | null | undefined,
+  active: boolean
+): void {
+  if (!rig) return;
+  const currentlyActive = rig.hitFlashing === true;
+  if (currentlyActive === active) return;
+  rig.hitFlashing = active;
+
+  if (active) {
+    const flashMat = getHitFlashMaterial();
+    for (let i = 0; i < rig.meshes.length; i++) {
+      rig.meshes[i].material = flashMat;
+    }
+  } else {
+    for (let i = 0; i < rig.meshes.length; i++) {
+      rig.meshes[i].material = rig.origMaterials[i];
+    }
+  }
+}
 
 function srgbChannelMatches(color: THREE.Color, targetHex: number, tolerance = 6): boolean {
   color.getRGB(tmpRgb, THREE.SRGBColorSpace);
@@ -227,10 +269,25 @@ export function getCachedModelSync(id: string): THREE.Group | null {
   return resolvedCache.get(id) ?? null;
 }
 
+export function preloadAllCustomModelsWithProgress(
+  onProgress?: (loaded: number, total: number) => void
+): Promise<void> {
+  const total: number = ALL_MODEL_IDS.length;
+  let loaded = 0;
+  onProgress?.(0, total);
+  if (total === 0) return Promise.resolve();
+
+  const tasks = ALL_MODEL_IDS.map((id) =>
+    tryLoadCustomModel(id).finally(() => {
+      loaded++;
+      onProgress?.(loaded, total);
+    })
+  );
+  return Promise.all(tasks).then(() => undefined);
+}
+
 export function preloadAllCustomModels(): void {
-  for (const id of ALL_MODEL_IDS) {
-    void tryLoadCustomModel(id);
-  }
+  void preloadAllCustomModelsWithProgress();
 }
 
 export function bindStandardJoints(root: THREE.Group): LoadedJointRig {
@@ -239,7 +296,9 @@ export function bindStandardJoints(root: THREE.Group): LoadedJointRig {
     root,
     rest,
     materials: [],
-    ownedMaterials: []
+    ownedMaterials: [],
+    meshes: [],
+    origMaterials: []
   };
 
   for (const [prop, nodeName] of JOINT_BINDINGS) {
@@ -352,6 +411,8 @@ export function instantiateCustomModel(
     } else if (mesh.material) {
       mesh.material = resolveMat(mesh.material);
     }
+    rig.meshes.push(mesh);
+    rig.origMaterials.push(mesh.material);
   });
 
   return rig;
@@ -363,17 +424,24 @@ export function instantiateCustomModel(
  */
 export function disposeLoadedJointRig(rig: LoadedJointRig | null | undefined): void {
   if (!rig) return;
+  setJointRigHitFlash(rig, false);
   for (const mat of rig.ownedMaterials) {
     mat.dispose();
   }
   rig.ownedMaterials.length = 0;
   rig.materials.length = 0;
+  rig.meshes.length = 0;
+  rig.origMaterials.length = 0;
 }
 
 /**
  * Dispose all cached GLB templates and shared team-variant materials (called on full renderer teardown).
  */
 export function disposeModelLoaderCaches(): void {
+  if (sharedHitFlashMat) {
+    sharedHitFlashMat.dispose();
+    sharedHitFlashMat = null;
+  }
   for (const variantMap of sharedMaterialVariantCache.values()) {
     for (const mat of variantMap.values()) {
       mat.dispose();
