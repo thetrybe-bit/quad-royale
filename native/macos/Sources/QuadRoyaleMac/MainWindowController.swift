@@ -31,8 +31,10 @@ final class MainWindowController: NSWindowController,
     // Game & Interaction State
     private var deck: [CardId]
     private var infiniteElixirEnabled: Bool
+    private var botDifficulty: BotDifficulty
     private var lastRequestedMode: String = "bot" // "bot", "quick", "room"
     private var currentMatchMode: MatchMode = .bot
+    private var currentMySide: Side = 0
     private var inActiveMatch: Bool = false
     private var inWaitingModal: Bool = false
     private var inSandboxPreview: Bool = false
@@ -69,6 +71,7 @@ final class MainWindowController: NSWindowController,
         let savedMuted = ClientStorage.loadMuted()
         let initialDeck = ClientStorage.loadDeck()
         let initialInfinite = ClientStorage.loadInfiniteElixir()
+        let initialDifficulty = ClientStorage.loadBotDifficulty()
         let sessionId = ClientStorage.loadOrCreateSessionId()
         let resumeToken = ClientStorage.loadResumeToken()
 
@@ -77,6 +80,7 @@ final class MainWindowController: NSWindowController,
         self.audio = AudioEngine(assets: assetRepo, muted: savedMuted)
         self.deck = initialDeck
         self.infiniteElixirEnabled = initialInfinite
+        self.botDifficulty = initialDifficulty
         self.network = NetworkClient(
             serverAddress: config.serverAddress,
             sessionId: sessionId,
@@ -97,6 +101,7 @@ final class MainWindowController: NSWindowController,
             initialServer: config.serverAddress,
             initialDeck: initialDeck,
             initialInfinite: initialInfinite,
+            initialDifficulty: initialDifficulty,
             initialMuted: savedMuted
         )
         self.waitingModal = WaitingModalView(frame: .zero)
@@ -420,6 +425,9 @@ final class MainWindowController: NSWindowController,
             inWaitingModal = false
             inActiveMatch = true
             currentMatchMode = mode
+            currentMySide = mySide
+            // Always clear previous authoritative snapshot so stale deltas can never apply across matches or reconnects
+            snapshot = nil
             setSandboxPreview(false)
             cancelCardInteraction()
 
@@ -442,7 +450,6 @@ final class MainWindowController: NSWindowController,
                 audio.playBgm(.battle, restart: false)
             } else {
                 awaitingResumedSync = false
-                snapshot = nil
                 announcedDouble = false
                 announcedOvertime = false
                 let startMsg = (mode == .bot && infiniteElixirEnabled)
@@ -452,18 +459,17 @@ final class MainWindowController: NSWindowController,
                 audio.playBgm(.battle, restart: true)
             }
 
-        case .stateSnapshot(let snap):
-            snapshot = snap
-            if awaitingResumedSync {
-                awaitingResumedSync = false
-                announcedDouble = snap.doubleElixir
-                announcedOvertime = (snap.phase == .overtime)
-                if snap.phase == .overtime || snap.doubleElixir {
-                    audio.playBgm(.overtime, restart: false, keepCurrentIfMissing: true)
-                }
+        case .stateSnapshot(let wireSnapshot):
+            guard inActiveMatch else { return }
+            let hydrated = SnapshotCodec.hydrateSnapshot(wireSnapshot, previous: snapshot)
+            applyAuthoritativeSnapshot(hydrated)
+
+        case .stateDelta(let delta):
+            guard inActiveMatch, let prev = snapshot, delta.baseTick == prev.tick else {
+                return // Out-of-sync baseTick or inactive match: wait safely for next server keyframe
             }
-            processCombatAudio(snap: snap)
-            updateBattleHUD(snap: snap)
+            let updated = SnapshotCodec.applyStateDelta(prev: prev, delta: delta)
+            applyAuthoritativeSnapshot(updated)
 
         case .playRejected(let reason):
             showToast(reason)
@@ -471,7 +477,8 @@ final class MainWindowController: NSWindowController,
         case .matchEnded(let winner, let crowns, let reason):
             inActiveMatch = false
             cancelCardInteraction()
-            let mySide = snapshot?.mySide ?? 0
+            let mySide = snapshot?.mySide ?? currentMySide
+            snapshot = nil
             resultModal.show(winner: winner, mySide: mySide, crowns: crowns, reason: reason)
             if case .side(let wSide) = winner, wSide == mySide {
                 audio.playEnd(win: true)
@@ -484,6 +491,21 @@ final class MainWindowController: NSWindowController,
         }
     }
 
+    private func applyAuthoritativeSnapshot(_ snap: GameStateSnapshot) {
+        snapshot = snap
+        currentMySide = snap.mySide
+        if awaitingResumedSync {
+            awaitingResumedSync = false
+            announcedDouble = snap.doubleElixir
+            announcedOvertime = (snap.phase == .overtime)
+            if snap.phase == .overtime || snap.doubleElixir {
+                audio.playBgm(.overtime, restart: false, keepCurrentIfMissing: true)
+            }
+        }
+        processCombatAudio(snap: snap)
+        updateBattleHUD(snap: snap)
+    }
+
     // MARK: - LobbyOverlayDelegate
 
     func lobbyDidRequestReconnect(serverAddress: String) {
@@ -494,7 +516,7 @@ final class MainWindowController: NSWindowController,
     func lobbyDidRequestStartBot() {
         guard ensureDeckValid(), ensureConnected() else { return }
         lastRequestedMode = "bot"
-        _ = network.send(.startBot(deck: deck, infiniteElixir: infiniteElixirEnabled))
+        _ = network.send(.startBot(deck: deck, infiniteElixir: infiniteElixirEnabled, difficulty: botDifficulty))
     }
 
     func lobbyDidRequestQuickMatch() {
@@ -520,6 +542,13 @@ final class MainWindowController: NSWindowController,
         ClientStorage.saveInfiniteElixir(infiniteElixirEnabled)
         lobbyOverlay.setInfiniteElixir(infiniteElixirEnabled)
         showToast(infiniteElixirEnabled ? "人机无限圣水已开启" : "人机无限圣水已关闭")
+    }
+
+    func lobbyDidSelectBotDifficulty(_ difficulty: BotDifficulty) {
+        botDifficulty = difficulty
+        ClientStorage.saveBotDifficulty(difficulty)
+        lobbyOverlay.setBotDifficulty(difficulty)
+        showToast("人机难度已切换为：\(difficulty.displayName)")
     }
 
     func lobbyDidToggleMute() {

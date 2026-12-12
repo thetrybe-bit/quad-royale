@@ -42,6 +42,7 @@ enum class UiAction {
   FocusServer,
   ApplyServer,
   ToggleInfiniteLobby,
+  SetBotDifficulty,
   StartBot,
   QuickMatch,
   CreateRoom,
@@ -75,6 +76,7 @@ struct UiViewState {
   std::string serverInput = "127.0.0.1:3000";
   std::string roomCodeInput;
   bool infiniteElixirPref = false;  // Default OFF!
+  std::string botDifficulty = "normal";  // easy | normal | hard
   bool muted = false;
 
   std::vector<std::string> deck;

@@ -14,7 +14,13 @@ import {
   TICK_DT,
   TOWER_TEMPLATES_SIDE_0
 } from '../shared/constants.js';
+import {
+  applyStateDelta,
+  decayLocalVfx,
+  hydrateSnapshot
+} from '../shared/snapshotCodec.js';
 import type {
+  BotDifficulty,
   CardDef,
   CardId,
   ClientMessage,
@@ -166,6 +172,7 @@ class GameClient {
   private deck: CardId[] = this.loadDeckPref();
   private inspectedCard: CardId = 'wild_dog';
   private snapshot: GameStateSnapshot | null = null;
+  private authoritativeSnapshot: GameStateSnapshot | null = null;
   private selectedSlot: number | null = null;
   private preview: DeployPreview | null = null;
   private pendingDeploySlot: number | null = null;
@@ -179,6 +186,7 @@ class GameClient {
   private lastMode: 'bot' | 'quick' | 'room' = 'bot';
   private currentMatchMode: 'bot' | 'pvp' = 'bot';
   private mySide: Side = 0;
+  private botDifficulty: BotDifficulty = this.loadBotDifficultyPref();
   private localInfiniteElixir = this.loadInfiniteElixirPref();
   private lanUrls: string[] = [];
   private resolvedLanUrl = '';
@@ -279,6 +287,7 @@ class GameClient {
   private splashTipEl = document.getElementById('splash-tip')!;
   private lobbyBgmBtn = document.getElementById('btn-lobby-bgm') as HTMLButtonElement;
   private replaySplashBtn = document.getElementById('btn-replay-splash') as HTMLButtonElement;
+  private botCtaTagEl = document.getElementById('bot-cta-tag');
 
   constructor() {
     const glCanvas = document.getElementById('arena-canvas') as HTMLCanvasElement;
@@ -319,6 +328,7 @@ class GameClient {
 
     this.initHandSlots();
     this.syncInfiniteToggleUi();
+    this.syncBotDifficultyUi();
     this.syncOnlineStatus();
     this.bindUI();
     void this.initSplash();
@@ -555,6 +565,42 @@ class GameClient {
     }
   }
 
+  private loadBotDifficultyPref(): BotDifficulty {
+    try {
+      const saved = window.localStorage.getItem('campus_royale_bot_difficulty');
+      if (saved === 'easy' || saved === 'normal' || saved === 'hard') {
+        return saved;
+      }
+      return 'normal';
+    } catch {
+      return 'normal';
+    }
+  }
+
+  private saveBotDifficultyPref(difficulty: BotDifficulty): void {
+    try {
+      window.localStorage.setItem('campus_royale_bot_difficulty', difficulty);
+    } catch {
+      // Ignore storage quota or private browsing errors
+    }
+  }
+
+  private syncBotDifficultyUi(): void {
+    const labels: Record<BotDifficulty, string> = {
+      easy: '简单',
+      normal: '普通',
+      hard: '困难'
+    };
+    if (this.botCtaTagEl) {
+      this.botCtaTagEl.textContent = `人机 · ${labels[this.botDifficulty]}`;
+    }
+    document.querySelectorAll<HTMLButtonElement>('.bot-diff-btn[data-bot-diff]').forEach((btn) => {
+      const active = btn.dataset.botDiff === this.botDifficulty;
+      btn.classList.toggle('active', active);
+      btn.setAttribute('aria-checked', String(active));
+    });
+  }
+
   private loadInfiniteElixirPref(): boolean {
     try {
       const saved = window.localStorage.getItem('campus_royale_infinite_elixir');
@@ -584,7 +630,22 @@ class GameClient {
       if (!this.ensureDeckReady()) return;
       this.stopPreviewMode();
       this.lastMode = 'bot';
-      this.send({ type: 'START_BOT', deck: this.deck, infiniteElixir: this.localInfiniteElixir });
+      this.send({
+        type: 'START_BOT',
+        deck: this.deck,
+        infiniteElixir: this.localInfiniteElixir,
+        difficulty: this.botDifficulty
+      });
+    });
+
+    document.querySelectorAll<HTMLButtonElement>('.bot-diff-btn[data-bot-diff]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const diff = btn.dataset.botDiff;
+        if (diff !== 'easy' && diff !== 'normal' && diff !== 'hard') return;
+        this.botDifficulty = diff;
+        this.saveBotDifficultyPref(diff);
+        this.syncBotDifficultyUi();
+      });
     });
 
     this.infiniteToggleBtn.addEventListener('click', () => {
@@ -772,7 +833,12 @@ class GameClient {
       }
       this.resultOverlay.classList.add('hidden');
       if (this.lastMode === 'bot') {
-        this.send({ type: 'START_BOT', deck: this.deck, infiniteElixir: this.localInfiniteElixir });
+        this.send({
+          type: 'START_BOT',
+          deck: this.deck,
+          infiniteElixir: this.localInfiniteElixir,
+          difficulty: this.botDifficulty
+        });
       } else if (this.lastMode === 'quick') {
         this.send({ type: 'QUICK_MATCH', deck: this.deck });
       } else {
@@ -975,6 +1041,7 @@ class GameClient {
 
   private startPreviewMode(): void {
     this.previewMode = true;
+    this.authoritativeSnapshot = null;
     this.selectedSlot = null;
     this.preview = null;
     this.input.cancelDrag();
@@ -1430,6 +1497,7 @@ class GameClient {
       if (this.disposed || this.ws !== ws) return;
       this.ws = null;
       this.wsConnected = false;
+      this.authoritativeSnapshot = null;
       this.syncOnlineStatus();
       this.input.cancelDrag();
 
@@ -1575,6 +1643,19 @@ class GameClient {
     }
   }
 
+  private consumeAuthoritativeSnapshot(snap: GameStateSnapshot): void {
+    this.authoritativeSnapshot = snap;
+    this.snapshot = snap;
+    if (this.awaitingResumedSnapshot) {
+      this.awaitingResumedSnapshot = false;
+      this.seedResumedMatchState(snap);
+    } else {
+      this.triggerVfxAudio(snap);
+    }
+    this.updateHud();
+    this.ensureRenderLoop();
+  }
+
   private handleServerMessage(msg: ServerMessage): void {
     switch (msg.type) {
       case 'SESSION_READY': {
@@ -1647,6 +1728,7 @@ class GameClient {
         void this.sound.preloadSfx();
 
         // Always reset renderer & local HUD/combat caches so Side 1 reload never inherits Side 0 showcase tower colors
+        this.authoritativeSnapshot = null;
         this.snapshot = null;
         this.selectedSlot = null;
         this.preview = null;
@@ -1696,15 +1778,30 @@ class GameClient {
         break;
       }
       case 'STATE_SNAPSHOT': {
-        this.snapshot = msg.snapshot;
-        if (this.awaitingResumedSnapshot) {
-          this.awaitingResumedSnapshot = false;
-          this.seedResumedMatchState(msg.snapshot);
-        } else {
-          this.triggerVfxAudio(msg.snapshot);
+        if (!this.inActiveMatch) break;
+        if (
+          this.authoritativeSnapshot &&
+          'oneShotVfx' in msg.snapshot &&
+          msg.snapshot.oneShotVfx
+        ) {
+          const dt = Math.max(
+            0,
+            Math.round((msg.snapshot.elapsed - this.authoritativeSnapshot.elapsed) * 100) / 100
+          );
+          decayLocalVfx(this.authoritativeSnapshot, dt);
         }
-        this.updateHud();
-        this.ensureRenderLoop();
+        const hydrated = hydrateSnapshot(msg.snapshot, this.authoritativeSnapshot?.vfx);
+        this.consumeAuthoritativeSnapshot(hydrated);
+        break;
+      }
+      case 'STATE_DELTA': {
+        if (!this.inActiveMatch || !this.authoritativeSnapshot) break;
+        if (msg.delta.baseTick !== this.authoritativeSnapshot.tick) {
+          // Out-of-sync baseTick (e.g. dropped frame); safely wait for next keyframe
+          break;
+        }
+        const nextSnap = applyStateDelta(this.authoritativeSnapshot, msg.delta);
+        this.consumeAuthoritativeSnapshot(nextSnap);
         break;
       }
       case 'PLAY_REJECTED': {
@@ -1714,9 +1811,11 @@ class GameClient {
         break;
       }
       case 'MATCH_ENDED': {
+        const mySide = this.authoritativeSnapshot?.mySide ?? this.snapshot?.mySide ?? this.mySide;
         this.inActiveMatch = false;
         this.waitingForMatch = false;
         this.awaitingResumedSnapshot = false;
+        this.authoritativeSnapshot = null;
         this.selectedSlot = null;
         this.preview = null;
         this.pendingDeploySlot = null;
@@ -1724,7 +1823,6 @@ class GameClient {
         this.input.cancelDrag();
         this.syncHandDom();
 
-        const mySide = this.snapshot?.mySide ?? this.mySide;
         const badge = document.getElementById('result-badge')!;
         const title = document.getElementById('result-title')!;
         const crowns = document.getElementById('result-crowns')!;
@@ -2072,6 +2170,7 @@ class GameClient {
     this.inActiveMatch = false;
     this.waitingForMatch = false;
     this.awaitingResumedSnapshot = false;
+    this.authoritativeSnapshot = null;
     this.pendingDeploySlot = null;
     this.pendingDeployUntilMs = 0;
     this.stopPreviewMode();

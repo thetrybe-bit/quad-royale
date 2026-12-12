@@ -241,6 +241,7 @@ protocol LobbyOverlayDelegate: AnyObject {
     func lobbyDidRequestCreateRoom()
     func lobbyDidRequestJoinRoom(code: String)
     func lobbyDidToggleInfiniteElixir()
+    func lobbyDidSelectBotDifficulty(_ difficulty: BotDifficulty)
     func lobbyDidToggleMute()
     func lobbyDidToggleSandboxPreview()
     func lobbyDidChangeDeck(_ deck: [CardId])
@@ -255,6 +256,7 @@ final class LobbyOverlayView: NSView, NSTextFieldDelegate {
     private var deck: [CardId]
     private var inspectedCard: CardId = .wildDog
     private var infiniteElixirEnabled: Bool = false
+    private var botDifficulty: BotDifficulty = .normal
     private var activeTabIndex: Int = 0
 
     private let cardContainer = NSView()
@@ -276,6 +278,9 @@ final class LobbyOverlayView: NSView, NSTextFieldDelegate {
 
     // Battle Pane subviews
     private let infiniteToggleBtn: StyledActionButton
+    private let diffEasyBtn: StyledActionButton
+    private let diffNormalBtn: StyledActionButton
+    private let diffHardBtn: StyledActionButton
     private let roomCodeField = NSTextField()
     private let lanInfoLabel = NSTextField(labelWithString: "服务端信息：等待连接...")
     private let battleDeckAvgLabel = NSTextField(labelWithString: "均费 3.8")
@@ -296,11 +301,13 @@ final class LobbyOverlayView: NSView, NSTextFieldDelegate {
         initialServer: String,
         initialDeck: [CardId],
         initialInfinite: Bool,
+        initialDifficulty: BotDifficulty,
         initialMuted: Bool
     ) {
         self.assets = assets
         self.deck = initialDeck
         self.infiniteElixirEnabled = initialInfinite
+        self.botDifficulty = initialDifficulty
 
         self.connectButton = StyledActionButton(
             title: "连接",
@@ -328,8 +335,26 @@ final class LobbyOverlayView: NSView, NSTextFieldDelegate {
         self.infiniteToggleBtn = StyledActionButton(
             title: "∞ 无限圣水：关",
             bgColor: NSColor(hex: 0x1E293B),
-            fontSize: 12.5,
-            cornerRadius: 10.0
+            fontSize: 12.0,
+            cornerRadius: 8.0
+        )
+        self.diffEasyBtn = StyledActionButton(
+            title: "简单",
+            bgColor: NSColor(hex: 0x1E293B),
+            fontSize: 12.0,
+            cornerRadius: 7.0
+        )
+        self.diffNormalBtn = StyledActionButton(
+            title: "普通",
+            bgColor: NSColor(hex: 0x2563EB),
+            fontSize: 12.0,
+            cornerRadius: 7.0
+        )
+        self.diffHardBtn = StyledActionButton(
+            title: "困难",
+            bgColor: NSColor(hex: 0x1E293B),
+            fontSize: 12.0,
+            cornerRadius: 7.0
         )
 
         super.init(frame: .zero)
@@ -340,6 +365,7 @@ final class LobbyOverlayView: NSView, NSTextFieldDelegate {
         setupHierarchy()
         wireActions()
         updateInfiniteButton()
+        updateDifficultyButtons()
         rebuildBattleDeckStrip()
         rebuildDeckBuilder()
         buildEncyclopediaPane()
@@ -383,6 +409,11 @@ final class LobbyOverlayView: NSView, NSTextFieldDelegate {
     func setInfiniteElixir(_ enabled: Bool) {
         self.infiniteElixirEnabled = enabled
         updateInfiniteButton()
+    }
+
+    func setBotDifficulty(_ difficulty: BotDifficulty) {
+        self.botDifficulty = difficulty
+        updateDifficultyButtons()
     }
 
     func setMuted(_ muted: Bool) {
@@ -565,15 +596,38 @@ final class LobbyOverlayView: NSView, NSTextFieldDelegate {
             target: self,
             action: #selector(onQuickMatch)
         )
-        let modeRow = NSStackView(views: [botBtn, infiniteToggleBtn, quickBtn])
+        let modeRow = NSStackView(views: [botBtn, quickBtn])
         modeRow.translatesAutoresizingMaskIntoConstraints = false
         modeRow.orientation = .horizontal
+        modeRow.distribution = .fillEqually
         modeRow.spacing = 12
         battlePane.addSubview(modeRow)
 
-        botBtn.widthAnchor.constraint(greaterThanOrEqualToConstant: 210).isActive = true
-        infiniteToggleBtn.widthAnchor.constraint(equalToConstant: 156).isActive = true
-        quickBtn.widthAnchor.constraint(greaterThanOrEqualToConstant: 210).isActive = true
+        // Compact Bot Options Strip: 3-tier AI Difficulty + Infinite Elixir Toggle
+        let botOptionsBar = NSView()
+        botOptionsBar.translatesAutoresizingMaskIntoConstraints = false
+        botOptionsBar.wantsLayer = true
+        botOptionsBar.layer?.backgroundColor = NSColor(hex: 0x131D30, alpha: 0.9).cgColor
+        botOptionsBar.layer?.cornerRadius = 10.0
+        botOptionsBar.layer?.borderWidth = 1.0
+        botOptionsBar.layer?.borderColor = NSColor(white: 1.0, alpha: 0.1).cgColor
+        battlePane.addSubview(botOptionsBar)
+
+        let diffLabel = NSTextField(labelWithString: "人机难度：")
+        diffLabel.translatesAutoresizingMaskIntoConstraints = false
+        diffLabel.font = NSFont.systemFont(ofSize: 12.0, weight: .semibold)
+        diffLabel.textColor = NSColor(hex: 0xCBD5E1)
+        botOptionsBar.addSubview(diffLabel)
+
+        let diffStack = NSStackView(views: [diffEasyBtn, diffNormalBtn, diffHardBtn])
+        diffStack.translatesAutoresizingMaskIntoConstraints = false
+        diffStack.orientation = .horizontal
+        diffStack.distribution = .fillEqually
+        diffStack.spacing = 6
+        botOptionsBar.addSubview(diffStack)
+
+        infiniteToggleBtn.translatesAutoresizingMaskIntoConstraints = false
+        botOptionsBar.addSubview(infiniteToggleBtn)
 
         // 4-Digit Friend Room Card
         let roomCard = NSView()
@@ -674,23 +728,41 @@ final class LobbyOverlayView: NSView, NSTextFieldDelegate {
         battlePane.addSubview(tipLabel)
 
         NSLayoutConstraint.activate([
-            modeRow.topAnchor.constraint(equalTo: battlePane.topAnchor, constant: 4),
+            modeRow.topAnchor.constraint(equalTo: battlePane.topAnchor, constant: 2),
             modeRow.leadingAnchor.constraint(equalTo: battlePane.leadingAnchor),
             modeRow.trailingAnchor.constraint(equalTo: battlePane.trailingAnchor),
-            modeRow.heightAnchor.constraint(equalToConstant: 48),
+            modeRow.heightAnchor.constraint(equalToConstant: 44),
 
-            roomCard.topAnchor.constraint(equalTo: modeRow.bottomAnchor, constant: 14),
+            botOptionsBar.topAnchor.constraint(equalTo: modeRow.bottomAnchor, constant: 8),
+            botOptionsBar.leadingAnchor.constraint(equalTo: battlePane.leadingAnchor),
+            botOptionsBar.trailingAnchor.constraint(equalTo: battlePane.trailingAnchor),
+            botOptionsBar.heightAnchor.constraint(equalToConstant: 34),
+
+            diffLabel.leadingAnchor.constraint(equalTo: botOptionsBar.leadingAnchor, constant: 14),
+            diffLabel.centerYAnchor.constraint(equalTo: botOptionsBar.centerYAnchor),
+
+            diffStack.leadingAnchor.constraint(equalTo: diffLabel.trailingAnchor, constant: 6),
+            diffStack.centerYAnchor.constraint(equalTo: botOptionsBar.centerYAnchor),
+            diffStack.widthAnchor.constraint(equalToConstant: 192),
+            diffStack.heightAnchor.constraint(equalToConstant: 24),
+
+            infiniteToggleBtn.trailingAnchor.constraint(equalTo: botOptionsBar.trailingAnchor, constant: -10),
+            infiniteToggleBtn.centerYAnchor.constraint(equalTo: botOptionsBar.centerYAnchor),
+            infiniteToggleBtn.widthAnchor.constraint(equalToConstant: 142),
+            infiniteToggleBtn.heightAnchor.constraint(equalToConstant: 24),
+
+            roomCard.topAnchor.constraint(equalTo: botOptionsBar.bottomAnchor, constant: 10),
             roomCard.leadingAnchor.constraint(equalTo: battlePane.leadingAnchor),
             roomCard.trailingAnchor.constraint(equalTo: battlePane.trailingAnchor),
-            roomCard.heightAnchor.constraint(equalToConstant: 108),
+            roomCard.heightAnchor.constraint(equalToConstant: 96),
 
-            roomTitle.topAnchor.constraint(equalTo: roomCard.topAnchor, constant: 12),
+            roomTitle.topAnchor.constraint(equalTo: roomCard.topAnchor, constant: 10),
             roomTitle.leadingAnchor.constraint(equalTo: roomCard.leadingAnchor, constant: 16),
 
-            createRoomBtn.topAnchor.constraint(equalTo: roomTitle.bottomAnchor, constant: 10),
+            createRoomBtn.topAnchor.constraint(equalTo: roomTitle.bottomAnchor, constant: 8),
             createRoomBtn.leadingAnchor.constraint(equalTo: roomCard.leadingAnchor, constant: 16),
             createRoomBtn.widthAnchor.constraint(equalToConstant: 146),
-            createRoomBtn.heightAnchor.constraint(equalToConstant: 34),
+            createRoomBtn.heightAnchor.constraint(equalToConstant: 32),
 
             roomCodeField.centerYAnchor.constraint(equalTo: createRoomBtn.centerYAnchor),
             roomCodeField.leadingAnchor.constraint(equalTo: createRoomBtn.trailingAnchor, constant: 14),
@@ -699,18 +771,18 @@ final class LobbyOverlayView: NSView, NSTextFieldDelegate {
             joinRoomBtn.centerYAnchor.constraint(equalTo: createRoomBtn.centerYAnchor),
             joinRoomBtn.leadingAnchor.constraint(equalTo: roomCodeField.trailingAnchor, constant: 10),
             joinRoomBtn.widthAnchor.constraint(equalToConstant: 118),
-            joinRoomBtn.heightAnchor.constraint(equalToConstant: 34),
+            joinRoomBtn.heightAnchor.constraint(equalToConstant: 32),
 
-            lanInfoLabel.bottomAnchor.constraint(equalTo: roomCard.bottomAnchor, constant: -10),
+            lanInfoLabel.bottomAnchor.constraint(equalTo: roomCard.bottomAnchor, constant: -8),
             lanInfoLabel.leadingAnchor.constraint(equalTo: roomCard.leadingAnchor, constant: 16),
             lanInfoLabel.trailingAnchor.constraint(equalTo: roomCard.trailingAnchor, constant: -16),
 
-            deckBox.topAnchor.constraint(equalTo: roomCard.bottomAnchor, constant: 14),
+            deckBox.topAnchor.constraint(equalTo: roomCard.bottomAnchor, constant: 10),
             deckBox.leadingAnchor.constraint(equalTo: battlePane.leadingAnchor),
             deckBox.trailingAnchor.constraint(equalTo: battlePane.trailingAnchor),
-            deckBox.heightAnchor.constraint(equalToConstant: 190),
+            deckBox.heightAnchor.constraint(equalToConstant: 178),
 
-            deckBoxTitle.topAnchor.constraint(equalTo: deckBox.topAnchor, constant: 12),
+            deckBoxTitle.topAnchor.constraint(equalTo: deckBox.topAnchor, constant: 8),
             deckBoxTitle.leadingAnchor.constraint(equalTo: deckBox.leadingAnchor, constant: 16),
 
             battleDeckAvgLabel.centerYAnchor.constraint(equalTo: deckBoxTitle.centerYAnchor),
@@ -719,14 +791,14 @@ final class LobbyOverlayView: NSView, NSTextFieldDelegate {
             editDeckBtn.centerYAnchor.constraint(equalTo: deckBoxTitle.centerYAnchor),
             editDeckBtn.trailingAnchor.constraint(equalTo: deckBox.trailingAnchor, constant: -14),
             editDeckBtn.widthAnchor.constraint(equalToConstant: 92),
-            editDeckBtn.heightAnchor.constraint(equalToConstant: 26),
+            editDeckBtn.heightAnchor.constraint(equalToConstant: 24),
 
-            battleDeckStrip.topAnchor.constraint(equalTo: deckBoxTitle.bottomAnchor, constant: 12),
+            battleDeckStrip.topAnchor.constraint(equalTo: deckBoxTitle.bottomAnchor, constant: 8),
             battleDeckStrip.leadingAnchor.constraint(equalTo: deckBox.leadingAnchor, constant: 14),
             battleDeckStrip.trailingAnchor.constraint(equalTo: deckBox.trailingAnchor, constant: -14),
-            battleDeckStrip.bottomAnchor.constraint(equalTo: deckBox.bottomAnchor, constant: -12),
+            battleDeckStrip.bottomAnchor.constraint(equalTo: deckBox.bottomAnchor, constant: -8),
 
-            tipLabel.topAnchor.constraint(equalTo: deckBox.bottomAnchor, constant: 12),
+            tipLabel.topAnchor.constraint(equalTo: deckBox.bottomAnchor, constant: 8),
             tipLabel.leadingAnchor.constraint(equalTo: battlePane.leadingAnchor, constant: 4),
             tipLabel.trailingAnchor.constraint(equalTo: battlePane.trailingAnchor, constant: -4)
         ])
@@ -1091,6 +1163,24 @@ final class LobbyOverlayView: NSView, NSTextFieldDelegate {
         }
     }
 
+    private func updateDifficultyButtons() {
+        let inactiveBg = NSColor(hex: 0x1E293B)
+        let inactiveBorder = NSColor(white: 1.0, alpha: 0.14)
+
+        diffEasyBtn.updatePalette(
+            bgColor: botDifficulty == .easy ? NSColor(hex: 0x059669) : inactiveBg,
+            borderColor: botDifficulty == .easy ? NSColor(hex: 0x6EE7B7, alpha: 0.8) : inactiveBorder
+        )
+        diffNormalBtn.updatePalette(
+            bgColor: botDifficulty == .normal ? NSColor(hex: 0x2563EB) : inactiveBg,
+            borderColor: botDifficulty == .normal ? NSColor(hex: 0x93C5FD, alpha: 0.8) : inactiveBorder
+        )
+        diffHardBtn.updatePalette(
+            bgColor: botDifficulty == .hard ? NSColor(hex: 0xDC2626) : inactiveBg,
+            borderColor: botDifficulty == .hard ? NSColor(hex: 0xFCA5A5, alpha: 0.8) : inactiveBorder
+        )
+    }
+
     private func switchTab(_ idx: Int) {
         activeTabIndex = idx
         battlePane.isHidden = (idx != 0)
@@ -1115,6 +1205,12 @@ final class LobbyOverlayView: NSView, NSTextFieldDelegate {
         sandboxButton.action = #selector(onToggleSandbox)
         infiniteToggleBtn.target = self
         infiniteToggleBtn.action = #selector(onToggleInfinite)
+        diffEasyBtn.target = self
+        diffEasyBtn.action = #selector(onDifficultyEasy)
+        diffNormalBtn.target = self
+        diffNormalBtn.action = #selector(onDifficultyNormal)
+        diffHardBtn.target = self
+        diffHardBtn.action = #selector(onDifficultyHard)
 
         tabBattleBtn.target = self
         tabBattleBtn.action = #selector(onTabBattle)
@@ -1140,6 +1236,24 @@ final class LobbyOverlayView: NSView, NSTextFieldDelegate {
 
     @objc private func onToggleInfinite() {
         delegate?.lobbyDidToggleInfiniteElixir()
+    }
+
+    @objc private func onDifficultyEasy() {
+        botDifficulty = .easy
+        updateDifficultyButtons()
+        delegate?.lobbyDidSelectBotDifficulty(.easy)
+    }
+
+    @objc private func onDifficultyNormal() {
+        botDifficulty = .normal
+        updateDifficultyButtons()
+        delegate?.lobbyDidSelectBotDifficulty(.normal)
+    }
+
+    @objc private func onDifficultyHard() {
+        botDifficulty = .hard
+        updateDifficultyButtons()
+        delegate?.lobbyDidSelectBotDifficulty(.hard)
     }
 
     @objc private func onStartBot() {

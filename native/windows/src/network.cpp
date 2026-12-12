@@ -187,11 +187,15 @@ void NetworkClient::enqueueRaw(std::string payload) {
 
 void NetworkClient::pushEvent(ServerEvent ev) {
   std::lock_guard<std::mutex> lock(eventMutex_);
-  // Keep latest state snapshot without bloating queue if main thread pauses
-  if (ev.type == ServerEventType::StateSnapshot && !eventQueue_.empty() &&
-      eventQueue_.back().type == ServerEventType::StateSnapshot) {
+  // Never coalesce STATE_DELTA (sequential baseTick chain); only coalesce back-to-back full keyframes
+  if (ev.type == ServerEventType::StateSnapshot && !ev.oneShotVfx && !eventQueue_.empty() &&
+      eventQueue_.back().type == ServerEventType::StateSnapshot && !eventQueue_.back().oneShotVfx) {
     eventQueue_.back() = std::move(ev);
     return;
+  }
+  // Defensive queue cap if the UI thread stalls while window is minimized/dragged
+  if (eventQueue_.size() >= 512) {
+    eventQueue_.pop_front();
   }
   eventQueue_.push_back(std::move(ev));
 }
@@ -221,11 +225,17 @@ void NetworkClient::sendHello() {
   enqueueRaw(json::stringify(json::Value(std::move(obj))));
 }
 
-void NetworkClient::sendStartBot(const std::vector<std::string>& deck, bool infiniteElixir) {
+void NetworkClient::sendStartBot(
+    const std::vector<std::string>& deck,
+    bool infiniteElixir,
+    const std::string& difficulty) {
   json::Object obj;
   obj["type"] = "START_BOT";
   obj["deck"] = deckToJson(deck);
   obj["infiniteElixir"] = infiniteElixir;
+  if (difficulty == "easy" || difficulty == "normal" || difficulty == "hard") {
+    obj["difficulty"] = difficulty;
+  }
   enqueueRaw(json::stringify(json::Value(std::move(obj))));
 }
 
@@ -481,7 +491,10 @@ bool NetworkClient::parseAndDispatchMessage(const std::string& raw) {
     ev.resumed = v["resumed"].asBool(false);
   } else if (type == "STATE_SNAPSHOT") {
     ev.type = ServerEventType::StateSnapshot;
-    ev.snapshot = parseSnapshot(v["snapshot"]);
+    ev.snapshot = hydrateSnapshot(v["snapshot"], nullptr, &ev.oneShotVfx);
+  } else if (type == "STATE_DELTA") {
+    ev.type = ServerEventType::StateDelta;
+    ev.delta = parseStateDelta(v["delta"]);
   } else if (type == "PLAY_REJECTED") {
     ev.type = ServerEventType::PlayRejected;
     ev.message = v["reason"].asStringOr("出牌失败");

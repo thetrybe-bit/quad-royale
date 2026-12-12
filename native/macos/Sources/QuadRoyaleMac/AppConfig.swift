@@ -115,6 +115,7 @@ struct LaunchConfig {
 enum DefaultsKey {
     static let serverAddress = "quadRoyale.serverAddress"
     static let infiniteElixir = "quadRoyale.infiniteElixir"
+    static let botDifficulty = "quadRoyale.botDifficulty"
     static let deck = "quadRoyale.deck"
     static let sessionId = "quadRoyale.sessionId"
     static let resumeToken = "quadRoyale.resumeToken"
@@ -132,6 +133,18 @@ enum ClientStorage {
 
     static func saveInfiniteElixir(_ enabled: Bool) {
         UserDefaults.standard.set(enabled, forKey: DefaultsKey.infiniteElixir)
+    }
+
+    static func loadBotDifficulty() -> BotDifficulty {
+        guard let raw = UserDefaults.standard.string(forKey: DefaultsKey.botDifficulty),
+              let parsed = BotDifficulty(rawValue: raw) else {
+            return .normal
+        }
+        return parsed
+    }
+
+    static func saveBotDifficulty(_ difficulty: BotDifficulty) {
+        UserDefaults.standard.set(difficulty.rawValue, forKey: DefaultsKey.botDifficulty)
     }
 
     static func loadServerAddress(fallback: String) -> String {

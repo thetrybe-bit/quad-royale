@@ -7,6 +7,8 @@
 #include <optional>
 #include <string>
 #include <string_view>
+#include <unordered_map>
+#include <unordered_set>
 #include <vector>
 
 #include "json.hpp"
@@ -201,6 +203,53 @@ inline const CardDef* findCard(std::string_view id) {
   return nullptr;
 }
 
+inline float round2(float v) {
+  return static_cast<float>(std::round(static_cast<double>(v) * 100.0) / 100.0);
+}
+
+struct TowerStaticTemplate {
+  const char* name;
+  float maxHp;
+  float radius;
+  float range;
+};
+
+inline TowerStaticTemplate findTowerTemplate(std::string_view role) {
+  if (role == "king") return {"国王塔", 3400.0f, 1.55f, 7.2f};
+  if (role == "princess_left" || role == "princess_right") return {"公主塔", 1850.0f, 1.2f, 7.5f};
+  return {"防御塔", 1850.0f, 1.2f, 7.5f};
+}
+
+struct UnitStaticStats {
+  const char* kind;
+  const char* name;
+  const char* layer;
+  float hp;
+  float radius;
+  float deployTime;
+  float detectRadius;
+  std::vector<std::string> tags;
+};
+
+inline const UnitStaticStats* findUnitStaticStats(std::string_view kind) {
+  static const std::vector<UnitStaticStats> kStats = {
+      {"wild_dog", "野狗", "ground", 260.0f, 0.42f, 0.7f, 0.0f, {"ground"}},
+      {"weak_wild_dog", "削弱野狗", "ground", 115.0f, 0.34f, 0.25f, 0.0f, {"ground"}},
+      {"buyi_wild_dog", "布依野狗", "ground", 200.0f, 0.42f, 0.25f, 0.0f, {"ground", "charger"}},
+      {"disco_zombie", "舞王僵尸", "ground", 920.0f, 0.62f, 1.0f, 0.0f, {"ground", "summoner"}},
+      {"roller_charger", "轮滑冲锋手", "ground", 620.0f, 0.5f, 0.9f, 0.0f, {"ground", "charger"}},
+      {"club_drone", "社团侦察机", "air", 430.0f, 0.48f, 0.9f, 4.5f, {"air", "detector", "mech"}},
+      {"pe_juggernaut", "体院重装生", "ground", 1950.0f, 0.68f, 1.0f, 0.0f, {"ground"}},
+      {"archery_senior", "弓道社学姐", "ground", 360.0f, 0.45f, 0.9f, 0.0f, {"ground"}},
+      {"campus_tesla", "校园电击岗亭", "building", 960.0f, 0.85f, 1.0f, 0.0f, {"building", "emp", "mech"}},
+      {"buyi_kennel", "布依狗窝", "building", 640.0f, 0.85f, 1.0f, 0.0f, {"building", "summoner"}},
+  };
+  for (const auto& s : kStats) {
+    if (kind == s.kind) return &s;
+  }
+  return nullptr;
+}
+
 struct EncyclopediaEntry {
   std::string id;
   std::string title;
@@ -306,6 +355,7 @@ struct UnitSnapshot {
   float deployTimer = 0.0f;
   float maxDeployTime = 1.0f;
   float summonTimer = 0.0f;
+  std::vector<std::string> tags;
   float detectRadius = 0.0f;
 };
 
@@ -443,7 +493,199 @@ inline GameStateSnapshot makeLobbyShowcaseSnapshot() {
   return snap;
 }
 
-inline GameStateSnapshot parseSnapshot(const json::Value& v) {
+struct GameStateDelta {
+  int baseTick = 0;
+  int tick = 0;
+  float elapsed = 0.0f;
+  float timeRemaining = 0.0f;
+
+  std::optional<std::string> phase;
+  std::optional<bool> doubleElixir;
+  std::optional<bool> infiniteElixir;
+  std::optional<float> elixir;
+  std::optional<std::vector<std::string>> hand;
+  std::optional<std::string> nextCard;
+  std::optional<std::array<int, 2>> crowns;
+  bool hasWinner = false;
+  std::string winner;
+  std::optional<std::string> winReason;
+
+  std::optional<std::vector<TowerSnapshot>> towers;
+  std::optional<std::vector<UnitSnapshot>> units;
+  std::vector<std::string> removedUnitIds;
+  std::optional<std::vector<TrapSnapshot>> traps;
+  std::vector<std::string> removedTrapIds;
+  std::optional<std::vector<ProjectileSnapshot>> projectiles;
+  std::vector<std::string> removedProjectileIds;
+  std::optional<std::vector<VfxEvent>> vfx;
+  bool vfxReplace = false;
+};
+
+inline TowerSnapshot hydrateTower(const json::Value& tv) {
+  TowerSnapshot t;
+  t.id = tv["id"].asString();
+  t.owner = tv["owner"].asInt(0);
+  t.role = tv["role"].asString();
+  auto tpl = findTowerTemplate(t.role);
+  t.name = tv.has("name") && tv["name"].isString() ? tv["name"].asString() : std::string(tpl.name);
+  t.x = tv["x"].asFloat();
+  t.y = tv["y"].asFloat();
+  t.hp = tv["hp"].asFloat();
+  t.maxHp = std::max(1.0f, tv.has("maxHp") && tv["maxHp"].isNumber() ? tv["maxHp"].asFloat(tpl.maxHp) : tpl.maxHp);
+  t.radius = tv.has("radius") && tv["radius"].isNumber() ? tv["radius"].asFloat(tpl.radius) : tpl.radius;
+  t.range = tv.has("range") && tv["range"].isNumber() ? tv["range"].asFloat(tpl.range) : tpl.range;
+  // Protocol v2 omits false/0 dynamic fields, so awake defaults to false
+  t.awake = tv["awake"].asBool(false);
+  t.destroyed = tv["destroyed"].asBool(false);
+  t.attackAnim = tv["attackAnim"].asFloat(0.0f);
+  if (tv.has("targetX") && tv.has("targetY") && !tv["targetX"].isNull() && !tv["targetY"].isNull()) {
+    t.hasTarget = true;
+    t.targetX = tv["targetX"].asFloat();
+    t.targetY = tv["targetY"].asFloat();
+  }
+  return t;
+}
+
+inline UnitSnapshot hydrateUnit(const json::Value& uv) {
+  UnitSnapshot u;
+  u.id = uv["id"].asString();
+  u.owner = uv["owner"].asInt(0);
+  u.kind = uv["kind"].asString();
+  const UnitStaticStats* stats = findUnitStaticStats(u.kind);
+  u.name = uv.has("name") && uv["name"].isString()
+               ? uv["name"].asString()
+               : (stats ? std::string(stats->name) : u.kind);
+  u.layer = uv.has("layer") && uv["layer"].isString()
+                ? uv["layer"].asString()
+                : (stats ? std::string(stats->layer) : std::string("ground"));
+  u.x = uv["x"].asFloat();
+  u.y = uv["y"].asFloat();
+  u.hp = uv["hp"].asFloat();
+  float fallbackHp = stats ? stats->hp : u.hp;
+  u.maxHp = std::max(1.0f, uv.has("maxHp") && uv["maxHp"].isNumber() ? uv["maxHp"].asFloat(fallbackHp) : fallbackHp);
+  float fallbackRadius = stats ? stats->radius : 0.45f;
+  u.radius = uv.has("radius") && uv["radius"].isNumber() ? uv["radius"].asFloat(fallbackRadius) : fallbackRadius;
+  u.facing = uv["facing"].asFloat(0.0f);
+  u.charging = uv["charging"].asBool(false);
+  u.chargeProgress = uv["chargeProgress"].asFloat(0.0f);
+  u.attackAnim = uv["attackAnim"].asFloat(0.0f);
+  u.bitePhase = uv["bitePhase"].asFloat(0.0f);
+  u.dancePhase = uv["dancePhase"].asFloat(0.0f);
+  u.slowTimer = uv["slowTimer"].asFloat(0.0f);
+  u.stunTimer = uv["stunTimer"].asFloat(0.0f);
+  u.deployTimer = uv["deployTimer"].asFloat(0.0f);
+  float fallbackMaxDeploy = std::max(0.1f, stats ? stats->deployTime : 0.5f);
+  u.maxDeployTime = std::max(
+      0.1f,
+      uv.has("maxDeployTime") && uv["maxDeployTime"].isNumber()
+          ? uv["maxDeployTime"].asFloat(fallbackMaxDeploy)
+          : fallbackMaxDeploy);
+  u.summonTimer = uv["summonTimer"].asFloat(0.0f);
+  if (uv.has("tags") && uv["tags"].isArray()) {
+    for (const auto& tg : uv["tags"].asArray()) {
+      u.tags.push_back(tg.asString());
+    }
+  } else if (stats) {
+    u.tags = stats->tags;
+  }
+  if (uv.has("detectRadius") && uv["detectRadius"].isNumber()) {
+    u.detectRadius = uv["detectRadius"].asFloat(0.0f);
+  } else {
+    u.detectRadius = stats ? stats->detectRadius : 0.0f;
+  }
+  return u;
+}
+
+inline TrapSnapshot hydrateTrap(const json::Value& trv) {
+  TrapSnapshot tr;
+  tr.id = trv["id"].asString();
+  tr.owner = trv["owner"].asInt(0);
+  tr.cardId = trv.has("cardId") && trv["cardId"].isString() ? trv["cardId"].asString() : std::string("hidden_spikes");
+  tr.x = trv["x"].asFloat();
+  tr.y = trv["y"].asFloat();
+  tr.revealed = trv["revealed"].asBool(false);
+  tr.charges = trv["charges"].asInt(0);
+  tr.maxCharges = trv.has("maxCharges") && trv["maxCharges"].isNumber() ? trv["maxCharges"].asInt(2) : 2;
+  tr.armTimer = trv["armTimer"].asFloat(0.0f);
+  tr.lifeTimer = trv["lifeTimer"].asFloat(0.0f);
+  tr.maxLife = trv.has("maxLife") && trv["maxLife"].isNumber() ? trv["maxLife"].asFloat(28.0f) : 28.0f;
+  tr.triggerRadius = trv.has("triggerRadius") && trv["triggerRadius"].isNumber() ? trv["triggerRadius"].asFloat(1.6f) : 1.6f;
+  tr.damageRadius = trv.has("damageRadius") && trv["damageRadius"].isNumber() ? trv["damageRadius"].asFloat(1.9f) : 1.9f;
+  tr.triggeredFlash = trv["triggeredFlash"].asFloat(0.0f);
+  return tr;
+}
+
+inline ProjectileSnapshot hydrateProjectile(const json::Value& pv) {
+  ProjectileSnapshot p;
+  p.id = pv["id"].asString();
+  p.owner = pv["owner"].asInt(0);
+  p.style = pv["style"].asStringOr("arrow");
+  p.x = pv["x"].asFloat();
+  p.y = pv["y"].asFloat();
+  p.targetX = pv["targetX"].asFloat();
+  p.targetY = pv["targetY"].asFloat();
+  p.progress = pv["progress"].asFloat(0.0f);
+  if (pv.has("radius") && pv["radius"].isNumber()) {
+    p.radius = pv["radius"].asFloat(0.0f);
+  } else {
+    p.radius = (p.style == "emp_pulse") ? 3.2f : 0.0f;
+  }
+  return p;
+}
+
+inline VfxEvent parseVfxEvent(const json::Value& vv) {
+  VfxEvent e;
+  e.id = vv["id"].asString();
+  e.kind = vv["kind"].asString();
+  e.x = vv["x"].asFloat();
+  e.y = vv["y"].asFloat();
+  e.radius = vv["radius"].asFloat(0.0f);
+  e.text = vv["text"].asString();
+  e.color = vv["color"].asString();
+  e.ttl = vv["ttl"].asFloat(0.0f);
+  e.maxTtl = std::max(0.05f, vv["maxTtl"].asFloat(1.0f));
+  return e;
+}
+
+inline void decayLocalVfx(GameStateSnapshot& snap, float dt) {
+  if (dt <= 0.0f || snap.vfx.empty()) return;
+  std::vector<VfxEvent> kept;
+  kept.reserve(snap.vfx.size());
+  for (auto& v : snap.vfx) {
+    float nextTtl = round2(v.ttl - dt);
+    if (nextTtl > 0.0f) {
+      v.ttl = nextTtl;
+      kept.push_back(std::move(v));
+    }
+  }
+  snap.vfx = std::move(kept);
+}
+
+inline void mergeOneShotVfxInto(GameStateSnapshot& nextSnap, const GameStateSnapshot& prevSnap) {
+  float dt = std::max(0.0f, round2(nextSnap.elapsed - prevSnap.elapsed));
+  std::unordered_set<std::string> seen;
+  std::vector<VfxEvent> merged;
+  merged.reserve(prevSnap.vfx.size() + nextSnap.vfx.size());
+  for (const auto& pv : prevSnap.vfx) {
+    float nextTtl = (dt > 0.0f) ? round2(pv.ttl - dt) : pv.ttl;
+    if (nextTtl > 0.0f && seen.insert(pv.id).second) {
+      VfxEvent copy = pv;
+      copy.ttl = nextTtl;
+      merged.push_back(std::move(copy));
+    }
+  }
+  for (const auto& nv : nextSnap.vfx) {
+    if (seen.insert(nv.id).second) {
+      merged.push_back(nv);
+    }
+  }
+  nextSnap.vfx = std::move(merged);
+}
+
+inline GameStateSnapshot hydrateSnapshot(
+    const json::Value& v,
+    const GameStateSnapshot* prev = nullptr,
+    bool* outOneShotVfx = nullptr) {
   GameStateSnapshot s;
   s.tick = v["tick"].asInt(0);
   s.timeRemaining = v["timeRemaining"].asFloat(180.0f);
@@ -453,7 +695,7 @@ inline GameStateSnapshot parseSnapshot(const json::Value& v) {
   s.infiniteElixir = v["infiniteElixir"].asBool(false);
   s.mySide = v["mySide"].asInt(0);
   s.elixir = v["elixir"].asFloat(5.0f);
-  s.maxElixir = v["maxElixir"].asFloat(10.0f);
+  s.maxElixir = v.has("maxElixir") && v["maxElixir"].isNumber() ? v["maxElixir"].asFloat(MAX_ELIXIR) : MAX_ELIXIR;
   for (const auto& h : v["hand"].asArray()) {
     s.hand.push_back(h.asString());
   }
@@ -469,104 +711,185 @@ inline GameStateSnapshot parseSnapshot(const json::Value& v) {
   }
   s.winReason = v["winReason"].asString();
 
-  for (const auto& tv : v["towers"].asArray()) {
-    TowerSnapshot t;
-    t.id = tv["id"].asString();
-    t.owner = tv["owner"].asInt(0);
-    t.role = tv["role"].asString();
-    t.name = tv["name"].asString();
-    t.x = tv["x"].asFloat();
-    t.y = tv["y"].asFloat();
-    t.hp = tv["hp"].asFloat();
-    t.maxHp = std::max(1.0f, tv["maxHp"].asFloat(1.0f));
-    t.radius = tv["radius"].asFloat(1.2f);
-    t.range = tv["range"].asFloat(7.5f);
-    t.awake = tv["awake"].asBool(true);
-    t.destroyed = tv["destroyed"].asBool(false);
-    t.attackAnim = tv["attackAnim"].asFloat(0.0f);
-    if (tv.has("targetX") && tv.has("targetY") && !tv["targetX"].isNull()) {
-      t.hasTarget = true;
-      t.targetX = tv["targetX"].asFloat();
-      t.targetY = tv["targetY"].asFloat();
-    }
-    s.towers.push_back(std::move(t));
-  }
+  for (const auto& tv : v["towers"].asArray()) s.towers.push_back(hydrateTower(tv));
+  for (const auto& uv : v["units"].asArray()) s.units.push_back(hydrateUnit(uv));
+  for (const auto& trv : v["traps"].asArray()) s.traps.push_back(hydrateTrap(trv));
+  for (const auto& pv : v["projectiles"].asArray()) s.projectiles.push_back(hydrateProjectile(pv));
+  for (const auto& vv : v["vfx"].asArray()) s.vfx.push_back(parseVfxEvent(vv));
 
-  for (const auto& uv : v["units"].asArray()) {
-    UnitSnapshot u;
-    u.id = uv["id"].asString();
-    u.owner = uv["owner"].asInt(0);
-    u.kind = uv["kind"].asString();
-    u.name = uv["name"].asString();
-    u.layer = uv["layer"].asStringOr("ground");
-    u.x = uv["x"].asFloat();
-    u.y = uv["y"].asFloat();
-    u.hp = uv["hp"].asFloat();
-    u.maxHp = std::max(1.0f, uv["maxHp"].asFloat(1.0f));
-    u.radius = uv["radius"].asFloat(0.45f);
-    u.facing = uv["facing"].asFloat(0.0f);
-    u.charging = uv["charging"].asBool(false);
-    u.chargeProgress = uv["chargeProgress"].asFloat(0.0f);
-    u.attackAnim = uv["attackAnim"].asFloat(0.0f);
-    u.bitePhase = uv["bitePhase"].asFloat(0.0f);
-    u.dancePhase = uv["dancePhase"].asFloat(0.0f);
-    u.slowTimer = uv["slowTimer"].asFloat(0.0f);
-    u.stunTimer = uv["stunTimer"].asFloat(0.0f);
-    u.deployTimer = uv["deployTimer"].asFloat(0.0f);
-    u.maxDeployTime = std::max(0.1f, uv["maxDeployTime"].asFloat(1.0f));
-    u.summonTimer = uv["summonTimer"].asFloat(0.0f);
-    u.detectRadius = uv["detectRadius"].asFloat(0.0f);
-    s.units.push_back(std::move(u));
+  bool oneShot = v["oneShotVfx"].asBool(false);
+  if (outOneShotVfx) *outOneShotVfx = oneShot;
+  if (oneShot && prev != nullptr && !prev->vfx.empty()) {
+    mergeOneShotVfxInto(s, *prev);
   }
-
-  for (const auto& trv : v["traps"].asArray()) {
-    TrapSnapshot tr;
-    tr.id = trv["id"].asString();
-    tr.owner = trv["owner"].asInt(0);
-    tr.cardId = trv["cardId"].asStringOr("hidden_spikes");
-    tr.x = trv["x"].asFloat();
-    tr.y = trv["y"].asFloat();
-    tr.revealed = trv["revealed"].asBool(false);
-    tr.charges = trv["charges"].asInt(0);
-    tr.maxCharges = trv["maxCharges"].asInt(2);
-    tr.armTimer = trv["armTimer"].asFloat(0.0f);
-    tr.lifeTimer = trv["lifeTimer"].asFloat(0.0f);
-    tr.maxLife = trv["maxLife"].asFloat(28.0f);
-    tr.triggerRadius = trv["triggerRadius"].asFloat(1.6f);
-    tr.damageRadius = trv["damageRadius"].asFloat(1.9f);
-    tr.triggeredFlash = trv["triggeredFlash"].asFloat(0.0f);
-    s.traps.push_back(std::move(tr));
-  }
-
-  for (const auto& pv : v["projectiles"].asArray()) {
-    ProjectileSnapshot p;
-    p.id = pv["id"].asString();
-    p.owner = pv["owner"].asInt(0);
-    p.style = pv["style"].asStringOr("arrow");
-    p.x = pv["x"].asFloat();
-    p.y = pv["y"].asFloat();
-    p.targetX = pv["targetX"].asFloat();
-    p.targetY = pv["targetY"].asFloat();
-    p.progress = pv["progress"].asFloat(0.0f);
-    p.radius = pv["radius"].asFloat(0.0f);
-    s.projectiles.push_back(std::move(p));
-  }
-
-  for (const auto& vv : v["vfx"].asArray()) {
-    VfxEvent e;
-    e.id = vv["id"].asString();
-    e.kind = vv["kind"].asString();
-    e.x = vv["x"].asFloat();
-    e.y = vv["y"].asFloat();
-    e.radius = vv["radius"].asFloat(0.0f);
-    e.text = vv["text"].asString();
-    e.color = vv["color"].asString();
-    e.ttl = vv["ttl"].asFloat(0.0f);
-    e.maxTtl = std::max(0.05f, vv["maxTtl"].asFloat(1.0f));
-    s.vfx.push_back(std::move(e));
-  }
-
   return s;
+}
+
+inline GameStateSnapshot parseSnapshot(const json::Value& v) {
+  return hydrateSnapshot(v, nullptr, nullptr);
+}
+
+inline GameStateDelta parseStateDelta(const json::Value& v) {
+  GameStateDelta d;
+  d.baseTick = v["baseTick"].asInt(-1);
+  d.tick = v["tick"].asInt(0);
+  d.elapsed = v["elapsed"].asFloat(0.0f);
+  d.timeRemaining = v["timeRemaining"].asFloat(0.0f);
+
+  if (v.has("phase") && v["phase"].isString()) d.phase = v["phase"].asString();
+  if (v.has("doubleElixir") && v["doubleElixir"].isBool()) d.doubleElixir = v["doubleElixir"].asBool();
+  if (v.has("infiniteElixir") && v["infiniteElixir"].isBool()) d.infiniteElixir = v["infiniteElixir"].asBool();
+  if (v.has("elixir") && v["elixir"].isNumber()) d.elixir = v["elixir"].asFloat();
+  if (v.has("hand") && v["hand"].isArray()) {
+    std::vector<std::string> h;
+    for (const auto& item : v["hand"].asArray()) h.push_back(item.asString());
+    d.hand = std::move(h);
+  }
+  if (v.has("nextCard") && v["nextCard"].isString()) d.nextCard = v["nextCard"].asString();
+  if (v.has("crowns") && v["crowns"].isArray()) {
+    const auto& cr = v["crowns"].asArray();
+    if (cr.size() >= 2) d.crowns = std::array<int, 2>{cr[0].asInt(0), cr[1].asInt(0)};
+  }
+  if (const auto* w = v.get("winner")) {
+    d.hasWinner = true;
+    if (w->isString()) d.winner = w->asString();
+    else if (w->isNumber()) d.winner = std::to_string(w->asInt(0));
+    else d.winner.clear();
+  }
+  if (v.has("winReason") && v["winReason"].isString()) d.winReason = v["winReason"].asString();
+
+  if (v.has("towers") && v["towers"].isArray()) {
+    std::vector<TowerSnapshot> list;
+    for (const auto& tv : v["towers"].asArray()) list.push_back(hydrateTower(tv));
+    d.towers = std::move(list);
+  }
+  if (v.has("units") && v["units"].isArray()) {
+    std::vector<UnitSnapshot> list;
+    for (const auto& uv : v["units"].asArray()) list.push_back(hydrateUnit(uv));
+    d.units = std::move(list);
+  }
+  if (v.has("removedUnitIds") && v["removedUnitIds"].isArray()) {
+    for (const auto& id : v["removedUnitIds"].asArray()) d.removedUnitIds.push_back(id.asString());
+  }
+  if (v.has("traps") && v["traps"].isArray()) {
+    std::vector<TrapSnapshot> list;
+    for (const auto& trv : v["traps"].asArray()) list.push_back(hydrateTrap(trv));
+    d.traps = std::move(list);
+  }
+  if (v.has("removedTrapIds") && v["removedTrapIds"].isArray()) {
+    for (const auto& id : v["removedTrapIds"].asArray()) d.removedTrapIds.push_back(id.asString());
+  }
+  if (v.has("projectiles") && v["projectiles"].isArray()) {
+    std::vector<ProjectileSnapshot> list;
+    for (const auto& pv : v["projectiles"].asArray()) list.push_back(hydrateProjectile(pv));
+    d.projectiles = std::move(list);
+  }
+  if (v.has("removedProjectileIds") && v["removedProjectileIds"].isArray()) {
+    for (const auto& id : v["removedProjectileIds"].asArray()) d.removedProjectileIds.push_back(id.asString());
+  }
+  if (v.has("vfx") && v["vfx"].isArray()) {
+    std::vector<VfxEvent> list;
+    for (const auto& vv : v["vfx"].asArray()) list.push_back(parseVfxEvent(vv));
+    d.vfx = std::move(list);
+  }
+  d.vfxReplace = v["vfxReplace"].asBool(false);
+  return d;
+}
+
+template <typename T>
+inline std::vector<T> mergeEntitiesById(
+    const std::vector<T>& prev,
+    const std::vector<std::string>& removedIds,
+    const std::optional<std::vector<T>>& upserts) {
+  const bool hasRem = !removedIds.empty();
+  const bool hasUp = upserts.has_value() && !upserts->empty();
+  if (!hasRem && !hasUp) return prev;
+
+  std::unordered_set<std::string> removedSet(removedIds.begin(), removedIds.end());
+  std::unordered_map<std::string, size_t> upsertIndex;
+  if (hasUp) {
+    for (size_t i = 0; i < upserts->size(); ++i) {
+      upsertIndex[(*upserts)[i].id] = i;
+    }
+  }
+
+  std::vector<T> out;
+  out.reserve(prev.size() + (hasUp ? upserts->size() : 0));
+  std::unordered_set<std::string> applied;
+  for (const auto& item : prev) {
+    if (hasRem && removedSet.count(item.id)) continue;
+    if (hasUp) {
+      auto it = upsertIndex.find(item.id);
+      if (it != upsertIndex.end()) {
+        out.push_back((*upserts)[it->second]);
+        applied.insert(item.id);
+        continue;
+      }
+    }
+    out.push_back(item);
+  }
+  if (hasUp) {
+    for (const auto& item : *upserts) {
+      if (!applied.count(item.id)) {
+        out.push_back(item);
+      }
+    }
+  }
+  return out;
+}
+
+inline GameStateSnapshot applyStateDelta(const GameStateSnapshot& prev, const GameStateDelta& delta) {
+  GameStateSnapshot next;
+  next.tick = delta.tick;
+  next.timeRemaining = delta.timeRemaining;
+  next.elapsed = delta.elapsed;
+  next.phase = delta.phase.value_or(prev.phase);
+  next.doubleElixir = delta.doubleElixir.value_or(prev.doubleElixir);
+  next.infiniteElixir = delta.infiniteElixir.value_or(prev.infiniteElixir);
+  next.mySide = prev.mySide;
+  next.elixir = delta.elixir.value_or(prev.elixir);
+  next.maxElixir = prev.maxElixir;
+  next.hand = delta.hand.value_or(prev.hand);
+  next.nextCard = delta.nextCard.value_or(prev.nextCard);
+  if (delta.crowns.has_value()) {
+    next.crowns[0] = (*delta.crowns)[0];
+    next.crowns[1] = (*delta.crowns)[1];
+  } else {
+    next.crowns[0] = prev.crowns[0];
+    next.crowns[1] = prev.crowns[1];
+  }
+  next.winner = delta.hasWinner ? delta.winner : prev.winner;
+  next.winReason = delta.winReason.value_or(prev.winReason);
+
+  static const std::vector<std::string> kNoRemoved;
+  next.towers = mergeEntitiesById(prev.towers, kNoRemoved, delta.towers);
+  next.units = mergeEntitiesById(prev.units, delta.removedUnitIds, delta.units);
+  next.traps = mergeEntitiesById(prev.traps, delta.removedTrapIds, delta.traps);
+  next.projectiles = mergeEntitiesById(prev.projectiles, delta.removedProjectileIds, delta.projectiles);
+
+  if (delta.vfxReplace) {
+    next.vfx = delta.vfx.value_or(std::vector<VfxEvent>{});
+  } else {
+    float dt = std::max(0.0f, round2(delta.elapsed - prev.elapsed));
+    std::unordered_set<std::string> seen;
+    next.vfx.reserve(prev.vfx.size() + (delta.vfx ? delta.vfx->size() : 0));
+    for (const auto& pv : prev.vfx) {
+      float nextTtl = round2(pv.ttl - dt);
+      if (nextTtl > 0.0f && seen.insert(pv.id).second) {
+        VfxEvent copy = pv;
+        copy.ttl = nextTtl;
+        next.vfx.push_back(std::move(copy));
+      }
+    }
+    if (delta.vfx.has_value()) {
+      for (const auto& nv : *delta.vfx) {
+        if (seen.insert(nv.id).second) {
+          next.vfx.push_back(nv);
+        }
+      }
+    }
+  }
+  return next;
 }
 
 inline uint32_t parseHexColor(std::string_view str, uint32_t fallback = 0xf5f5f7) {

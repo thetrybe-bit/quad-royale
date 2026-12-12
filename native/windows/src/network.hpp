@@ -23,6 +23,7 @@ enum class ServerEventType {
   MatchWaiting,
   MatchStarted,
   StateSnapshot,
+  StateDelta,
   PlayRejected,
   MatchEnded,
   ErrorMsg
@@ -40,7 +41,9 @@ struct ServerEvent {
   std::string winner;   // "0", "1", "draw"
   int crowns[2] = {0, 0};
   std::string message;  // reason / error text
+  bool oneShotVfx = false;
   GameStateSnapshot snapshot;
+  GameStateDelta delta;
 };
 
 struct ParsedEndpoint {
@@ -72,7 +75,7 @@ class NetworkClient {
 
   // All 9 ClientMessage protocol methods (matching shared/types.ts)
   void sendHello();
-  void sendStartBot(const std::vector<std::string>& deck, bool infiniteElixir);
+  void sendStartBot(const std::vector<std::string>& deck, bool infiniteElixir, const std::string& difficulty = "normal");
   void sendSetInfiniteElixir(bool enabled);
   void sendQuickMatch(const std::vector<std::string>& deck);
   void sendCreateRoom(const std::vector<std::string>& deck);

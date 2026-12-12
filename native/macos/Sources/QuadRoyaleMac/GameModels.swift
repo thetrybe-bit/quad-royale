@@ -5,6 +5,20 @@ import SceneKit
 
 typealias Side = Int // 0 or 1
 
+enum BotDifficulty: String, CaseIterable, Codable, Hashable {
+    case easy
+    case normal
+    case hard
+
+    var displayName: String {
+        switch self {
+        case .easy: return "简单"
+        case .normal: return "普通"
+        case .hard: return "困难"
+        }
+    }
+}
+
 enum CardId: String, CaseIterable, Codable, Hashable {
     case wildDog = "wild_dog"
     case discoZombie = "disco_zombie"
@@ -270,11 +284,495 @@ struct GameStateSnapshot: Codable {
     let vfx: [VfxEvent]
 }
 
-// MARK: - Protocol Messages (All 9 ClientMessage & All 9 ServerMessage)
+// MARK: - Protocol v2 Compact Wire & Delta Models (1:1 with shared/types.ts & shared/snapshotCodec.ts)
+
+struct WireTowerSnapshot: Decodable {
+    let id: String
+    let owner: Side
+    let role: TowerRole
+    let x: Double
+    let y: Double
+    let hp: Double
+    let awake: Bool?
+    let destroyed: Bool?
+    let attackAnim: Double?
+    let targetX: Double?
+    let targetY: Double?
+    let name: String?
+    let maxHp: Double?
+    let radius: Double?
+    let range: Double?
+}
+
+struct WireUnitSnapshot: Decodable {
+    let id: String
+    let owner: Side
+    let kind: UnitKind
+    let x: Double
+    let y: Double
+    let hp: Double
+    let facing: Double
+    let charging: Bool?
+    let chargeProgress: Double?
+    let attackAnim: Double?
+    let bitePhase: Double?
+    let dancePhase: Double?
+    let slowTimer: Double?
+    let stunTimer: Double?
+    let deployTimer: Double?
+    let summonTimer: Double?
+    let name: String?
+    let layer: LayerType?
+    let maxHp: Double?
+    let radius: Double?
+    let maxDeployTime: Double?
+    let tags: [String]?
+    let detectRadius: Double?
+}
+
+struct WireTrapSnapshot: Decodable {
+    let id: String
+    let owner: Side
+    let cardId: String?
+    let x: Double
+    let y: Double
+    let charges: Int
+    let lifeTimer: Double
+    let revealed: Bool?
+    let armTimer: Double?
+    let triggeredFlash: Double?
+    let maxCharges: Int?
+    let maxLife: Double?
+    let triggerRadius: Double?
+    let damageRadius: Double?
+}
+
+struct WireProjectileSnapshot: Decodable {
+    let id: String
+    let owner: Side
+    let style: ProjectileStyle
+    let x: Double
+    let y: Double
+    let targetX: Double
+    let targetY: Double
+    let progress: Double
+    let radius: Double?
+}
+
+struct WireGameStateSnapshot: Decodable {
+    let tick: Int
+    let timeRemaining: Double
+    let elapsed: Double
+    let phase: MatchPhase
+    let doubleElixir: Bool
+    let infiniteElixir: Bool?
+    let mySide: Side
+    let elixir: Double
+    let maxElixir: Double?
+    let hand: [CardId]
+    let nextCard: CardId
+    let crowns: [Int]
+    let winner: MatchWinner?
+    let winReason: String?
+    let towers: [WireTowerSnapshot]
+    let units: [WireUnitSnapshot]
+    let traps: [WireTrapSnapshot]
+    let projectiles: [WireProjectileSnapshot]
+    let vfx: [VfxEvent]
+    let oneShotVfx: Bool?
+
+    private enum CodingKeys: String, CodingKey {
+        case tick, timeRemaining, elapsed, phase, doubleElixir, infiniteElixir
+        case mySide, elixir, maxElixir, hand, nextCard, crowns, winner, winReason
+        case towers, units, traps, projectiles, vfx, oneShotVfx
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        self.tick = try c.decode(Int.self, forKey: .tick)
+        self.timeRemaining = try c.decode(Double.self, forKey: .timeRemaining)
+        self.elapsed = try c.decode(Double.self, forKey: .elapsed)
+        self.phase = try c.decode(MatchPhase.self, forKey: .phase)
+        self.doubleElixir = try c.decode(Bool.self, forKey: .doubleElixir)
+        self.infiniteElixir = try c.decodeIfPresent(Bool.self, forKey: .infiniteElixir)
+        self.mySide = try c.decode(Side.self, forKey: .mySide)
+        self.elixir = try c.decode(Double.self, forKey: .elixir)
+        self.maxElixir = try c.decodeIfPresent(Double.self, forKey: .maxElixir)
+        self.hand = try c.decode([CardId].self, forKey: .hand)
+        self.nextCard = try c.decode(CardId.self, forKey: .nextCard)
+        self.crowns = try c.decode([Int].self, forKey: .crowns)
+        self.winner = try c.decodeIfPresent(MatchWinner.self, forKey: .winner)
+        self.winReason = try c.decodeIfPresent(String.self, forKey: .winReason)
+        self.towers = try c.decode([WireTowerSnapshot].self, forKey: .towers)
+        self.units = try c.decode([WireUnitSnapshot].self, forKey: .units)
+        self.traps = try c.decode([WireTrapSnapshot].self, forKey: .traps)
+        self.projectiles = try c.decode([WireProjectileSnapshot].self, forKey: .projectiles)
+        self.vfx = try c.decodeIfPresent([VfxEvent].self, forKey: .vfx) ?? []
+        self.oneShotVfx = try c.decodeIfPresent(Bool.self, forKey: .oneShotVfx)
+    }
+}
+
+struct GameStateDelta: Decodable {
+    let baseTick: Int
+    let tick: Int
+    let elapsed: Double
+    let timeRemaining: Double
+    let phase: MatchPhase?
+    let doubleElixir: Bool?
+    let infiniteElixir: Bool?
+    let elixir: Double?
+    let hand: [CardId]?
+    let nextCard: CardId?
+    let crowns: [Int]?
+    let hasWinner: Bool
+    let winner: MatchWinner?
+    let winReason: String?
+    let towers: [WireTowerSnapshot]?
+    let units: [WireUnitSnapshot]?
+    let removedUnitIds: [String]?
+    let traps: [WireTrapSnapshot]?
+    let removedTrapIds: [String]?
+    let projectiles: [WireProjectileSnapshot]?
+    let removedProjectileIds: [String]?
+    let vfx: [VfxEvent]?
+    let vfxReplace: Bool?
+
+    private enum CodingKeys: String, CodingKey {
+        case baseTick, tick, elapsed, timeRemaining
+        case phase, doubleElixir, infiniteElixir, elixir, hand, nextCard, crowns, winner, winReason
+        case towers, units, removedUnitIds, traps, removedTrapIds, projectiles, removedProjectileIds
+        case vfx, vfxReplace
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        self.baseTick = try c.decode(Int.self, forKey: .baseTick)
+        self.tick = try c.decode(Int.self, forKey: .tick)
+        self.elapsed = try c.decode(Double.self, forKey: .elapsed)
+        self.timeRemaining = try c.decode(Double.self, forKey: .timeRemaining)
+        self.phase = try c.decodeIfPresent(MatchPhase.self, forKey: .phase)
+        self.doubleElixir = try c.decodeIfPresent(Bool.self, forKey: .doubleElixir)
+        self.infiniteElixir = try c.decodeIfPresent(Bool.self, forKey: .infiniteElixir)
+        self.elixir = try c.decodeIfPresent(Double.self, forKey: .elixir)
+        self.hand = try c.decodeIfPresent([CardId].self, forKey: .hand)
+        self.nextCard = try c.decodeIfPresent(CardId.self, forKey: .nextCard)
+        self.crowns = try c.decodeIfPresent([Int].self, forKey: .crowns)
+        self.hasWinner = c.contains(.winner)
+        self.winner = try c.decodeIfPresent(MatchWinner.self, forKey: .winner)
+        self.winReason = try c.decodeIfPresent(String.self, forKey: .winReason)
+        self.towers = try c.decodeIfPresent([WireTowerSnapshot].self, forKey: .towers)
+        self.units = try c.decodeIfPresent([WireUnitSnapshot].self, forKey: .units)
+        self.removedUnitIds = try c.decodeIfPresent([String].self, forKey: .removedUnitIds)
+        self.traps = try c.decodeIfPresent([WireTrapSnapshot].self, forKey: .traps)
+        self.removedTrapIds = try c.decodeIfPresent([String].self, forKey: .removedTrapIds)
+        self.projectiles = try c.decodeIfPresent([WireProjectileSnapshot].self, forKey: .projectiles)
+        self.removedProjectileIds = try c.decodeIfPresent([String].self, forKey: .removedProjectileIds)
+        self.vfx = try c.decodeIfPresent([VfxEvent].self, forKey: .vfx)
+        self.vfxReplace = try c.decodeIfPresent(Bool.self, forKey: .vfxReplace)
+    }
+}
+
+enum SnapshotCodec {
+    private static func round2(_ v: Double) -> Double {
+        (v * 100.0).rounded() / 100.0
+    }
+
+    static func hydrateTower(_ w: WireTowerSnapshot) -> TowerSnapshot {
+        let tpl = GameConstants.towerTemplate(owner: w.owner, role: w.role)
+        return TowerSnapshot(
+            id: w.id,
+            owner: w.owner,
+            role: w.role,
+            name: w.name ?? tpl?.name ?? "防御塔",
+            x: w.x,
+            y: w.y,
+            hp: w.hp,
+            maxHp: w.maxHp ?? tpl?.maxHp ?? 1850.0,
+            radius: w.radius ?? tpl?.radius ?? 1.2,
+            range: w.range ?? tpl?.range ?? 7.5,
+            awake: w.awake ?? false,
+            destroyed: w.destroyed ?? false,
+            attackAnim: w.attackAnim ?? 0.0,
+            targetX: w.targetX,
+            targetY: w.targetY
+        )
+    }
+
+    static func hydrateUnit(_ w: WireUnitSnapshot) -> UnitSnapshot {
+        let stats = CardCatalog.unitStats(for: w.kind)
+        let defaultTags = stats?.tags.map { $0.rawValue } ?? []
+        return UnitSnapshot(
+            id: w.id,
+            owner: w.owner,
+            kind: w.kind,
+            name: w.name ?? stats?.name ?? w.kind.rawValue,
+            layer: w.layer ?? stats?.layer ?? .ground,
+            x: w.x,
+            y: w.y,
+            hp: w.hp,
+            maxHp: w.maxHp ?? stats?.hp ?? w.hp,
+            radius: w.radius ?? stats?.radius ?? 0.45,
+            facing: w.facing,
+            charging: w.charging ?? false,
+            chargeProgress: w.chargeProgress ?? 0.0,
+            attackAnim: w.attackAnim ?? 0.0,
+            bitePhase: w.bitePhase ?? 0.0,
+            dancePhase: w.dancePhase ?? 0.0,
+            slowTimer: w.slowTimer ?? 0.0,
+            stunTimer: w.stunTimer ?? 0.0,
+            deployTimer: w.deployTimer ?? 0.0,
+            maxDeployTime: w.maxDeployTime ?? max(0.1, stats?.deployTime ?? 0.5),
+            summonTimer: w.summonTimer ?? 0.0,
+            tags: w.tags ?? defaultTags,
+            detectRadius: w.detectRadius ?? stats?.detectRadius
+        )
+    }
+
+    static func hydrateTrap(_ w: WireTrapSnapshot) -> TrapSnapshot {
+        let trapDef = CardCatalog.card(for: .hiddenSpikes).trap!
+        return TrapSnapshot(
+            id: w.id,
+            owner: w.owner,
+            cardId: w.cardId ?? "hidden_spikes",
+            x: w.x,
+            y: w.y,
+            revealed: w.revealed ?? false,
+            charges: w.charges,
+            maxCharges: w.maxCharges ?? trapDef.charges,
+            armTimer: w.armTimer ?? 0.0,
+            lifeTimer: w.lifeTimer,
+            maxLife: w.maxLife ?? trapDef.lifetime,
+            triggerRadius: w.triggerRadius ?? trapDef.triggerRadius,
+            damageRadius: w.damageRadius ?? trapDef.damageRadius,
+            triggeredFlash: w.triggeredFlash ?? 0.0
+        )
+    }
+
+    static func hydrateProjectile(_ w: WireProjectileSnapshot) -> ProjectileSnapshot {
+        let defaultRadius: Double? = (w.style == .empPulse)
+            ? CardCatalog.card(for: .empPulse).spell?.radius
+            : nil
+        return ProjectileSnapshot(
+            id: w.id,
+            owner: w.owner,
+            style: w.style,
+            x: w.x,
+            y: w.y,
+            targetX: w.targetX,
+            targetY: w.targetY,
+            progress: w.progress,
+            radius: w.radius ?? defaultRadius
+        )
+    }
+
+    static func decayLocalVfx(_ list: [VfxEvent], dt: Double) -> [VfxEvent] {
+        guard dt > 0.0, !list.isEmpty else { return list }
+        var out: [VfxEvent] = []
+        out.reserveCapacity(list.count)
+        for v in list {
+            let nextTtl = round2(v.ttl - dt)
+            if nextTtl > 0.0 {
+                out.append(
+                    VfxEvent(
+                        id: v.id,
+                        kind: v.kind,
+                        x: v.x,
+                        y: v.y,
+                        radius: v.radius,
+                        text: v.text,
+                        color: v.color,
+                        ttl: nextTtl,
+                        maxTtl: v.maxTtl,
+                        visibleTo: v.visibleTo
+                    )
+                )
+            }
+        }
+        return out
+    }
+
+    static func hydrateSnapshot(
+        _ wire: WireGameStateSnapshot,
+        previous: GameStateSnapshot? = nil
+    ) -> GameStateSnapshot {
+        let vfx: [VfxEvent]
+        if wire.oneShotVfx == true, let prev = previous, !prev.vfx.isEmpty {
+            let dt = max(0.0, round2(wire.elapsed - prev.elapsed))
+            let decayedPrev = decayLocalVfx(prev.vfx, dt: dt)
+            var seen = Set<String>()
+            var merged: [VfxEvent] = []
+            merged.reserveCapacity(decayedPrev.count + wire.vfx.count)
+            for item in decayedPrev where item.ttl > 0.0 && !seen.contains(item.id) {
+                seen.insert(item.id)
+                merged.append(item)
+            }
+            for item in wire.vfx where !seen.contains(item.id) {
+                seen.insert(item.id)
+                merged.append(item)
+            }
+            vfx = merged
+        } else {
+            vfx = wire.vfx
+        }
+
+        let safeCrowns = (wire.crowns.count >= 2) ? [wire.crowns[0], wire.crowns[1]] : [0, 0]
+        return GameStateSnapshot(
+            tick: wire.tick,
+            timeRemaining: wire.timeRemaining,
+            elapsed: wire.elapsed,
+            phase: wire.phase,
+            doubleElixir: wire.doubleElixir,
+            infiniteElixir: wire.infiniteElixir ?? false,
+            mySide: wire.mySide,
+            elixir: wire.elixir,
+            maxElixir: wire.maxElixir ?? GameConstants.maxElixir,
+            hand: wire.hand,
+            nextCard: wire.nextCard,
+            crowns: safeCrowns,
+            winner: wire.winner,
+            winReason: wire.winReason ?? "",
+            towers: wire.towers.map { hydrateTower($0) },
+            units: wire.units.map { hydrateUnit($0) },
+            traps: wire.traps.map { hydrateTrap($0) },
+            projectiles: wire.projectiles.map { hydrateProjectile($0) },
+            vfx: vfx
+        )
+    }
+
+    private static func mergeById<T>(
+        prev: [T],
+        idOf: (T) -> String,
+        removedIds: [String]?,
+        upserts: [T]?
+    ) -> [T] {
+        let removedSet: Set<String>? = removedIds.flatMap { $0.isEmpty ? nil : Set($0) }
+        var upsertMap: [String: T]? = nil
+        if let upserts, !upserts.isEmpty {
+            var map: [String: T] = [:]
+            map.reserveCapacity(upserts.count)
+            for item in upserts {
+                map[idOf(item)] = item
+            }
+            upsertMap = map
+        }
+
+        if removedSet == nil && upsertMap == nil {
+            return prev
+        }
+
+        var out: [T] = []
+        out.reserveCapacity(prev.count + (upserts?.count ?? 0))
+        var applied = Set<String>()
+
+        for item in prev {
+            let itemId = idOf(item)
+            if removedSet?.contains(itemId) == true {
+                continue
+            }
+            if let replacement = upsertMap?[itemId] {
+                out.append(replacement)
+                applied.insert(itemId)
+            } else {
+                out.append(item)
+            }
+        }
+        if let upserts {
+            for item in upserts {
+                let itemId = idOf(item)
+                if !applied.contains(itemId) {
+                    out.append(item)
+                    applied.insert(itemId)
+                }
+            }
+        }
+        return out
+    }
+
+    static func applyStateDelta(prev: GameStateSnapshot, delta: GameStateDelta) -> GameStateSnapshot {
+        let dt = max(0.0, round2(delta.elapsed - prev.elapsed))
+
+        let towers = mergeById(
+            prev: prev.towers,
+            idOf: { $0.id },
+            removedIds: nil,
+            upserts: delta.towers?.map { hydrateTower($0) }
+        )
+        let units = mergeById(
+            prev: prev.units,
+            idOf: { $0.id },
+            removedIds: delta.removedUnitIds,
+            upserts: delta.units?.map { hydrateUnit($0) }
+        )
+        let traps = mergeById(
+            prev: prev.traps,
+            idOf: { $0.id },
+            removedIds: delta.removedTrapIds,
+            upserts: delta.traps?.map { hydrateTrap($0) }
+        )
+        let projectiles = mergeById(
+            prev: prev.projectiles,
+            idOf: { $0.id },
+            removedIds: delta.removedProjectileIds,
+            upserts: delta.projectiles?.map { hydrateProjectile($0) }
+        )
+
+        let vfx: [VfxEvent]
+        if delta.vfxReplace == true {
+            vfx = delta.vfx ?? []
+        } else {
+            let decayedPrev = decayLocalVfx(prev.vfx, dt: dt)
+            var seen = Set<String>()
+            var merged: [VfxEvent] = []
+            merged.reserveCapacity(decayedPrev.count + (delta.vfx?.count ?? 0))
+            for item in decayedPrev {
+                seen.insert(item.id)
+                merged.append(item)
+            }
+            if let added = delta.vfx {
+                for item in added where !seen.contains(item.id) {
+                    seen.insert(item.id)
+                    merged.append(item)
+                }
+            }
+            vfx = merged
+        }
+
+        let nextCrowns: [Int]
+        if let c = delta.crowns, c.count >= 2 {
+            nextCrowns = [c[0], c[1]]
+        } else {
+            nextCrowns = prev.crowns
+        }
+
+        return GameStateSnapshot(
+            tick: delta.tick,
+            timeRemaining: delta.timeRemaining,
+            elapsed: delta.elapsed,
+            phase: delta.phase ?? prev.phase,
+            doubleElixir: delta.doubleElixir ?? prev.doubleElixir,
+            infiniteElixir: delta.infiniteElixir ?? prev.infiniteElixir,
+            mySide: prev.mySide,
+            elixir: delta.elixir ?? prev.elixir,
+            maxElixir: prev.maxElixir,
+            hand: delta.hand ?? prev.hand,
+            nextCard: delta.nextCard ?? prev.nextCard,
+            crowns: nextCrowns,
+            winner: delta.hasWinner ? delta.winner : prev.winner,
+            winReason: delta.winReason ?? prev.winReason,
+            towers: towers,
+            units: units,
+            traps: traps,
+            projectiles: projectiles,
+            vfx: vfx
+        )
+    }
+}
+
+// MARK: - Protocol Messages (All 9 ClientMessage & All 10 ServerMessage incl. Protocol v2 STATE_DELTA)
 
 enum ClientMessage: Encodable {
     case hello(sessionId: String, resumeToken: String?)
-    case startBot(deck: [CardId]?, infiniteElixir: Bool?)
+    case startBot(deck: [CardId]?, infiniteElixir: Bool?, difficulty: BotDifficulty?)
     case setInfiniteElixir(enabled: Bool)
     case quickMatch(deck: [CardId]?)
     case createRoom(deck: [CardId]?)
@@ -289,6 +787,7 @@ enum ClientMessage: Encodable {
         case resumeToken
         case deck
         case infiniteElixir
+        case difficulty
         case enabled
         case roomCode
         case slotIndex
@@ -303,10 +802,11 @@ enum ClientMessage: Encodable {
             try container.encode("HELLO", forKey: .type)
             try container.encode(sessionId, forKey: .sessionId)
             try container.encodeIfPresent(resumeToken, forKey: .resumeToken)
-        case .startBot(let deck, let infiniteElixir):
+        case .startBot(let deck, let infiniteElixir, let difficulty):
             try container.encode("START_BOT", forKey: .type)
             try container.encodeIfPresent(deck, forKey: .deck)
             try container.encodeIfPresent(infiniteElixir, forKey: .infiniteElixir)
+            try container.encodeIfPresent(difficulty, forKey: .difficulty)
         case .setInfiniteElixir(let enabled):
             try container.encode("SET_INFINITE_ELIXIR", forKey: .type)
             try container.encode(enabled, forKey: .enabled)
@@ -349,7 +849,8 @@ enum ServerMessage: Decodable {
     case roomCreated(roomCode: String)
     case matchWaiting(mode: WaitingMode, roomCode: String?)
     case matchStarted(mySide: Side, mode: MatchMode, roomCode: String?, resumed: Bool?)
-    case stateSnapshot(snapshot: GameStateSnapshot)
+    case stateSnapshot(snapshot: WireGameStateSnapshot)
+    case stateDelta(delta: GameStateDelta)
     case playRejected(reason: String)
     case matchEnded(winner: MatchWinner, crowns: [Int], reason: String)
     case error(message: String)
@@ -365,6 +866,7 @@ enum ServerMessage: Decodable {
         case mode
         case mySide
         case snapshot
+        case delta
         case reason
         case winner
         case crowns
@@ -398,8 +900,11 @@ enum ServerMessage: Decodable {
             let resumed = try container.decodeIfPresent(Bool.self, forKey: .resumed)
             self = .matchStarted(mySide: mySide, mode: mode, roomCode: roomCode, resumed: resumed)
         case "STATE_SNAPSHOT":
-            let snapshot = try container.decode(GameStateSnapshot.self, forKey: .snapshot)
+            let snapshot = try container.decode(WireGameStateSnapshot.self, forKey: .snapshot)
             self = .stateSnapshot(snapshot: snapshot)
+        case "STATE_DELTA":
+            let delta = try container.decode(GameStateDelta.self, forKey: .delta)
+            self = .stateDelta(delta: delta)
         case "PLAY_REJECTED":
             let reason = try container.decode(String.self, forKey: .reason)
             self = .playRejected(reason: reason)
@@ -657,6 +1162,10 @@ enum GameConstants {
                 attackInterval: t.attackInterval
             )
         }
+    }
+
+    static func towerTemplate(owner: Side, role: TowerRole) -> TowerTemplate? {
+        towerTemplates(for: owner).first { $0.role == role }
     }
 
     static func validateDeck(_ rawIds: [String]) -> [CardId] {
@@ -1271,6 +1780,20 @@ enum CardCatalog {
 
     static func card(for id: CardId) -> CardDef {
         defs[id]!
+    }
+
+    static func unitStats(for kind: UnitKind) -> UnitStatsDef? {
+        switch kind {
+        case .weakWildDog:
+            return weakWildDogStats
+        case .buyiWildDog:
+            return buyiWildDogStats
+        default:
+            if let cardId = CardId(rawValue: kind.rawValue) {
+                return defs[cardId]?.unit
+            }
+            return nil
+        }
     }
 
     static func specLines(for card: CardDef) -> [(String, String)] {

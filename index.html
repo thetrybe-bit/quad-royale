@@ -174,24 +174,34 @@
               </div>
             </div>
 
-            <button id="btn-bot" class="btn-battle-cta" type="button">
-              <span class="btn-cta-clip" aria-hidden="true">
-                <span class="btn-cta-gloss"></span>
-                <span class="btn-cta-shine"></span>
-              </span>
-              <span class="btn-cta-content">
-                <svg class="btn-cta-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.3" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-                  <path d="M14.5 17.5 3 6V3h3l11.5 11.5"/>
-                  <path d="M13 19l6-6"/>
-                  <path d="M16 16l4 4"/>
-                  <path d="M19 21l2-2"/>
-                  <path d="M9.5 17.5 21 6V3h-3L6.5 14.5"/>
-                  <path d="M11 19l-6-6"/>
-                </svg>
-                <span class="btn-cta-title">开始对战</span>
-                <span class="btn-cta-tag">人机</span>
-              </span>
-            </button>
+            <div class="bot-cta-stack">
+              <button id="btn-bot" class="btn-battle-cta" type="button">
+                <span class="btn-cta-clip" aria-hidden="true">
+                  <span class="btn-cta-gloss"></span>
+                  <span class="btn-cta-shine"></span>
+                </span>
+                <span class="btn-cta-content">
+                  <svg class="btn-cta-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.3" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                    <path d="M14.5 17.5 3 6V3h3l11.5 11.5"/>
+                    <path d="M13 19l6-6"/>
+                    <path d="M16 16l4 4"/>
+                    <path d="M19 21l2-2"/>
+                    <path d="M9.5 17.5 21 6V3h-3L6.5 14.5"/>
+                    <path d="M11 19l-6-6"/>
+                  </svg>
+                  <span class="btn-cta-title">开始对战</span>
+                  <span id="bot-cta-tag" class="btn-cta-tag">人机 · 普通</span>
+                </span>
+              </button>
+              <div class="bot-diff-bar" role="radiogroup" aria-label="人机难度">
+                <span class="bot-diff-label">人机难度</span>
+                <div class="bot-diff-group">
+                  <button class="bot-diff-btn" data-bot-diff="easy" type="button" role="radio" aria-checked="false">简单</button>
+                  <button class="bot-diff-btn active" data-bot-diff="normal" type="button" role="radio" aria-checked="true">普通</button>
+                  <button class="bot-diff-btn" data-bot-diff="hard" type="button" role="radio" aria-checked="false">困难</button>
+                </div>
+              </div>
+            </div>
 
             <div class="mode-cards-grid" role="group" aria-label="联机对战模式">
               <button id="btn-quick" class="mode-card mode-card-quick" type="button">

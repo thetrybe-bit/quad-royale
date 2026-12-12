@@ -43,14 +43,14 @@ open QuadRoyale.app
 |---|---|
 | `Package.swift` | SwiftPM 5.9 清单，零第三方依赖（`dependencies: []`），目标平台 `.macOS(.v13)` |
 | `Sources/QuadRoyaleMac/AppConfig.swift` | CLI 参数解析、`public/` 资产自动探测、`UserDefaults` 持久化（无限圣水默认关闭）、卡图/精灵图缓存 |
-| `Sources/QuadRoyaleMac/GameModels.swift` | 与 `shared/types.ts`、`shared/constants.ts`、`shared/cards.ts` 1:1 对齐的全部 `Codable` 协议消息（9 `ClientMessage` + 9 `ServerMessage`）、10 张卡牌与 14 实体图鉴数据、`isValidDeployPosition`、`getTerrainHeight` |
+| `Sources/QuadRoyaleMac/GameModels.swift` | 与 `shared/types.ts`、`shared/constants.ts`、`shared/cards.ts`、`shared/snapshotCodec.ts` 1:1 对齐的全部协议 v2 `Codable` 消息（9 `ClientMessage` 含 `START_BOT.difficulty` + 10 `ServerMessage` 含 `STATE_SNAPSHOT` 缺省水合与 `STATE_DELTA` 增量同步）、10 张卡牌与 14 实体图鉴数据、`isValidDeployPosition`、`getTerrainHeight` |
 | `Sources/QuadRoyaleMac/NetworkClient.swift` | `Foundation` 原生 `URLSessionWebSocketTask`，指数退避断线重连、20s Ping 保活、`/api/info` 探测、`@MainActor` 派发 |
 | `Sources/QuadRoyaleMac/GLBLoader.swift` | 纯 Swift 自写 binary glTF 2.0 (`.glb`) 解析器（支持索引 `UNSIGNED_BYTE`/`UNSIGNED_SHORT`/`UNSIGNED_INT` 与非索引网格、`matrix` & TRS 节点变换、21 关节绑定、PBR + `KHR_materials_emissive_strength`、`ENEMY_COLOR_SWAPS` 且精准保护 `#334155` 金属炮管、按阵营共享缓存模板） |
 | `Sources/QuadRoyaleMac/CampusSceneBuilder.swift` | 3D 校园场景：浮岛地基、CoreGraphics 棋盘格草地与石板路纹理、流动河水与波纹、精确拱形双木桥（`0.21~0.38` 高程）、围墙/树/长椅/看台/路灯、方向光软阴影 |
 | `Sources/QuadRoyaleMac/EntityRigs.swift` | 6 座防御塔、10 类单位/建筑（含 21 关节实时程序化动画与高程贴合防穿模 + 缺失资产时的 `SCNBox` 程序化回退）、隐形地刺、投射物与 3D 粒子/冲击波池 |
 | `Sources/QuadRoyaleMac/ArenaSceneView.swift` | Metal `SCNView` 视口、蓝/红 180° 相机切换、精确射线-地面相交 `screenToWorld`、3D 禁区/压境绿区/射程圈预览、2D 投影血条/`Zzz`/减速与地刺标签/飘字叠层、3D 沙盒轨道视角 |
 | `Sources/QuadRoyaleMac/AudioEngine.swift` | `AVFoundation`（`AVAudioEngine` + `AVAudioPlayerNode` 纯代码 PCM 合成战斗音效 + `AVAudioPlayer` 播放 `public/audio/bgm/*.mp3` 与塔炮音效，缺失文件优雅回退，干净静音） |
-| `Sources/QuadRoyaleMac/LobbyViews.swift` | AppKit 大厅（服务器地址与真实 WS 在线绿灯、人机/快速匹配/4位好友房、无限圣水开关默认关闭）、10 选 8 可视化卡组编组与 14 实体图鉴页 |
+| `Sources/QuadRoyaleMac/LobbyViews.swift` | AppKit 大厅（服务器地址与真实 WS 在线绿灯、人机对战与三档难度切换、快速匹配、4位好友房、无限圣水开关默认关闭）、10 选 8 可视化卡组编组与 14 实体图鉴页 |
 | `Sources/QuadRoyaleMac/BattleHUDViews.swift` | 战斗顶栏 HUD、圣水条与 4 张点击/拖拽出牌手牌 + 下一张预览 + 拖拽幽灵卡、等待/结算弹窗、事件与重连横幅、顶层 Toast |
 | `Sources/QuadRoyaleMac/MainWindowController.swift` | 主窗口状态机、快捷键（`1-4` 选卡、`ESC` 取消、`M` 静音）、60Hz `@MainActor` 渲染驱动 |
 | `Sources/QuadRoyaleMac/main.swift` | 纯 AppKit `NSApplication` 入口与标准 macOS 菜单栏 |

@@ -688,25 +688,53 @@ void UiD2D::drawLobbyBattleTab(const UiViewState& ui, const D2D1_RECT_F& area) {
   y += slotH + 18.0f;
 
   // 3. Bot Match + Infinite Elixir Switch (default OFF!)
-  D2D1_RECT_F botBtn = makeRect(area.left, y, area.right - 178.0f, y + 54.0f);
+  D2D1_RECT_F botBtn = makeRect(area.left, y, area.right - 178.0f, y + 50.0f);
   fillRoundRect(botBtn, 14.0f, colorFromHex(0x2563eb, 0.96f), colorFromHex(0x93c5fd, 0.85f), 1.5f);
   drawText("🤖 开始人机对战", botBtn, fmtHeading_.Get(), D2D1::ColorF(1, 1, 1, 1), DWRITE_TEXT_ALIGNMENT_CENTER);
   addHit(botBtn, UiAction::StartBot);
 
-  D2D1_RECT_F infBtn = makeRect(area.right - 168.0f, y, area.right, y + 54.0f);
+  D2D1_RECT_F infBtn = makeRect(area.right - 168.0f, y, area.right, y + 50.0f);
   bool infOn = ui.infiniteElixirPref;
   fillRoundRect(infBtn, 14.0f, infOn ? colorFromHex(0x7c3aed, 0.92f) : colorFromHex(0x1e293b, 0.92f),
                 infOn ? colorFromHex(0xd8b4fe) : D2D1::ColorF(1, 1, 1, 0.22f), 1.5f);
   drawText(infOn ? "∞ 无限圣水：开" : "∞ 无限圣水：关", infBtn, fmtBody_.Get(), D2D1::ColorF(1, 1, 1, 1), DWRITE_TEXT_ALIGNMENT_CENTER);
   addHit(infBtn, UiAction::ToggleInfiniteLobby);
-  y += 66.0f;
+  y += 58.0f;
+
+  // 3b. Compact 3-tier Bot Difficulty segmented selector (easy / normal / hard)
+  D2D1_RECT_F diffBar = makeRect(area.left, y, area.right, y + 36.0f);
+  fillRoundRect(diffBar, 10.0f, D2D1::ColorF(0.04f, 0.06f, 0.11f, 0.86f), D2D1::ColorF(1, 1, 1, 0.14f));
+  drawText("人机难度", makeRect(diffBar.left + 12.0f, diffBar.top, diffBar.left + 84.0f, diffBar.bottom),
+           fmtSmall_.Get(), colorFromHex(0x94a3b8));
+  struct DiffOpt { const char* id; const char* label; uint32_t activeHex; uint32_t borderHex; };
+  const DiffOpt diffOpts[3] = {
+      {"easy", "简单", 0x059669, 0x6ee7b7},
+      {"normal", "普通", 0x2563eb, 0x93c5fd},
+      {"hard", "困难", 0xdc2626, 0xfca5a5},
+  };
+  float segGap = 6.0f;
+  float segStartX = diffBar.left + 86.0f;
+  float segW = (diffBar.right - 8.0f - segStartX - segGap * 2.0f) / 3.0f;
+  for (int i = 0; i < 3; ++i) {
+    float sx = segStartX + static_cast<float>(i) * (segW + segGap);
+    D2D1_RECT_F sr = makeRect(sx, diffBar.top + 4.0f, sx + segW, diffBar.bottom - 4.0f);
+    bool active = (ui.botDifficulty == diffOpts[i].id);
+    fillRoundRect(sr, 8.0f,
+                  active ? colorFromHex(diffOpts[i].activeHex, 0.92f) : colorFromHex(0x1e293b, 0.72f),
+                  active ? colorFromHex(diffOpts[i].borderHex, 0.9f) : D2D1::ColorF(1, 1, 1, 0.12f),
+                  active ? 1.4f : 0.8f);
+    drawText(diffOpts[i].label, sr, fmtSmall_.Get(),
+             active ? D2D1::ColorF(1, 1, 1, 1) : colorFromHex(0x94a3b8), DWRITE_TEXT_ALIGNMENT_CENTER);
+    addHit(sr, UiAction::SetBotDifficulty, diffOpts[i].id, i);
+  }
+  y += 46.0f;
 
   // 4. Quick Match PVP
-  D2D1_RECT_F qmBtn = makeRect(area.left, y, area.right, y + 48.0f);
+  D2D1_RECT_F qmBtn = makeRect(area.left, y, area.right, y + 46.0f);
   fillRoundRect(qmBtn, 14.0f, colorFromHex(0x059669, 0.94f), colorFromHex(0x6ee7b7, 0.75f), 1.4f);
   drawText("⚡ 快速在线匹配 (1v1 PVP)", qmBtn, fmtHeading_.Get(), D2D1::ColorF(1, 1, 1, 1), DWRITE_TEXT_ALIGNMENT_CENTER);
   addHit(qmBtn, UiAction::QuickMatch);
-  y += 62.0f;
+  y += 56.0f;
 
   // 5. Friend Room (Create / 4-digit Join)
   drawText("好友私密房（4位房号联机）", makeRect(area.left, y, area.right, y + 20.0f), fmtSmall_.Get(), colorFromHex(0x94a3b8));

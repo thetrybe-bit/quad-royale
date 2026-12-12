@@ -208,12 +208,20 @@ void App::processNetworkEvents() {
         showToast("已连接服务器 " + parseServerEndpoint(network_.currentAddress()).normalizedDisplay, 2.0f);
         break;
       case ServerEventType::Disconnected:
+        hasLiveSnap_ = false;
         if (ui_.screen == ScreenMode::Waiting) {
           ui_.screen = ScreenMode::Lobby;
         }
         break;
       case ServerEventType::SessionReady:
-        if (ev.resumed) showToast("已断线重连并恢复战局", 2.4f);
+        if (ev.resumed) {
+          hasLiveSnap_ = false;
+          showToast("已断线重连并恢复战局", 2.4f);
+        } else if (ui_.screen == ScreenMode::Battle) {
+          hasLiveSnap_ = false;
+          ui_.screen = ScreenMode::Lobby;
+          audio_.setBgm(BgmMode::Lobby);
+        }
         break;
       case ServerEventType::OpponentStatus:
         ui_.opponentDisconnected = !ev.opponentConnected;
@@ -236,6 +244,7 @@ void App::processNetworkEvents() {
         prevTowerAtk_.clear();
         playedVfxIds_.clear();
         prevCrownsTotal_ = 0;
+        hasLiveSnap_ = false;
         ui_.matchMode = ev.mode;
         currentMySide_ = ev.mySide;
         ui_.opponentDisconnected = false;
@@ -247,10 +256,20 @@ void App::processNetworkEvents() {
         showToast(ev.mode == "bot" ? "人机对局开始！" : "PVP 对战开始！", 2.0f);
         break;
       case ServerEventType::StateSnapshot:
+        if (ev.oneShotVfx && hasLiveSnap_) {
+          mergeOneShotVfxInto(ev.snapshot, liveSnap_);
+        }
         liveSnap_ = std::move(ev.snapshot);
         currentMySide_ = liveSnap_.mySide;
         hasLiveSnap_ = true;
         processSnapshotAudio(liveSnap_);
+        break;
+      case ServerEventType::StateDelta:
+        if (hasLiveSnap_ && ev.delta.baseTick == liveSnap_.tick) {
+          liveSnap_ = applyStateDelta(liveSnap_, ev.delta);
+          currentMySide_ = liveSnap_.mySide;
+          processSnapshotAudio(liveSnap_);
+        }
         break;
       case ServerEventType::PlayRejected:
         showToast(ev.message, 2.2f);
@@ -321,6 +340,13 @@ void App::triggerAction(const HitRect& hit) {
       ui_.infiniteElixirPref = !ui_.infiniteElixirPref;
       showToast(ui_.infiniteElixirPref ? "人机无限圣水：已开启" : "人机无限圣水：已关闭", 1.8f);
       break;
+    case UiAction::SetBotDifficulty:
+      if (hit.param == "easy" || hit.param == "normal" || hit.param == "hard") {
+        ui_.botDifficulty = hit.param;
+        const char* label = (hit.param == "easy") ? "简单" : (hit.param == "hard" ? "困难" : "普通");
+        showToast(std::string("人机难度已切换为：") + label, 1.6f);
+      }
+      break;
     case UiAction::StartBot:
       if (!ui_.wsConnected) {
         showToast("尚未连接服务端，请先启动服务端或检查地址", 2.6f);
@@ -331,7 +357,8 @@ void App::triggerAction(const HitRect& hit) {
         break;
       }
       lastMode_ = "bot";
-      network_.sendStartBot(ui_.deck, ui_.infiniteElixirPref);
+      hasLiveSnap_ = false;
+      network_.sendStartBot(ui_.deck, ui_.infiniteElixirPref, ui_.botDifficulty);
       break;
     case UiAction::QuickMatch:
       if (!ui_.wsConnected) {
@@ -415,9 +442,10 @@ void App::triggerAction(const HitRect& hit) {
       audio_.setBgm(BgmMode::Lobby);
       break;
     case UiAction::PlayAgain:
+      hasLiveSnap_ = false;
       if (lastMode_ == "quick") network_.sendQuickMatch(ui_.deck);
       else if (lastMode_ == "room") network_.sendCreateRoom(ui_.deck);
-      else network_.sendStartBot(ui_.deck, ui_.infiniteElixirPref);
+      else network_.sendStartBot(ui_.deck, ui_.infiniteElixirPref, ui_.botDifficulty);
       break;
     case UiAction::BackToLobby:
       network_.sendLeaveRoom();
@@ -690,6 +718,118 @@ int App::runSmokeTest(const LaunchOptions& opts, std::string& outLog) {
                v["note"].asString() == "国王塔";
     log << "  json_roundtrip: " << (jOk ? "PASS" : "FAIL") << "\n";
     if (!jOk) ok = false;
+  }
+
+  // 1b. Protocol v2 snapshot hydration + STATE_DELTA roundtrip self-check
+  {
+    const char* wireSnapJson = R"({
+      "tick": 10,
+      "timeRemaining": 170.5,
+      "elapsed": 9.5,
+      "phase": "playing",
+      "doubleElixir": false,
+      "mySide": 0,
+      "elixir": 5.2,
+      "hand": ["wild_dog","archery_senior","roller_charger","emp_pulse"],
+      "nextCard": "disco_zombie",
+      "crowns": [0, 0],
+      "winner": null,
+      "towers": [
+        {"id":"t0_king","owner":0,"role":"king","x":9,"y":28.4,"hp":3400},
+        {"id":"t0_pl","owner":0,"role":"princess_left","x":4,"y":25,"hp":1850,"awake":true,"targetX":4,"targetY":16}
+      ],
+      "units": [
+        {"id":"u1","owner":0,"kind":"club_drone","x":9,"y":16,"hp":430,"facing":-1.57},
+        {"id":"u2","owner":1,"kind":"buyi_wild_dog","x":4,"y":15.5,"hp":200,"facing":1.57,"charging":true}
+      ],
+      "traps": [
+        {"id":"tr1","owner":0,"x":14,"y":18.5,"charges":2,"lifeTimer":26.0}
+      ],
+      "projectiles": [
+        {"id":"p1","owner":0,"style":"emp_pulse","x":7,"y":14,"targetX":4,"targetY":15,"progress":0.4}
+      ],
+      "vfx": [
+        {"id":"v1","kind":"callout","x":4,"y":16,"text":"冲刺","color":"#facc15","ttl":0.8,"maxTtl":1.0},
+        {"id":"v2","kind":"deploy_ring","x":9,"y":20,"ttl":0.4,"maxTtl":0.5}
+      ]
+    })";
+
+    const char* wireDeltaJson = R"({
+      "baseTick": 10,
+      "tick": 11,
+      "elapsed": 10.0,
+      "timeRemaining": 170.0,
+      "doubleElixir": true,
+      "elixir": 6.0,
+      "crowns": [1, 0],
+      "towers": [
+        {"id":"t0_king","owner":0,"role":"king","x":9,"y":28.4,"hp":3100,"awake":true},
+        {"id":"t0_pl","owner":0,"role":"princess_left","x":4,"y":25,"hp":1850,"awake":true}
+      ],
+      "units": [
+        {"id":"u1","owner":0,"kind":"club_drone","x":9,"y":15.2,"hp":380,"facing":-1.57},
+        {"id":"u3","owner":0,"kind":"buyi_kennel","x":9,"y":22,"hp":640,"facing":3.14}
+      ],
+      "removedUnitIds": ["u2"],
+      "removedTrapIds": ["tr1"],
+      "removedProjectileIds": ["p1"],
+      "vfx": [
+        {"id":"v1","kind":"callout","x":4,"y":16,"text":"dup","ttl":1.0,"maxTtl":1.0},
+        {"id":"v3","kind":"emp_blast","x":4,"y":15,"radius":3.2,"ttl":0.6,"maxTtl":0.6}
+      ]
+    })";
+
+    json::Value sv, dv;
+    bool dOk = json::parse(wireSnapJson, sv) && json::parse(wireDeltaJson, dv);
+    if (dOk) {
+      GameStateSnapshot s0 = hydrateSnapshot(sv);
+      bool hydrateOk =
+          s0.maxElixir == 10.0f &&
+          !s0.infiniteElixir &&
+          s0.towers.size() == 2 &&
+          s0.towers[0].name == "国王塔" && s0.towers[0].maxHp == 3400.0f && !s0.towers[0].awake &&
+          s0.towers[1].maxHp == 1850.0f && s0.towers[1].awake && s0.towers[1].hasTarget &&
+          s0.units.size() == 2 &&
+          s0.units[0].layer == "air" && s0.units[0].maxHp == 430.0f && std::fabs(s0.units[0].detectRadius - 4.5f) < 0.01f &&
+          s0.units[1].name == "布依野狗" && s0.units[1].maxHp == 200.0f && s0.units[1].charging &&
+          s0.traps.size() == 1 && s0.traps[0].cardId == "hidden_spikes" && s0.traps[0].maxCharges == 2 &&
+          std::fabs(s0.traps[0].triggerRadius - 1.6f) < 0.01f &&
+          s0.projectiles.size() == 1 && std::fabs(s0.projectiles[0].radius - 3.2f) < 0.01f;
+
+      GameStateDelta delta = parseStateDelta(dv);
+      GameStateSnapshot s1 = applyStateDelta(s0, delta);
+      bool deltaOk =
+          delta.baseTick == s0.tick &&
+          s1.tick == 11 &&
+          s1.doubleElixir &&
+          std::fabs(s1.elixir - 6.0f) < 0.01f &&
+          s1.crowns[0] == 1 && s1.crowns[1] == 0 &&
+          s1.towers.size() == 2 && s1.towers[0].awake && s1.towers[0].hp == 3100.0f &&
+          !s1.towers[1].hasTarget &&  // omitted targetX/targetY cleared on upsert
+          s1.units.size() == 2 &&
+          s1.units[0].id == "u1" && s1.units[0].hp == 380.0f && s1.units[0].layer == "air" &&
+          s1.units[1].id == "u3" && s1.units[1].layer == "building" && s1.units[1].maxHp == 640.0f &&
+          s1.traps.empty() &&
+          s1.projectiles.empty() &&
+          // v1 decayed 0.8 -> 0.3 (dup ignored), v2 expired (0.4 - 0.5 <= 0 removed), v3 appended
+          s1.vfx.size() == 2 &&
+          s1.vfx[0].id == "v1" && std::fabs(s1.vfx[0].ttl - 0.3f) < 0.01f && s1.vfx[0].text == "冲刺" &&
+          s1.vfx[1].id == "v3" && std::fabs(s1.vfx[1].ttl - 0.6f) < 0.01f;
+
+      // Also verify vfxReplace = true replaces cleanly
+      GameStateDelta rep;
+      rep.baseTick = 11;
+      rep.tick = 12;
+      rep.elapsed = 10.05f;
+      rep.timeRemaining = 169.95f;
+      rep.vfxReplace = true;
+      GameStateSnapshot s2 = applyStateDelta(s1, rep);
+      bool replaceOk = s2.vfx.empty();
+
+      dOk = hydrateOk && deltaOk && replaceOk;
+    }
+    log << "  delta_codec_roundtrip: " << (dOk ? "PASS" : "FAIL") << "\n";
+    if (!dOk) ok = false;
   }
 
   // 2. Terrain bridge height check (0.21..0.38)
