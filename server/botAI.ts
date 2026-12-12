@@ -99,22 +99,35 @@ export class BotAI {
     const slot = snap.hand.indexOf(cardId);
     if (slot === -1) return false;
     const card = CARD_DEFS[cardId];
-    if (snap.elixir + 1e-4 < card.cost) return false;
+    if (snap.elixir + 1e-6 < card.cost) return false;
 
     let x = clamp(rawX, 1.2, ARENA_WIDTH - 1.2);
     let y = clamp(rawY, 1.5, ARENA_HEIGHT - 1.5);
+    const obstacles = { units: snap.units, traps: snap.traps };
 
     if (card.kind !== 'spell') {
-      const check = isValidDeployPosition(this.side, x, y, card, snap.towers);
+      const check = isValidDeployPosition(this.side, x, y, card, snap.towers, obstacles);
       if (!check.ok) {
         y =
           this.side === 1
             ? clamp(y, 2.0, RIVER_MIN_Y - 0.5)
             : clamp(y, RIVER_MAX_Y + 0.5, ARENA_HEIGHT - 2.0);
-        const recheck = isValidDeployPosition(this.side, x, y, card, snap.towers);
+        const recheck = isValidDeployPosition(this.side, x, y, card, snap.towers, obstacles);
         if (!recheck.ok) {
-          x = bridgeXForLane(laneFromX(x));
-          if (!isValidDeployPosition(this.side, x, y, card, snap.towers).ok) {
+          const candidates = [
+            bridgeXForLane(laneFromX(x)),
+            clamp(x + 2.2, 1.5, ARENA_WIDTH - 1.5),
+            clamp(x - 2.2, 1.5, ARENA_WIDTH - 1.5)
+          ];
+          let found = false;
+          for (const cx of candidates) {
+            if (isValidDeployPosition(this.side, cx, y, card, snap.towers, obstacles).ok) {
+              x = cx;
+              found = true;
+              break;
+            }
+          }
+          if (!found) {
             return false;
           }
         }
@@ -132,7 +145,7 @@ export class BotAI {
   ): boolean {
     const empCard = CARD_DEFS.emp_pulse;
     const spell = empCard.spell;
-    if (!spell || snap.hand.indexOf('emp_pulse') === -1 || snap.elixir + 1e-4 < empCard.cost) {
+    if (!spell || snap.hand.indexOf('emp_pulse') === -1 || snap.elixir + 1e-6 < empCard.cost) {
       return false;
     }
 
@@ -144,16 +157,28 @@ export class BotAI {
       return this.tryPlay(engine, snap, 'emp_pulse', finishable.x, finishable.y);
     }
 
-    // High-value AoE blast evaluation
+    const enemySide: Side = this.side === 0 ? 1 : 0;
+    const revealedEnemyTraps = snap.traps.filter(
+      (tr) => tr.owner === enemySide && tr.revealed && tr.charges > 0
+    );
+
+    // High-value AoE blast evaluation (enemy units/buildings + revealed traps)
+    const centers: Array<{ x: number; y: number }> = [
+      ...enemyUnits.map((u) => ({ x: u.x, y: u.y })),
+      ...revealedEnemyTraps.map((tr) => ({ x: tr.x, y: tr.y }))
+    ];
+
     let bestScore = 0;
     let bestX = 0;
     let bestY = 0;
 
-    for (const center of enemyUnits) {
+    for (const center of centers) {
       let score = 0;
       for (const u of enemyUnits) {
         if (Math.hypot(u.x - center.x, u.y - center.y) <= spell.radius) {
-          if (u.tags.includes('mech') || u.layer === 'building') {
+          if (u.layer === 'building') {
+            score += 4.0;
+          } else if (u.tags.includes('mech')) {
             score += 3.5;
           } else if (u.kind === 'disco_zombie') {
             score += 3.0;
@@ -161,6 +186,8 @@ export class BotAI {
             score += 2.2;
           } else if (u.kind === 'roller_charger') {
             score += 2.0;
+          } else if (u.kind === 'buyi_wild_dog') {
+            score += 1.4;
           } else if (u.kind === 'wild_dog') {
             score += 1.2;
           } else if (u.kind === 'weak_wild_dog') {
@@ -168,6 +195,12 @@ export class BotAI {
           } else {
             score += 1.5;
           }
+        }
+      }
+
+      for (const tr of revealedEnemyTraps) {
+        if (Math.hypot(tr.x - center.x, tr.y - center.y) <= spell.radius + 0.5) {
+          score += 2.0;
         }
       }
 
@@ -204,7 +237,8 @@ export class BotAI {
     const incoming = enemyUnits.find((u) => {
       const isBridgeCandidate = u.tags.includes('charger') || u.kind === 'pe_juggernaut';
       if (!isBridgeCandidate) return false;
-      return this.side === 1 ? u.y < 22 && u.y > 12 : u.y > 10 && u.y < 20;
+      // Only pre-place ahead of enemy units that have not yet passed the bridge-exit trap line
+      return this.side === 1 ? u.y < 22 && u.y >= 13.8 : u.y > 10 && u.y <= 18.2;
     });
     if (!incoming) return false;
 
@@ -270,7 +304,7 @@ export class BotAI {
     if (threat.kind === 'pe_juggernaut') {
       defOrder = ['campus_tesla', 'buyi_kennel', 'wild_dog', 'archery_senior', 'club_drone', 'roller_charger'];
     } else if (threat.kind === 'buyi_wild_dog') {
-      defOrder = ['campus_tesla', 'wild_dog', 'archery_senior', 'club_drone', 'buyi_kennel'];
+      defOrder = ['campus_tesla', 'buyi_kennel', 'wild_dog', 'archery_senior', 'club_drone'];
     } else if (threat.kind === 'disco_zombie' || threat.kind === 'archery_senior') {
       defOrder = ['wild_dog', 'roller_charger', 'club_drone', 'archery_senior', 'campus_tesla'];
     } else {
@@ -280,7 +314,6 @@ export class BotAI {
         'archery_senior',
         'campus_tesla',
         'roller_charger',
-        'pe_juggernaut',
         'buyi_kennel'
       ];
     }

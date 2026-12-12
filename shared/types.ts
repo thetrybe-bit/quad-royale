@@ -226,7 +226,7 @@ export interface GameStateSnapshot {
 }
 
 export type ClientMessage =
-  | { type: 'HELLO'; sessionId: string }
+  | { type: 'HELLO'; sessionId: string; resumeToken?: string }
   | { type: 'START_BOT'; deck?: CardId[]; infiniteElixir?: boolean }
   | { type: 'SET_INFINITE_ELIXIR'; enabled: boolean }
   | { type: 'QUICK_MATCH'; deck?: CardId[] }
@@ -237,7 +237,7 @@ export type ClientMessage =
   | { type: 'LEAVE_ROOM' };
 
 export type ServerMessage =
-  | { type: 'SESSION_READY'; sessionId: string; resumed: boolean }
+  | { type: 'SESSION_READY'; sessionId: string; resumed: boolean; resumeToken?: string }
   | { type: 'OPPONENT_STATUS'; connected: boolean; graceSeconds?: number }
   | { type: 'ROOM_CREATED'; roomCode: string }
   | { type: 'MATCH_WAITING'; mode: 'quick' | 'room'; roomCode?: string }

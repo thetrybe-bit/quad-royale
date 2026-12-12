@@ -7,6 +7,7 @@ import {
 import {
   ARENA_HEIGHT,
   ARENA_WIDTH,
+  BRIDGES,
   DOUBLE_ELIXIR_START,
   ELIXIR_REGEN_BASE,
   ELIXIR_REGEN_DOUBLE,
@@ -14,6 +15,8 @@ import {
   isOnBridgeX,
   isValidDeployPosition,
   MAX_ELIXIR,
+  MAX_SPELLS_IN_FLIGHT_PER_SIDE,
+  MAX_TRAPS_PER_SIDE,
   MAX_UNITS_PER_SIDE,
   nearestBridgeX,
   OVERTIME_DURATION,
@@ -46,6 +49,7 @@ interface InternalTower extends TowerSnapshot {
   attackInterval: number;
   attackCooldown: number;
   stunTimer: number;
+  lockedTargetId?: string;
 }
 
 interface InternalUnit {
@@ -68,6 +72,8 @@ interface InternalUnit {
   facing: number;
   charging: boolean;
   chargeOnEnemyHalf: boolean;
+  chargeConsumed: boolean;
+  chargeCooldown: number;
   chargeTime: number;
   chargeTimer: number;
   chargeProgress: number;
@@ -91,6 +97,8 @@ interface InternalUnit {
   projectileSpeed?: number;
   projectileStyle?: 'arrow' | 'soccer' | 'emp_bolt';
   detectRadius?: number;
+  lockedTargetId?: string;
+  lockedTargetKind?: 'unit' | 'tower' | 'trap';
 }
 
 interface InternalTrap {
@@ -158,6 +166,18 @@ function dist(ax: number, ay: number, bx: number, by: number): number {
   return Math.hypot(bx - ax, by - ay);
 }
 
+function round2(val: number): number {
+  return Math.round(val * 100) / 100;
+}
+
+function round3(val: number): number {
+  return Math.round(val * 1000) / 1000;
+}
+
+function floor2(val: number): number {
+  return Math.floor(val * 100 + 1e-6) / 100;
+}
+
 export class GameEngine {
   public tick = 0;
   public elapsed = 0;
@@ -168,6 +188,7 @@ export class GameEngine {
   public winReason = '';
 
   private nextId = 1;
+  private nextSecretId = 1;
   private infiniteElixirSides = new Set<Side>();
   private players: [PlayerState, PlayerState];
   private towers: InternalTower[] = [];
@@ -209,6 +230,10 @@ export class GameEngine {
 
   private genId(prefix: string): string {
     return `${prefix}_${this.nextId++}`;
+  }
+
+  private genSecretId(prefix: string): string {
+    return `${prefix}_s${this.nextSecretId++}`;
   }
 
   private initTowersForSide(side: Side): void {
@@ -283,8 +308,9 @@ export class GameEngine {
     }
   ): void {
     const ttl = opts?.ttl ?? 0.9;
+    const id = opts?.visibleTo !== undefined ? this.genSecretId('pvfx') : this.genId('vfx');
     this.vfx.push({
-      id: this.genId('vfx'),
+      id,
       kind,
       x,
       y,
@@ -312,7 +338,9 @@ export class GameEngine {
 
     const player = this.players[side];
     const cardId = player.hand[slotIndex];
-    const card = CARD_DEFS[cardId];
+    const card = typeof cardId === 'string' && Object.hasOwn(CARD_DEFS, cardId)
+      ? CARD_DEFS[cardId]
+      : undefined;
     if (!card) {
       return { ok: false, reason: '卡牌不存在' };
     }
@@ -322,9 +350,36 @@ export class GameEngine {
       return { ok: false, reason: '圣水不足' };
     }
 
-    const posCheck = isValidDeployPosition(side, x, y, card, this.towers);
+    const posCheck = isValidDeployPosition(side, x, y, card, this.towers, {
+      units: this.units,
+      traps: this.traps
+    });
     if (!posCheck.ok) {
       return { ok: false, reason: posCheck.reason ?? '无效部署位置' };
+    }
+
+    // Pre-check entity caps BEFORE deducting elixir or cycling hand
+    if (card.kind === 'trap' && card.trap) {
+      const ownedTrapCount = this.traps.filter(
+        (tr) => tr.owner === side && tr.hp > 0 && tr.charges > 0
+      ).length;
+      if (ownedTrapCount >= MAX_TRAPS_PER_SIDE) {
+        return { ok: false, reason: '场上己方陷阱已达上限' };
+      }
+    } else if (card.kind === 'spell' && card.spell) {
+      const ownedSpellCount = this.projectiles.filter(
+        (p) => p.owner === side && p.spellCardId !== undefined
+      ).length;
+      if (ownedSpellCount >= MAX_SPELLS_IN_FLIGHT_PER_SIDE) {
+        return { ok: false, reason: '法术施放过于频繁，请稍候' };
+      }
+    } else if (card.unit) {
+      const ownedUnitCount = this.units.filter((u) => u.owner === side && u.hp > 0).length;
+      if (ownedUnitCount >= MAX_UNITS_PER_SIDE) {
+        return { ok: false, reason: '场上己方单位已达上限' };
+      }
+    } else {
+      return { ok: false, reason: '未知卡牌类型' };
     }
 
     // Deduct elixir (or keep capped in infinite mode) & cycle hand
@@ -339,7 +394,7 @@ export class GameEngine {
     if (card.kind === 'trap' && card.trap) {
       const t = card.trap;
       this.traps.push({
-        id: this.genId('trap'),
+        id: this.genSecretId('trap'),
         owner: side,
         cardId: 'hidden_spikes',
         x,
@@ -446,6 +501,8 @@ export class GameEngine {
       facing: owner === 0 ? -Math.PI / 2 : Math.PI / 2,
       charging: false,
       chargeOnEnemyHalf: Boolean(stats.chargeOnEnemyHalf),
+      chargeConsumed: false,
+      chargeCooldown: 0,
       chargeTime: stats.chargeTime ?? 0,
       chargeTimer: 0,
       chargeProgress: 0,
@@ -471,6 +528,9 @@ export class GameEngine {
       detectRadius: stats.detectRadius
     };
 
+    if (unit.layer !== 'building') {
+      this.clampUnitBounds(unit);
+    }
     this.units.push(unit);
     return unit;
   }
@@ -562,11 +622,18 @@ export class GameEngine {
       if (u.hp <= 0) continue;
 
       if (u.attackAnim > 0) u.attackAnim = Math.max(0, u.attackAnim - dt);
-      if (u.attackCooldown > 0) u.attackCooldown = Math.max(0, u.attackCooldown - dt);
-      if (u.stunTimer > 0) u.stunTimer = Math.max(0, u.stunTimer - dt);
+      if (u.stunTimer > 0) {
+        u.stunTimer = Math.max(0, u.stunTimer - dt);
+      } else if (u.attackCooldown > 0) {
+        u.attackCooldown = Math.max(0, u.attackCooldown - dt);
+      }
+      if (u.chargeCooldown > 0) u.chargeCooldown = Math.max(0, u.chargeCooldown - dt);
       if (u.slowTimer > 0) {
         u.slowTimer = Math.max(0, u.slowTimer - dt);
         if (u.slowTimer === 0) u.slowFactor = 1;
+        u.charging = false;
+        u.chargeTimer = 0;
+        u.chargeProgress = 0;
       }
 
       if (u.kind === 'wild_dog' || u.kind === 'weak_wild_dog' || u.kind === 'buyi_wild_dog') {
@@ -578,7 +645,13 @@ export class GameEngine {
 
       if (u.deployTimer > 0) {
         u.deployTimer = Math.max(0, u.deployTimer - dt);
-        if (u.deployTimer === 0 && u.summonInterval > 0 && u.summonCount > 0 && !u.summonedOnDeploy) {
+        if (
+          u.deployTimer === 0 &&
+          u.stunTimer <= 0 &&
+          u.summonInterval > 0 &&
+          u.summonCount > 0 &&
+          !u.summonedOnDeploy
+        ) {
           u.summonedOnDeploy = true;
           this.summonUnits(u);
           u.summonTimer = u.summonInterval;
@@ -590,6 +663,18 @@ export class GameEngine {
       if (u.layer === 'building' && u.lifetime && u.lifetime > 0) {
         u.hp -= (u.maxHp / u.lifetime) * dt;
         if (u.hp <= 0) continue;
+      }
+
+      // Delayed deploy summon (if summoner was stunned when deployTimer reached 0)
+      if (
+        !u.summonedOnDeploy &&
+        u.summonInterval > 0 &&
+        u.summonCount > 0 &&
+        u.stunTimer <= 0
+      ) {
+        u.summonedOnDeploy = true;
+        this.summonUnits(u);
+        u.summonTimer = u.summonInterval;
       }
 
       // Periodic summoner
@@ -605,6 +690,11 @@ export class GameEngine {
         u.charging = false;
         u.chargeTimer = 0;
         u.chargeProgress = 0;
+        u.lockedTargetId = undefined;
+        u.lockedTargetKind = undefined;
+        if (u.chargeOnEnemyHalf && !u.chargeConsumed) {
+          u.chargeCooldown = Math.max(u.chargeCooldown, 1.5);
+        }
         continue;
       }
 
@@ -616,7 +706,13 @@ export class GameEngine {
       if (target) {
         const d = dist(u.x, u.y, target.x, target.y);
         if (d <= u.range + target.radius) {
+          u.lockedTargetId = target.id;
+          u.lockedTargetKind = target.kind;
           u.facing = Math.atan2(target.y - u.y, target.x - u.x);
+          if (!u.charging && u.chargeTime > 0) {
+            u.chargeTimer = 0;
+            u.chargeProgress = 0;
+          }
           if (u.attackCooldown <= 0) {
             this.performUnitAttack(u, target);
             u.attackCooldown = u.attackInterval;
@@ -629,12 +725,14 @@ export class GameEngine {
           this.moveUnitToward(u, target.x, target.y, dt);
         }
       } else if (u.moveSpeed > 0) {
+        u.lockedTargetId = undefined;
+        u.lockedTargetKind = undefined;
         const fallback = this.getDefaultLaneObjective(u);
         this.moveUnitToward(u, fallback.x, fallback.y, dt);
       }
     }
 
-    // Soft separation between mobile units
+    // Soft separation between mobile units (handles exact zero-distance overlap too)
     for (let i = 0; i < this.units.length; i++) {
       const a = this.units[i];
       if (a.hp <= 0 || a.deployTimer > 0 || a.layer === 'building') continue;
@@ -646,10 +744,20 @@ export class GameEngine {
         const dy = b.y - a.y;
         const minD = a.radius + b.radius;
         const d = Math.hypot(dx, dy);
-        if (d > 0.001 && d < minD) {
-          const push = (minD - d) * 0.35;
-          const nx = dx / d;
-          const ny = dy / d;
+        if (d < minD) {
+          let nx: number;
+          let ny: number;
+          let push: number;
+          if (d > 0.001) {
+            nx = dx / d;
+            ny = dy / d;
+            push = (minD - d) * 0.35;
+          } else {
+            const angle = ((i * 7 + j * 13) % 12) * (Math.PI / 6);
+            nx = Math.cos(angle);
+            ny = Math.sin(angle);
+            push = minD * 0.35;
+          }
           a.x -= nx * push;
           a.y -= ny * push;
           b.x += nx * push;
@@ -682,11 +790,31 @@ export class GameEngine {
     let navX = destX;
     let navY = destY;
 
-    // Ground units must cross via bridges
+    // Ground units must cross via bridges (covers bank edges >= / <= AND while mid-bridge)
     if (u.layer === 'ground') {
-      const fromBottomToTop = u.y > RIVER_MAX_Y && destY < RIVER_MIN_Y;
-      const fromTopToBottom = u.y < RIVER_MIN_Y && destY > RIVER_MAX_Y;
-      if (fromBottomToTop || fromTopToBottom) {
+      const onBridgeBand = u.y > RIVER_MIN_Y + 0.02 && u.y < RIVER_MAX_Y - 0.02;
+      const fromBottomToTop = u.y >= RIVER_MAX_Y - 0.02 && destY < RIVER_MAX_Y - 0.02;
+      const fromTopToBottom = u.y <= RIVER_MIN_Y + 0.02 && destY > RIVER_MIN_Y + 0.02;
+
+      if (onBridgeBand) {
+        const bx = nearestBridgeX(u.x);
+        if (destY < RIVER_MIN_Y) {
+          navX = bx;
+          navY = RIVER_MIN_Y - 0.45;
+        } else if (destY > RIVER_MAX_Y) {
+          navX = bx;
+          navY = RIVER_MAX_Y + 0.45;
+        } else {
+          const destBx = nearestBridgeX(destX);
+          if (Math.abs(destBx - bx) < 0.1 && isOnBridgeX(destX)) {
+            navX = Math.max(bx - 1.1, Math.min(bx + 1.1, destX));
+            navY = destY;
+          } else {
+            navX = bx;
+            navY = u.owner === 0 ? RIVER_MIN_Y - 0.45 : RIVER_MAX_Y + 0.45;
+          }
+        }
+      } else if (fromBottomToTop || fromTopToBottom) {
         const bx = nearestBridgeX(u.x);
         if (Math.abs(u.x - bx) > 1.05) {
           navX = bx;
@@ -703,10 +831,10 @@ export class GameEngine {
     const d = Math.hypot(dx, dy);
     if (d < 0.001) return;
 
-    // Charger buildup (time-based or enemy-half sprint trigger)
+    // Charger buildup (time-based or one-shot enemy-half sprint trigger)
     if (u.chargeOnEnemyHalf) {
       const inEnemyHalf = u.owner === 0 ? u.y < RIVER_MIN_Y : u.y > RIVER_MAX_Y;
-      if (inEnemyHalf && u.slowTimer <= 0) {
+      if (inEnemyHalf && !u.chargeConsumed && u.chargeCooldown <= 0 && u.slowTimer <= 0) {
         u.charging = true;
         u.chargeProgress = 1;
       } else {
@@ -734,7 +862,7 @@ export class GameEngine {
 
     if (u.chargeOnEnemyHalf) {
       const inEnemyHalfAfter = u.owner === 0 ? u.y < RIVER_MIN_Y : u.y > RIVER_MAX_Y;
-      if (inEnemyHalfAfter && u.slowTimer <= 0) {
+      if (inEnemyHalfAfter && !u.chargeConsumed && u.chargeCooldown <= 0 && u.slowTimer <= 0) {
         u.charging = true;
         u.chargeProgress = 1;
       }
@@ -747,13 +875,25 @@ export class GameEngine {
 
     if (u.layer === 'ground' && !isOnBridgeX(u.x)) {
       if (u.y > RIVER_MIN_Y && u.y < RIVER_MAX_Y) {
-        const distTop = Math.abs(u.y - RIVER_MIN_Y);
-        const distBot = Math.abs(RIVER_MAX_Y - u.y);
-        u.y = distTop < distBot ? RIVER_MIN_Y : RIVER_MAX_Y;
+        let snappedToBridge = false;
+        if (u.y > RIVER_MIN_Y + 0.2 && u.y < RIVER_MAX_Y - 0.2) {
+          for (const b of BRIDGES) {
+            if (u.x >= b.xMin - 0.65 && u.x <= b.xMax + 0.65) {
+              u.x = Math.max(b.xMin + 0.05, Math.min(b.xMax - 0.05, u.x));
+              snappedToBridge = true;
+              break;
+            }
+          }
+        }
+        if (!snappedToBridge) {
+          const distTop = Math.abs(u.y - RIVER_MIN_Y);
+          const distBot = Math.abs(RIVER_MAX_Y - u.y);
+          u.y = distTop < distBot ? RIVER_MIN_Y : RIVER_MAX_Y;
+        }
       }
     }
 
-    // Keep units from overlapping intact towers
+    // Keep units from overlapping intact towers (including exact zero-distance overlaps)
     for (const t of this.towers) {
       if (t.destroyed) continue;
       if (u.layer === 'air') continue;
@@ -761,11 +901,19 @@ export class GameEngine {
       const dy = u.y - t.y;
       const minD = u.radius + t.radius * 0.9;
       const d = Math.hypot(dx, dy);
-      if (d > 0.001 && d < minD) {
-        u.x = t.x + (dx / d) * minD;
-        u.y = t.y + (dy / d) * minD;
+      if (d < minD) {
+        if (d > 0.001) {
+          u.x = t.x + (dx / d) * minD;
+          u.y = t.y + (dy / d) * minD;
+        } else {
+          const dirY = u.owner === 0 ? -1 : 1;
+          u.y = t.y + dirY * minD;
+        }
       }
     }
+
+    u.x = Math.max(u.radius + 0.25, Math.min(ARENA_WIDTH - u.radius - 0.25, u.x));
+    u.y = Math.max(0.9, Math.min(ARENA_HEIGHT - 0.9, u.y));
   }
 
   private canTargetLayer(mode: TargetMode, layer: LayerType): boolean {
@@ -779,12 +927,62 @@ export class GameEngine {
   ): { kind: 'unit' | 'tower' | 'trap'; id: string; x: number; y: number; radius: number } | null {
     const enemySide: Side = u.owner === 0 ? 1 : 0;
 
-    // 1. Detector units can disarm revealed enemy traps within detectRadius/range
+    // 0. Keep sticky lock on current engaged target while still alive and in attack range
+    if (u.lockedTargetId && u.lockedTargetKind) {
+      if (u.lockedTargetKind === 'trap' && u.tags.includes('detector')) {
+        const tr = this.traps.find(
+          (x) =>
+            x.id === u.lockedTargetId &&
+            x.owner === enemySide &&
+            x.revealed &&
+            x.hp > 0 &&
+            x.charges > 0
+        );
+        if (tr && dist(u.x, u.y, tr.x, tr.y) <= (u.detectRadius ?? u.range)) {
+          return { kind: 'trap', id: tr.id, x: tr.x, y: tr.y, radius: 0.45 };
+        }
+      } else if (u.lockedTargetKind === 'unit') {
+        const locked = this.units.find(
+          (x) =>
+            x.id === u.lockedTargetId &&
+            x.owner === enemySide &&
+            x.hp > 0 &&
+            x.deployTimer <= 0 &&
+            this.canTargetLayer(u.targets, x.layer)
+        );
+        if (locked && dist(u.x, u.y, locked.x, locked.y) <= u.range + locked.radius + 0.15) {
+          return {
+            kind: 'unit',
+            id: locked.id,
+            x: locked.x,
+            y: locked.y,
+            radius: locked.radius
+          };
+        }
+      } else if (u.lockedTargetKind === 'tower') {
+        const locked = this.towers.find(
+          (t) => t.id === u.lockedTargetId && t.owner === enemySide && !t.destroyed
+        );
+        if (locked && dist(u.x, u.y, locked.x, locked.y) <= u.range + locked.radius + 0.15) {
+          return {
+            kind: 'tower',
+            id: locked.id,
+            x: locked.x,
+            y: locked.y,
+            radius: locked.radius
+          };
+        }
+      }
+      u.lockedTargetId = undefined;
+      u.lockedTargetKind = undefined;
+    }
+
+    // 1. Detector units can disarm revealed active enemy traps within detectRadius/range
     if (u.tags.includes('detector')) {
       let bestTrap: { kind: 'trap'; id: string; x: number; y: number; radius: number } | null = null;
       let bestTrapDist = Infinity;
       for (const tr of this.traps) {
-        if (tr.owner !== enemySide || !tr.revealed || tr.hp <= 0) continue;
+        if (tr.owner !== enemySide || !tr.revealed || tr.hp <= 0 || tr.charges <= 0) continue;
         const d = dist(u.x, u.y, tr.x, tr.y);
         if (d <= (u.detectRadius ?? u.range) && d < bestTrapDist) {
           bestTrapDist = d;
@@ -888,11 +1086,17 @@ export class GameEngine {
       u.charging = false;
       u.chargeTimer = 0;
       u.chargeProgress = 0;
+      if (u.chargeOnEnemyHalf) {
+        u.chargeConsumed = true;
+      }
       this.emitVfx('callout', target.x, target.y - 0.6, {
         text: '冲锋重击!',
         color: '#f472b6',
         ttl: 0.9
       });
+    } else if (u.chargeTime > 0) {
+      u.chargeTimer = 0;
+      u.chargeProgress = 0;
     }
 
     let empBonus = false;
@@ -970,26 +1174,53 @@ export class GameEngine {
       if (t.destroyed || !t.awake) {
         t.targetX = undefined;
         t.targetY = undefined;
+        t.lockedTargetId = undefined;
         continue;
       }
       if (t.attackAnim > 0) t.attackAnim = Math.max(0, t.attackAnim - dt);
-      if (t.attackCooldown > 0) t.attackCooldown = Math.max(0, t.attackCooldown - dt);
       if (t.stunTimer > 0) {
         t.stunTimer = Math.max(0, t.stunTimer - dt);
+        t.lockedTargetId = undefined;
         continue;
       }
+      if (t.attackCooldown > 0) t.attackCooldown = Math.max(0, t.attackCooldown - dt);
 
       const enemySide: Side = t.owner === 0 ? 1 : 0;
       let target: InternalUnit | null = null;
       let bestDist = Infinity;
 
-      for (const u of this.units) {
-        if (u.owner !== enemySide || u.hp <= 0 || u.deployTimer > 0) continue;
-        const d = dist(t.x, t.y, u.x, u.y);
-        if (d <= t.range + u.radius && d < bestDist) {
-          bestDist = d;
-          target = u;
+      // Sticky target lock: stay on current target until it dies, leaves range, or tower is stunned
+      if (t.lockedTargetId) {
+        const locked = this.units.find(
+          (u) =>
+            u.id === t.lockedTargetId &&
+            u.owner === enemySide &&
+            u.hp > 0 &&
+            u.deployTimer <= 0
+        );
+        if (locked) {
+          const ld = dist(t.x, t.y, locked.x, locked.y);
+          if (ld <= t.range + locked.radius) {
+            target = locked;
+            bestDist = ld;
+          } else {
+            t.lockedTargetId = undefined;
+          }
+        } else {
+          t.lockedTargetId = undefined;
         }
+      }
+
+      if (!target) {
+        for (const u of this.units) {
+          if (u.owner !== enemySide || u.hp <= 0 || u.deployTimer > 0) continue;
+          const d = dist(t.x, t.y, u.x, u.y);
+          if (d <= t.range + u.radius && d < bestDist) {
+            bestDist = d;
+            target = u;
+          }
+        }
+        t.lockedTargetId = target?.id;
       }
 
       if (target) {
@@ -1030,7 +1261,10 @@ export class GameEngine {
 
   private updateTraps(dt: number): void {
     for (const tr of this.traps) {
-      if (tr.hp <= 0 || tr.charges <= 0) continue;
+      if (tr.hp <= 0) continue;
+
+      if (tr.triggeredFlash > 0) tr.triggeredFlash = Math.max(0, tr.triggeredFlash - dt);
+      if (tr.charges <= 0) continue;
 
       tr.lifeTimer -= dt;
       if (tr.lifeTimer <= 0) {
@@ -1040,17 +1274,17 @@ export class GameEngine {
 
       if (tr.armTimer > 0) tr.armTimer = Math.max(0, tr.armTimer - dt);
       if (tr.rearmTimer > 0) tr.rearmTimer = Math.max(0, tr.rearmTimer - dt);
-      if (tr.triggeredFlash > 0) tr.triggeredFlash = Math.max(0, tr.triggeredFlash - dt);
 
       const enemySide: Side = tr.owner === 0 ? 1 : 0;
 
-      // Anti-stealth radar reveal by enemy detectors (e.g. club_drone)
+      // Anti-stealth radar reveal by non-stunned enemy detectors (e.g. club_drone)
       if (!tr.revealed) {
         const detector = this.units.find(
           (u) =>
             u.owner === enemySide &&
             u.hp > 0 &&
             u.deployTimer <= 0 &&
+            u.stunTimer <= 0 &&
             u.tags.includes('detector') &&
             dist(u.x, u.y, tr.x, tr.y) <= (u.detectRadius ?? 4.5)
         );
@@ -1132,8 +1366,9 @@ export class GameEngine {
           });
         }
 
+        // Keep trap briefly when final charge triggers so clients render triggeredFlash
         if (tr.charges <= 0) {
-          tr.hp = 0;
+          tr.charges = 0;
         }
       }
     }
@@ -1171,8 +1406,8 @@ export class GameEngine {
       if (p.spellCardId === 'emp_pulse') {
         this.detonateEmpPulse(p);
       } else if (p.targetKind && p.targetId) {
-        this.applyDamage(p.targetKind, p.targetId, p.damage);
-        if (p.empBonus) {
+        const applied = this.applyDamage(p.targetKind, p.targetId, p.damage);
+        if (applied && p.empBonus) {
           this.emitVfx('callout', p.targetX, p.targetY - 0.6, {
             text: '电磁克制!',
             color: '#38bdf8',
@@ -1252,13 +1487,21 @@ export class GameEngine {
     }
   }
 
-  private applyDamage(kind: 'unit' | 'tower' | 'trap', id: string, dmg: number): void {
+  private applyDamage(kind: 'unit' | 'tower' | 'trap', id: string, dmg: number): boolean {
     if (kind === 'unit') {
       const u = this.units.find((x) => x.id === id);
-      if (u && u.hp > 0) u.hp -= dmg;
+      if (u && u.hp > 0) {
+        u.hp -= dmg;
+        return true;
+      }
+      return false;
     } else if (kind === 'tower') {
       const t = this.towers.find((x) => x.id === id);
-      if (t && !t.destroyed) t.hp -= dmg;
+      if (t && !t.destroyed) {
+        t.hp -= dmg;
+        return true;
+      }
+      return false;
     } else if (kind === 'trap') {
       const tr = this.traps.find((x) => x.id === id);
       if (tr && tr.hp > 0) {
@@ -1270,21 +1513,24 @@ export class GameEngine {
             ttl: 1.15
           });
         }
+        return true;
       }
+      return false;
     }
+    return false;
   }
 
   private cleanupAndCheckEnd(dt: number): void {
     this.units = this.units.filter((u) => u.hp > 0);
-    this.traps = this.traps.filter((tr) => tr.hp > 0 && tr.charges > 0);
+    this.traps = this.traps.filter((tr) => tr.hp > 0 && (tr.charges > 0 || tr.triggeredFlash > 0));
 
     for (const v of this.vfx) {
       v.ttl -= dt;
     }
     this.vfx = this.vfx.filter((v) => v.ttl > 0);
 
-    let kingDestroyedBy: Side | null = null;
-    let towerFellInOvertimeBy: Side | null = null;
+    const kingsDestroyedBy = new Set<Side>();
+    const towerFellInOvertimeBy = new Set<Side>();
 
     for (const t of this.towers) {
       if (!t.destroyed && t.hp <= 0) {
@@ -1298,21 +1544,30 @@ export class GameEngine {
         });
         if (t.role === 'king') {
           this.crowns[attacker] = 3;
-          kingDestroyedBy = attacker;
+          kingsDestroyedBy.add(attacker);
         } else {
           this.crowns[attacker] = Math.min(3, this.crowns[attacker] + 1);
-          towerFellInOvertimeBy = attacker;
+          towerFellInOvertimeBy.add(attacker);
         }
       }
     }
 
-    if (kingDestroyedBy !== null) {
-      this.finishMatch(kingDestroyedBy, '摧毁敌方国王塔，完美胜利！');
+    if (kingsDestroyedBy.size === 2) {
+      this.finishMatch('draw', '双方同时摧毁国王塔，本局平局！');
+      return;
+    }
+    if (kingsDestroyedBy.size === 1) {
+      const [winner] = kingsDestroyedBy;
+      this.finishMatch(winner, '摧毁敌方国王塔，完美胜利！');
       return;
     }
 
-    if (this.phase === 'overtime' && towerFellInOvertimeBy !== null) {
-      this.finishMatch(towerFellInOvertimeBy, '加时赛率先破塔，突然死亡获胜！');
+    if (this.phase === 'overtime' && towerFellInOvertimeBy.size > 0) {
+      if (this.crowns[0] !== this.crowns[1]) {
+        const winner: Side = this.crowns[0] > this.crowns[1] ? 0 : 1;
+        this.finishMatch(winner, '加时赛率先破塔，突然死亡获胜！');
+      }
+      // If both sides destroyed a princess tower on the exact same tick and crowns stay tied, keep playing!
     }
   }
 
@@ -1358,17 +1613,17 @@ export class GameEngine {
       owner: t.owner,
       role: t.role,
       name: t.name,
-      x: t.x,
-      y: t.y,
+      x: round2(t.x),
+      y: round2(t.y),
       hp: Math.max(0, Math.round(t.hp)),
       maxHp: t.maxHp,
       radius: t.radius,
       range: t.range,
       awake: t.awake,
       destroyed: t.destroyed,
-      attackAnim: t.attackAnim,
-      targetX: t.targetX,
-      targetY: t.targetY
+      attackAnim: round3(t.attackAnim),
+      targetX: t.targetX !== undefined ? round2(t.targetX) : undefined,
+      targetY: t.targetY !== undefined ? round2(t.targetY) : undefined
     }));
 
     const units: UnitSnapshot[] = this.units.map((u) => ({
@@ -1377,23 +1632,23 @@ export class GameEngine {
       kind: u.kind,
       name: u.name,
       layer: u.layer,
-      x: u.x,
-      y: u.y,
+      x: round2(u.x),
+      y: round2(u.y),
       hp: Math.max(0, Math.round(u.hp)),
       maxHp: u.maxHp,
       radius: u.radius,
-      facing: u.facing,
+      facing: round3(u.facing),
       charging: u.charging,
-      chargeProgress: u.chargeProgress,
-      attackAnim: u.attackAnim,
-      bitePhase: u.bitePhase,
-      dancePhase: u.dancePhase,
-      slowTimer: u.slowTimer,
-      stunTimer: u.stunTimer,
-      deployTimer: u.deployTimer,
+      chargeProgress: round3(u.chargeProgress),
+      attackAnim: round3(u.attackAnim),
+      bitePhase: round2(u.bitePhase),
+      dancePhase: round2(u.dancePhase),
+      slowTimer: round2(u.slowTimer),
+      stunTimer: round2(u.stunTimer),
+      deployTimer: round2(u.deployTimer),
       maxDeployTime: u.maxDeployTime,
-      summonTimer: u.summonTimer,
-      tags: u.tags,
+      summonTimer: round2(u.summonTimer),
+      tags: [...u.tags],
       detectRadius: u.detectRadius
     }));
 
@@ -1404,45 +1659,50 @@ export class GameEngine {
         id: tr.id,
         owner: tr.owner,
         cardId: tr.cardId,
-        x: tr.x,
-        y: tr.y,
+        x: round2(tr.x),
+        y: round2(tr.y),
         revealed: tr.revealed,
         charges: tr.charges,
         maxCharges: tr.maxCharges,
-        armTimer: tr.armTimer,
-        lifeTimer: tr.lifeTimer,
+        armTimer: round2(tr.armTimer),
+        lifeTimer: round2(tr.lifeTimer),
         maxLife: tr.maxLife,
         triggerRadius: tr.triggerRadius,
         damageRadius: tr.damageRadius,
-        triggeredFlash: tr.triggeredFlash
+        triggeredFlash: round2(tr.triggeredFlash)
       }));
 
     const projectiles: ProjectileSnapshot[] = this.projectiles.map((p) => ({
       id: p.id,
       owner: p.owner,
       style: p.style,
-      x: p.x,
-      y: p.y,
-      targetX: p.targetX,
-      targetY: p.targetY,
-      progress: p.duration > 0 ? Math.min(1, p.elapsed / p.duration) : 1,
+      x: round2(p.x),
+      y: round2(p.y),
+      targetX: round2(p.targetX),
+      targetY: round2(p.targetY),
+      progress: round3(p.duration > 0 ? Math.min(1, p.elapsed / p.duration) : 1),
       radius: p.spellCardId === 'emp_pulse' ? CARD_DEFS.emp_pulse.spell?.radius : undefined
     }));
 
-    const vfx = this.vfx.filter(
-      (v) => v.visibleTo === undefined || v.visibleTo === viewerSide
-    );
+    const vfx: VfxEvent[] = this.vfx
+      .filter((v) => v.visibleTo === undefined || v.visibleTo === viewerSide)
+      .map((v) => ({
+        ...v,
+        x: round2(v.x),
+        y: round2(v.y),
+        ttl: round2(v.ttl)
+      }));
 
     const player = this.players[viewerSide];
     return {
       tick: this.tick,
-      timeRemaining,
-      elapsed: this.elapsed,
+      timeRemaining: round2(timeRemaining),
+      elapsed: round2(this.elapsed),
       phase: this.phase,
       doubleElixir: this.doubleElixir,
       infiniteElixir: this.infiniteElixirSides.has(viewerSide),
       mySide: viewerSide,
-      elixir: Number(player.elixir.toFixed(2)),
+      elixir: floor2(player.elixir),
       maxElixir: MAX_ELIXIR,
       hand: [...player.hand],
       nextCard: player.queue[0] ?? player.hand[0],

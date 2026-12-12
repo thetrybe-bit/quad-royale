@@ -1,4 +1,11 @@
-import type { CardDef, Side, TowerRole, TowerSnapshot } from './types.js';
+import type {
+  CardDef,
+  Side,
+  TowerRole,
+  TowerSnapshot,
+  TrapSnapshot,
+  UnitSnapshot
+} from './types.js';
 
 export const ARENA_NAME = '1阶竞技场 · 摩登都市校园';
 export const KING_TOWER_NAME = '国王塔';
@@ -35,6 +42,8 @@ export const ELIXIR_REGEN_BASE = 1 / 2.8;
 export const ELIXIR_REGEN_DOUBLE = 1 / 1.4;
 
 export const MAX_UNITS_PER_SIDE = 50;
+export const MAX_TRAPS_PER_SIDE = 12;
+export const MAX_SPELLS_IN_FLIGHT_PER_SIDE = 12;
 
 export interface TowerTemplate {
   role: TowerRole;
@@ -116,12 +125,21 @@ export function nearestBridgeX(x: number): number {
   return best;
 }
 
+export interface DeployObstacles {
+  units?: ReadonlyArray<Pick<UnitSnapshot, 'layer' | 'x' | 'y' | 'radius' | 'hp'>>;
+  traps?: ReadonlyArray<Pick<TrapSnapshot, 'owner' | 'x' | 'y' | 'charges'> & { hp?: number }>;
+}
+
 export function isValidDeployPosition(
   side: Side,
   x: number,
   y: number,
   card: CardDef,
-  towers: Pick<TowerSnapshot, 'owner' | 'role' | 'x' | 'destroyed'>[]
+  towers: ReadonlyArray<
+    Pick<TowerSnapshot, 'owner' | 'role' | 'x' | 'destroyed'> &
+      Partial<Pick<TowerSnapshot, 'y' | 'radius'>>
+  >,
+  obstacles?: DeployObstacles
 ): { ok: boolean; reason?: string } {
   if (!Number.isFinite(x) || !Number.isFinite(y)) {
     return { ok: false, reason: '无效落点坐标' };
@@ -150,25 +168,61 @@ export function isValidDeployPosition(
     (t) => t.destroyed && t.x > ARENA_WIDTH / 2 && t.role !== 'king'
   );
 
-  // Own half check
+  // Own half / pocket check
+  let inValidZone = false;
   if (side === 0) {
     if (y >= RIVER_MAX_Y + 0.2) {
-      return { ok: true };
+      inValidZone = true;
+    } else if (y >= 9.0 && y <= RIVER_MIN_Y - 0.2) {
+      if ((leftDestroyed && x <= ARENA_WIDTH / 2) || (rightDestroyed && x >= ARENA_WIDTH / 2)) {
+        inValidZone = true;
+      }
     }
-    // Pocket deploy on enemy side when enemy princess tower is destroyed
-    if (y >= 9.0 && y <= RIVER_MIN_Y - 0.2) {
-      if (leftDestroyed && x <= ARENA_WIDTH / 2) return { ok: true };
-      if (rightDestroyed && x >= ARENA_WIDTH / 2) return { ok: true };
-    }
-    return { ok: false, reason: '只能部署在己方半场（推掉副塔后可压境）' };
   } else {
     if (y <= RIVER_MIN_Y - 0.2) {
-      return { ok: true };
+      inValidZone = true;
+    } else if (y >= RIVER_MAX_Y + 0.2 && y <= 23.0) {
+      if ((leftDestroyed && x <= ARENA_WIDTH / 2) || (rightDestroyed && x >= ARENA_WIDTH / 2)) {
+        inValidZone = true;
+      }
     }
-    if (y >= RIVER_MAX_Y + 0.2 && y <= 23.0) {
-      if (leftDestroyed && x <= ARENA_WIDTH / 2) return { ok: true };
-      if (rightDestroyed && x >= ARENA_WIDTH / 2) return { ok: true };
-    }
+  }
+
+  if (!inValidZone) {
     return { ok: false, reason: '只能部署在己方半场（推掉副塔后可压境）' };
   }
+
+  // Static placements (buildings & traps) must not overlap intact towers or stack on each other
+  if (card.kind === 'building' || card.kind === 'trap') {
+    const itemRadius = card.kind === 'building' ? (card.unit?.radius ?? 0.85) : 0.65;
+    for (const t of towers) {
+      if (t.destroyed || typeof t.y !== 'number') continue;
+      const towerRadius = t.radius ?? (t.role === 'king' ? 1.55 : 1.2);
+      if (Math.hypot(x - t.x, y - t.y) < towerRadius + itemRadius * 0.85) {
+        return { ok: false, reason: '不能与防御塔重叠部署' };
+      }
+    }
+
+    if (card.kind === 'building' && obstacles?.units) {
+      const buildingRadius = card.unit?.radius ?? 0.85;
+      for (const u of obstacles.units) {
+        if (u.layer !== 'building' || u.hp <= 0) continue;
+        if (Math.hypot(x - u.x, y - u.y) < u.radius + buildingRadius - 0.05) {
+          return { ok: false, reason: '不能与其他建筑重叠部署' };
+        }
+      }
+    }
+
+    // Only check friendly traps so unrevealed enemy traps can never be probed via deploy rejection
+    if (card.kind === 'trap' && obstacles?.traps) {
+      for (const tr of obstacles.traps) {
+        if (tr.owner !== side || tr.charges <= 0 || (tr.hp !== undefined && tr.hp <= 0)) continue;
+        if (Math.hypot(x - tr.x, y - tr.y) < 1.2) {
+          return { ok: false, reason: '不能在己方陷阱上重复叠加部署' };
+        }
+      }
+    }
+  }
+
+  return { ok: true };
 }
