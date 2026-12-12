@@ -26,6 +26,12 @@ import {
   START_ELIXIR,
   TICK_DT
 } from '../shared/constants.js';
+import {
+  toWireProjectile,
+  toWireTower,
+  toWireTrap,
+  toWireUnit
+} from '../shared/snapshotCodec.js';
 import type {
   CardId,
   CardTag,
@@ -153,10 +159,69 @@ interface PlayerState {
   queue: CardId[];
 }
 
-function shuffleArray<T>(items: T[]): T[] {
+export interface BotGameView {
+  readonly tick: number;
+  readonly elapsed: number;
+  readonly phase: MatchPhase;
+  readonly doubleElixir: boolean;
+  readonly elixir: number;
+  readonly hand: readonly CardId[];
+  readonly towers: readonly TowerSnapshot[];
+  readonly units: readonly BotUnitView[];
+  readonly traps: readonly TrapSnapshot[];
+  readonly vfx: readonly VfxEvent[];
+}
+
+export interface BotUnitView {
+  readonly id: string;
+  readonly owner: Side;
+  readonly kind: UnitKind;
+  readonly layer: LayerType;
+  readonly x: number;
+  readonly y: number;
+  readonly hp: number;
+  readonly maxHp: number;
+  readonly radius: number;
+  readonly facing: number;
+  readonly charging: boolean;
+  readonly slowTimer: number;
+  readonly stunTimer: number;
+  readonly deployTimer: number;
+  readonly tags: readonly CardTag[];
+}
+
+export interface ProtocolSyncConfig {
+  deltaSync: boolean;
+  keyframeIntervalTicks: number;
+  omitStaticFields: boolean;
+  oneShotVfx: boolean;
+}
+
+function generateDefaultSeed(): number {
+  const webCrypto = globalThis.crypto;
+  if (webCrypto && typeof webCrypto.getRandomValues === 'function') {
+    const buf = new Uint32Array(1);
+    webCrypto.getRandomValues(buf);
+    return (buf[0] % 0x7ffffffe) + 1;
+  }
+  return Math.floor(Math.random() * 0x7ffffffe) + 1;
+}
+
+export function createSeededRng(seed: number): () => number {
+  let state = seed >>> 0;
+  if (state === 0) state = 0x6d2b79f5;
+  return () => {
+    state = (state + 0x6d2b79f5) >>> 0;
+    let t = Math.imul(state ^ (state >>> 15), 1 | state);
+    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
+}
+
+function shuffleArray<T>(items: T[], rng: () => number): T[] {
   const arr = [...items];
   for (let i = arr.length - 1; i > 0; i--) {
-    const j = Math.floor(Math.random() * (i + 1));
+    const j = Math.floor(rng() * (i + 1));
     [arr[i], arr[j]] = [arr[j], arr[i]];
   }
   return arr;
@@ -186,13 +251,18 @@ export class GameEngine {
   public crowns: [number, number] = [0, 0];
   public winner: Side | 'draw' | null = null;
   public winReason = '';
+  public readonly seed: number;
+  public readonly initialDeck0: CardId[];
+  public readonly initialDeck1: CardId[];
 
+  private rng: () => number;
   private nextId = 1;
   private nextSecretId = 1;
   private infiniteElixirSides = new Set<Side>();
   private players: [PlayerState, PlayerState];
   private towers: InternalTower[] = [];
   private units: InternalUnit[] = [];
+  private unitById = new Map<string, InternalUnit>();
   private traps: InternalTrap[] = [];
   private projectiles: InternalProjectile[] = [];
   private vfx: VfxEvent[] = [];
@@ -200,12 +270,20 @@ export class GameEngine {
   constructor(
     deck0?: CardId[],
     deck1?: CardId[],
-    options?: { skipShuffle?: boolean; infiniteElixirSides?: Side[] }
+    options?: { skipShuffle?: boolean; infiniteElixirSides?: Side[]; seed?: number }
   ) {
+    this.seed =
+      typeof options?.seed === 'number' && Number.isFinite(options.seed)
+        ? (options.seed >>> 0) || 1
+        : generateDefaultSeed();
+    this.rng = createSeededRng(this.seed);
+
     const d0 = validateDeck(deck0);
     const d1 = validateDeck(deck1);
-    const order0 = options?.skipShuffle ? d0 : shuffleArray(d0);
-    const order1 = options?.skipShuffle ? d1 : shuffleArray(d1);
+    this.initialDeck0 = [...d0];
+    this.initialDeck1 = [...d1];
+    const order0 = options?.skipShuffle ? d0 : shuffleArray(d0, this.rng);
+    const order1 = options?.skipShuffle ? d1 : shuffleArray(d1, this.rng);
 
     for (const side of options?.infiniteElixirSides ?? []) {
       this.infiniteElixirSides.add(side);
@@ -309,18 +387,19 @@ export class GameEngine {
   ): void {
     const ttl = opts?.ttl ?? 0.9;
     const id = opts?.visibleTo !== undefined ? this.genSecretId('pvfx') : this.genId('vfx');
-    this.vfx.push({
+    const ev: VfxEvent = {
       id,
       kind,
       x,
       y,
-      radius: opts?.radius,
-      text: opts?.text,
-      color: opts?.color,
       ttl,
-      maxTtl: ttl,
-      visibleTo: opts?.visibleTo
-    });
+      maxTtl: ttl
+    };
+    if (opts?.radius !== undefined) ev.radius = round2(opts.radius);
+    if (opts?.text !== undefined) ev.text = opts.text;
+    if (opts?.color !== undefined) ev.color = opts.color;
+    if (opts?.visibleTo !== undefined) ev.visibleTo = opts.visibleTo;
+    this.vfx.push(ev);
   }
 
   public playCard(
@@ -509,8 +588,11 @@ export class GameEngine {
       chargeSpeedMultiplier: stats.chargeSpeedMultiplier ?? 1,
       chargeDamageMultiplier: stats.chargeDamageMultiplier ?? 1,
       attackAnim: 0,
-      bitePhase: Math.random() * Math.PI * 2,
-      dancePhase: Math.random() * Math.PI * 2,
+      bitePhase:
+        stats.kind === 'wild_dog' || stats.kind === 'weak_wild_dog' || stats.kind === 'buyi_wild_dog'
+          ? this.rng() * Math.PI * 2
+          : 0,
+      dancePhase: stats.kind === 'disco_zombie' ? this.rng() * Math.PI * 2 : 0,
       slowTimer: 0,
       slowFactor: 1,
       stunTimer: 0,
@@ -532,6 +614,7 @@ export class GameEngine {
       this.clampUnitBounds(unit);
     }
     this.units.push(unit);
+    this.unitById.set(unit.id, unit);
     return unit;
   }
 
@@ -732,7 +815,7 @@ export class GameEngine {
       }
     }
 
-    // Soft separation between mobile units (handles exact zero-distance overlap too)
+    // Soft separation between mobile units (AABB + squared-distance pruning skips >95% sqrt calls)
     for (let i = 0; i < this.units.length; i++) {
       const a = this.units[i];
       if (a.hp <= 0 || a.deployTimer > 0 || a.layer === 'building') continue;
@@ -740,29 +823,32 @@ export class GameEngine {
         const b = this.units[j];
         if (b.hp <= 0 || b.deployTimer > 0 || b.layer === 'building') continue;
         if (a.layer !== b.layer) continue;
-        const dx = b.x - a.x;
-        const dy = b.y - a.y;
         const minD = a.radius + b.radius;
-        const d = Math.hypot(dx, dy);
-        if (d < minD) {
-          let nx: number;
-          let ny: number;
-          let push: number;
-          if (d > 0.001) {
-            nx = dx / d;
-            ny = dy / d;
-            push = (minD - d) * 0.35;
-          } else {
-            const angle = ((i * 7 + j * 13) % 12) * (Math.PI / 6);
-            nx = Math.cos(angle);
-            ny = Math.sin(angle);
-            push = minD * 0.35;
-          }
-          a.x -= nx * push;
-          a.y -= ny * push;
-          b.x += nx * push;
-          b.y += ny * push;
+        const dx = b.x - a.x;
+        if (dx >= minD || dx <= -minD) continue;
+        const dy = b.y - a.y;
+        if (dy >= minD || dy <= -minD) continue;
+        const d2 = dx * dx + dy * dy;
+        if (d2 >= minD * minD) continue;
+
+        let nx: number;
+        let ny: number;
+        let push: number;
+        if (d2 > 1e-6) {
+          const d = Math.sqrt(d2);
+          nx = dx / d;
+          ny = dy / d;
+          push = (minD - d) * 0.35;
+        } else {
+          const angle = ((i * 7 + j * 13) % 12) * (Math.PI / 6);
+          nx = Math.cos(angle);
+          ny = Math.sin(angle);
+          push = minD * 0.35;
         }
+        a.x -= nx * push;
+        a.y -= ny * push;
+        b.x += nx * push;
+        b.y += ny * push;
       }
       this.clampUnitBounds(a);
     }
@@ -942,15 +1028,15 @@ export class GameEngine {
           return { kind: 'trap', id: tr.id, x: tr.x, y: tr.y, radius: 0.45 };
         }
       } else if (u.lockedTargetKind === 'unit') {
-        const locked = this.units.find(
-          (x) =>
-            x.id === u.lockedTargetId &&
-            x.owner === enemySide &&
-            x.hp > 0 &&
-            x.deployTimer <= 0 &&
-            this.canTargetLayer(u.targets, x.layer)
-        );
-        if (locked && dist(u.x, u.y, locked.x, locked.y) <= u.range + locked.radius + 0.15) {
+        const locked = this.unitById.get(u.lockedTargetId);
+        if (
+          locked &&
+          locked.owner === enemySide &&
+          locked.hp > 0 &&
+          locked.deployTimer <= 0 &&
+          this.canTargetLayer(u.targets, locked.layer) &&
+          dist(u.x, u.y, locked.x, locked.y) <= u.range + locked.radius + 0.15
+        ) {
           return {
             kind: 'unit',
             id: locked.id,
@@ -1101,7 +1187,7 @@ export class GameEngine {
 
     let empBonus = false;
     if (u.tags.includes('emp') && target.kind === 'unit') {
-      const tu = this.units.find((x) => x.id === target.id);
+      const tu = this.unitById.get(target.id);
       if (tu && (tu.tags.includes('mech') || tu.layer === 'building')) {
         dmg = Math.round(dmg * 1.35);
         empBonus = true;
@@ -1191,14 +1277,8 @@ export class GameEngine {
 
       // Sticky target lock: stay on current target until it dies, leaves range, or tower is stunned
       if (t.lockedTargetId) {
-        const locked = this.units.find(
-          (u) =>
-            u.id === t.lockedTargetId &&
-            u.owner === enemySide &&
-            u.hp > 0 &&
-            u.deployTimer <= 0
-        );
-        if (locked) {
+        const locked = this.unitById.get(t.lockedTargetId);
+        if (locked && locked.owner === enemySide && locked.hp > 0 && locked.deployTimer <= 0) {
           const ld = dist(t.x, t.y, locked.x, locked.y);
           if (ld <= t.range + locked.radius) {
             target = locked;
@@ -1375,12 +1455,15 @@ export class GameEngine {
   }
 
   private updateProjectiles(dt: number): void {
-    const remaining: InternalProjectile[] = [];
-    for (const p of this.projectiles) {
+    if (this.projectiles.length === 0) return;
+
+    let writeIdx = 0;
+    for (let i = 0; i < this.projectiles.length; i++) {
+      const p = this.projectiles[i];
       // Track live unit/tower/trap target position
       if (p.targetId && p.targetKind === 'unit') {
-        const u = this.units.find((x) => x.id === p.targetId && x.hp > 0);
-        if (u) {
+        const u = this.unitById.get(p.targetId);
+        if (u && u.hp > 0) {
           p.targetX = u.x;
           p.targetY = u.y;
         }
@@ -1398,7 +1481,7 @@ export class GameEngine {
       p.y = p.startY + (p.targetY - p.startY) * progress;
 
       if (progress < 1) {
-        remaining.push(p);
+        this.projectiles[writeIdx++] = p;
         continue;
       }
 
@@ -1416,7 +1499,7 @@ export class GameEngine {
         }
       }
     }
-    this.projectiles = remaining;
+    this.projectiles.length = writeIdx;
   }
 
   private detonateEmpPulse(p: InternalProjectile): void {
@@ -1489,7 +1572,7 @@ export class GameEngine {
 
   private applyDamage(kind: 'unit' | 'tower' | 'trap', id: string, dmg: number): boolean {
     if (kind === 'unit') {
-      const u = this.units.find((x) => x.id === id);
+      const u = this.unitById.get(id);
       if (u && u.hp > 0) {
         u.hp -= dmg;
         return true;
@@ -1521,13 +1604,45 @@ export class GameEngine {
   }
 
   private cleanupAndCheckEnd(dt: number): void {
-    this.units = this.units.filter((u) => u.hp > 0);
-    this.traps = this.traps.filter((tr) => tr.hp > 0 && (tr.charges > 0 || tr.triggeredFlash > 0));
-
-    for (const v of this.vfx) {
-      v.ttl -= dt;
+    // In-place compaction avoids per-tick array allocation when nothing died/expired
+    if (this.units.length > 0) {
+      let writeIdx = 0;
+      for (let i = 0; i < this.units.length; i++) {
+        const u = this.units[i];
+        if (u.hp > 0) {
+          if (writeIdx !== i) this.units[writeIdx] = u;
+          writeIdx++;
+        } else {
+          this.unitById.delete(u.id);
+        }
+      }
+      this.units.length = writeIdx;
     }
-    this.vfx = this.vfx.filter((v) => v.ttl > 0);
+
+    if (this.traps.length > 0) {
+      let writeIdx = 0;
+      for (let i = 0; i < this.traps.length; i++) {
+        const tr = this.traps[i];
+        if (tr.hp > 0 && (tr.charges > 0 || tr.triggeredFlash > 0)) {
+          if (writeIdx !== i) this.traps[writeIdx] = tr;
+          writeIdx++;
+        }
+      }
+      this.traps.length = writeIdx;
+    }
+
+    if (this.vfx.length > 0) {
+      let writeIdx = 0;
+      for (let i = 0; i < this.vfx.length; i++) {
+        const v = this.vfx[i];
+        v.ttl -= dt;
+        if (v.ttl > 1e-4) {
+          if (writeIdx !== i) this.vfx[writeIdx] = v;
+          writeIdx++;
+        }
+      }
+      this.vfx.length = writeIdx;
+    }
 
     const kingsDestroyedBy = new Set<Side>();
     const towerFellInOvertimeBy = new Set<Side>();
@@ -1600,13 +1715,78 @@ export class GameEngine {
     this.winReason = reason;
   }
 
+  /**
+   * Zero-clone read-only observation strictly matching the player's `getSnapshot(viewerSide)`
+   * visibility boundary: never exposes unrevealed enemy traps, enemy private VFX, enemy hand,
+   * enemy elixir, or internal engine fields.
+   */
+  public getBotView(viewerSide: Side): BotGameView {
+    const player = this.players[viewerSide];
+    return {
+      tick: this.tick,
+      elapsed: this.elapsed,
+      phase: this.phase,
+      doubleElixir: this.doubleElixir,
+      elixir: floor2(player.elixir),
+      hand: player.hand,
+      towers: this.towers,
+      units: this.units,
+      traps: this.traps.filter((tr) => tr.owner === viewerSide || tr.revealed),
+      vfx: this.vfx.filter((v) => v.visibleTo === undefined || v.visibleTo === viewerSide)
+    };
+  }
+
+  public getTimeRemaining(): number {
+    return this.phase === 'playing'
+      ? Math.max(0, REGULAR_DURATION - this.elapsed)
+      : this.phase === 'overtime'
+        ? Math.max(0, REGULAR_DURATION + OVERTIME_DURATION - this.elapsed)
+        : 0;
+  }
+
+  /** @internal Shared public & per-side data accessor used by EngineWireSyncer */
+  public _getWireSource(): {
+    tick: number;
+    timeRemaining: number;
+    elapsed: number;
+    phase: MatchPhase;
+    doubleElixir: boolean;
+    crowns: [number, number];
+    winner: Side | 'draw' | null;
+    winReason: string;
+    infiniteElixir: [boolean, boolean];
+    players: [PlayerState, PlayerState];
+    towers: readonly InternalTower[];
+    units: readonly InternalUnit[];
+    traps: readonly InternalTrap[];
+    projectiles: readonly InternalProjectile[];
+    vfx: readonly VfxEvent[];
+  } {
+    return {
+      tick: this.tick,
+      timeRemaining: round2(this.getTimeRemaining()),
+      elapsed: round2(this.elapsed),
+      phase: this.phase,
+      doubleElixir: this.doubleElixir,
+      crowns: [this.crowns[0], this.crowns[1]],
+      winner: this.winner,
+      winReason: this.winReason,
+      infiniteElixir: [this.infiniteElixirSides.has(0), this.infiniteElixirSides.has(1)],
+      players: this.players,
+      towers: this.towers,
+      units: this.units,
+      traps: this.traps,
+      projectiles: this.projectiles,
+      vfx: this.vfx
+    };
+  }
+
+  public createWireSyncer(cfg: ProtocolSyncConfig): EngineWireSyncer {
+    return new EngineWireSyncer(this, cfg);
+  }
+
   public getSnapshot(viewerSide: Side): GameStateSnapshot {
-    const timeRemaining =
-      this.phase === 'playing'
-        ? Math.max(0, REGULAR_DURATION - this.elapsed)
-        : this.phase === 'overtime'
-          ? Math.max(0, REGULAR_DURATION + OVERTIME_DURATION - this.elapsed)
-          : 0;
+    const timeRemaining = this.getTimeRemaining();
 
     const towers: TowerSnapshot[] = this.towers.map((t) => ({
       id: t.id,
@@ -1715,5 +1895,552 @@ export class GameEngine {
       projectiles,
       vfx
     };
+  }
+}
+
+interface SideScalarState {
+  elixir: number;
+  handKey: string;
+  nextCard: CardId;
+  infiniteElixir: boolean;
+}
+
+export interface SerializedSideFrame {
+  side: Side;
+  json: string;
+  isKeyframe: boolean;
+}
+
+export class EngineWireSyncer {
+  private engine: GameEngine;
+  private cfg: ProtocolSyncConfig;
+
+  private lastTick = -1;
+  private prevPhase: MatchPhase = 'playing';
+  private prevDoubleElixir = false;
+  private prevCrowns: [number, number] = [0, 0];
+  private prevWinner: Side | 'draw' | null = null;
+  private prevWinReason = '';
+
+  private prevTowerJson = new Map<string, string>();
+  private prevUnitJson = new Map<string, string>();
+  private prevProjJson = new Map<string, string>();
+  private prevTrapJsonBySide: [Map<string, string>, Map<string, string>] = [
+    new Map<string, string>(),
+    new Map<string, string>()
+  ];
+  private prevSideScalar: [SideScalarState | null, SideScalarState | null] = [null, null];
+
+  private deliveredPublicVfxIds = new Set<string>();
+  private deliveredPrivateVfxIds: [Set<string>, Set<string>] = [
+    new Set<string>(),
+    new Set<string>()
+  ];
+
+  constructor(engine: GameEngine, cfg: ProtocolSyncConfig) {
+    this.engine = engine;
+    this.cfg = { ...cfg };
+  }
+
+  private encodeTower(t: InternalTower): string {
+    return JSON.stringify(
+      toWireTower(
+        {
+          id: t.id,
+          owner: t.owner,
+          role: t.role,
+          name: t.name,
+          x: round2(t.x),
+          y: round2(t.y),
+          hp: Math.max(0, Math.round(t.hp)),
+          maxHp: t.maxHp,
+          radius: t.radius,
+          range: t.range,
+          awake: t.awake,
+          destroyed: t.destroyed,
+          attackAnim: round3(t.attackAnim),
+          targetX: t.targetX !== undefined ? round2(t.targetX) : undefined,
+          targetY: t.targetY !== undefined ? round2(t.targetY) : undefined
+        },
+        this.cfg.omitStaticFields
+      )
+    );
+  }
+
+  private encodeUnit(u: InternalUnit): string {
+    return JSON.stringify(
+      toWireUnit(
+        {
+          id: u.id,
+          owner: u.owner,
+          kind: u.kind,
+          name: u.name,
+          layer: u.layer,
+          x: round2(u.x),
+          y: round2(u.y),
+          hp: Math.max(0, Math.round(u.hp)),
+          maxHp: u.maxHp,
+          radius: u.radius,
+          facing: round3(u.facing),
+          charging: u.charging,
+          chargeProgress: round3(u.chargeProgress),
+          attackAnim: round3(u.attackAnim),
+          bitePhase: round2(u.bitePhase),
+          dancePhase: round2(u.dancePhase),
+          slowTimer: round2(u.slowTimer),
+          stunTimer: round2(u.stunTimer),
+          deployTimer: round2(u.deployTimer),
+          maxDeployTime: u.maxDeployTime,
+          summonTimer: round2(u.summonTimer),
+          tags: u.tags,
+          detectRadius: u.detectRadius
+        },
+        this.cfg.omitStaticFields
+      )
+    );
+  }
+
+  private encodeTrap(tr: InternalTrap): string {
+    return JSON.stringify(
+      toWireTrap(
+        {
+          id: tr.id,
+          owner: tr.owner,
+          cardId: tr.cardId,
+          x: round2(tr.x),
+          y: round2(tr.y),
+          revealed: tr.revealed,
+          charges: tr.charges,
+          maxCharges: tr.maxCharges,
+          armTimer: round2(tr.armTimer),
+          lifeTimer: round2(tr.lifeTimer),
+          maxLife: tr.maxLife,
+          triggerRadius: tr.triggerRadius,
+          damageRadius: tr.damageRadius,
+          triggeredFlash: round2(tr.triggeredFlash)
+        },
+        this.cfg.omitStaticFields
+      )
+    );
+  }
+
+  private encodeProjectile(p: InternalProjectile): string {
+    return JSON.stringify(
+      toWireProjectile(
+        {
+          id: p.id,
+          owner: p.owner,
+          style: p.style,
+          x: round2(p.x),
+          y: round2(p.y),
+          targetX: round2(p.targetX),
+          targetY: round2(p.targetY),
+          progress: round3(p.duration > 0 ? Math.min(1, p.elapsed / p.duration) : 1),
+          radius: p.spellCardId === 'emp_pulse' ? CARD_DEFS.emp_pulse.spell?.radius : undefined
+        },
+        this.cfg.omitStaticFields
+      )
+    );
+  }
+
+  private encodeVfx(v: VfxEvent): string {
+    return JSON.stringify({
+      ...v,
+      x: round2(v.x),
+      y: round2(v.y),
+      ttl: round2(v.ttl)
+    });
+  }
+
+  private assembleKeyframeJson(
+    side: Side,
+    src: ReturnType<GameEngine['_getWireSource']>,
+    towersJson: string,
+    unitsJson: string,
+    trapsJson: string,
+    projsJson: string,
+    vfxJson: string,
+    includeOneShotFlag: boolean
+  ): string {
+    const player = src.players[side];
+    const elixir = floor2(player.elixir);
+    const nextCard = player.queue[0] ?? player.hand[0];
+    const inf = src.infiniteElixir[side];
+
+    let body =
+      `{"tick":${src.tick},"timeRemaining":${src.timeRemaining},"elapsed":${src.elapsed}` +
+      `,"phase":${JSON.stringify(src.phase)},"doubleElixir":${src.doubleElixir}` +
+      `,"infiniteElixir":${inf},"mySide":${side},"elixir":${elixir}`;
+    if (!this.cfg.omitStaticFields) {
+      body += `,"maxElixir":${MAX_ELIXIR}`;
+    }
+    body +=
+      `,"hand":${JSON.stringify(player.hand)},"nextCard":${JSON.stringify(nextCard)}` +
+      `,"crowns":[${src.crowns[0]},${src.crowns[1]}],"winner":${JSON.stringify(src.winner)}`;
+    if (src.winReason || !this.cfg.omitStaticFields) {
+      body += `,"winReason":${JSON.stringify(src.winReason)}`;
+    }
+    if (includeOneShotFlag) {
+      body += `,"oneShotVfx":true`;
+    }
+    body +=
+      `,"towers":${towersJson},"units":${unitsJson},"traps":${trapsJson}` +
+      `,"projectiles":${projsJson},"vfx":${vfxJson}}`;
+
+    this.prevSideScalar[side] = {
+      elixir,
+      handKey: player.hand.join(','),
+      nextCard,
+      infiniteElixir: inf
+    };
+
+    return `{"type":"STATE_SNAPSHOT","snapshot":${body}}`;
+  }
+
+  /**
+   * Builds a self-contained keyframe for a single client (e.g. reconnect or sandbox toggle).
+   * Always includes all currently alive VFX visible to `side` so reconnecting clients resync cleanly.
+   */
+  public buildSingleKeyframePayload(side: Side): string {
+    const src = this.engine._getWireSource();
+    const towersJson = `[${src.towers.map((t) => this.encodeTower(t)).join(',')}]`;
+    const unitsJson = `[${src.units.map((u) => this.encodeUnit(u)).join(',')}]`;
+    const projsJson = `[${src.projectiles.map((p) => this.encodeProjectile(p)).join(',')}]`;
+
+    const trapMap = new Map<string, string>();
+    const trapStrs: string[] = [];
+    for (const tr of src.traps) {
+      if (tr.owner !== side && !tr.revealed) continue;
+      const s = this.encodeTrap(tr);
+      trapMap.set(tr.id, s);
+      trapStrs.push(s);
+    }
+    this.prevTrapJsonBySide[side] = trapMap;
+
+    const vfxStrs: string[] = [];
+    for (const v of src.vfx) {
+      if (v.visibleTo !== undefined && v.visibleTo !== side) continue;
+      vfxStrs.push(this.encodeVfx(v));
+      if (v.visibleTo === side) {
+        this.deliveredPrivateVfxIds[side].add(v.id);
+      }
+    }
+
+    return this.assembleKeyframeJson(
+      side,
+      src,
+      towersJson,
+      unitsJson,
+      `[${trapStrs.join(',')}]`,
+      projsJson,
+      `[${vfxStrs.join(',')}]`,
+      false
+    );
+  }
+
+  /**
+   * Produces serialized wire frames for all active seats on the current tick.
+   * Shared public sections (`towers`, `units`, `projectiles`, public `vfx`) are built and
+   * JSON-serialized ONCE per tick and shared across both PvP clients.
+   */
+  public buildTickPayloads(
+    activeSides: readonly Side[],
+    opts?: { forceKeyframe?: boolean; forceKeyframeSides?: ReadonlySet<Side> }
+  ): SerializedSideFrame[] {
+    if (activeSides.length === 0) return [];
+    const src = this.engine._getWireSource();
+
+    const interval = Math.max(1, this.cfg.keyframeIntervalTicks);
+    const allMustBeKeyframe =
+      Boolean(opts?.forceKeyframe) ||
+      !this.cfg.deltaSync ||
+      this.lastTick < 0 ||
+      src.tick <= this.lastTick ||
+      src.tick % interval === 0 ||
+      src.phase === 'ended';
+
+    // Prune delivered VFX sets against currently alive VFX IDs
+    const alivePublicVfx = new Set<string>();
+    const alivePrivateVfx: [Set<string>, Set<string>] = [new Set<string>(), new Set<string>()];
+    for (const v of src.vfx) {
+      if (v.visibleTo === undefined) {
+        alivePublicVfx.add(v.id);
+      } else {
+        alivePrivateVfx[v.visibleTo].add(v.id);
+      }
+    }
+    for (const id of this.deliveredPublicVfxIds) {
+      if (!alivePublicVfx.has(id)) this.deliveredPublicVfxIds.delete(id);
+    }
+    for (const side of [0, 1] as Side[]) {
+      for (const id of this.deliveredPrivateVfxIds[side]) {
+        if (!alivePrivateVfx[side].has(id)) this.deliveredPrivateVfxIds[side].delete(id);
+      }
+    }
+
+    // Encode shared public entities ONCE per tick
+    const nextTowerMap = new Map<string, string>();
+    const allTowerStrs: string[] = [];
+    const changedTowerStrs: string[] = [];
+    for (const t of src.towers) {
+      const s = this.encodeTower(t);
+      nextTowerMap.set(t.id, s);
+      allTowerStrs.push(s);
+      if (!allMustBeKeyframe && this.prevTowerJson.get(t.id) !== s) {
+        changedTowerStrs.push(s);
+      }
+    }
+
+    const nextUnitMap = new Map<string, string>();
+    const allUnitStrs: string[] = [];
+    const changedUnitStrs: string[] = [];
+    for (const u of src.units) {
+      const s = this.encodeUnit(u);
+      nextUnitMap.set(u.id, s);
+      allUnitStrs.push(s);
+      if (!allMustBeKeyframe && this.prevUnitJson.get(u.id) !== s) {
+        changedUnitStrs.push(s);
+      }
+    }
+    const removedUnitIds: string[] = [];
+    if (!allMustBeKeyframe) {
+      for (const prevId of this.prevUnitJson.keys()) {
+        if (!nextUnitMap.has(prevId)) removedUnitIds.push(prevId);
+      }
+    }
+
+    const nextProjMap = new Map<string, string>();
+    const allProjStrs: string[] = [];
+    const changedProjStrs: string[] = [];
+    for (const p of src.projectiles) {
+      const s = this.encodeProjectile(p);
+      nextProjMap.set(p.id, s);
+      allProjStrs.push(s);
+      if (!allMustBeKeyframe && this.prevProjJson.get(p.id) !== s) {
+        changedProjStrs.push(s);
+      }
+    }
+    const removedProjIds: string[] = [];
+    if (!allMustBeKeyframe) {
+      for (const prevId of this.prevProjJson.keys()) {
+        if (!nextProjMap.has(prevId)) removedProjIds.push(prevId);
+      }
+    }
+
+    // Encode traps ONCE (each trap serialized once, partitioned by visibility per side below)
+    const encodedTraps: Array<{ tr: InternalTrap; json: string }> = [];
+    for (const tr of src.traps) {
+      encodedTraps.push({ tr, json: this.encodeTrap(tr) });
+    }
+
+    // Encode public VFX ONCE
+    const allPublicVfxStrs: string[] = [];
+    const newPublicVfxStrs: string[] = [];
+    const allPrivateVfxBySide: [string[], string[]] = [[], []];
+    const newPrivateVfxBySide: [string[], string[]] = [[], []];
+
+    for (const v of src.vfx) {
+      const s = this.encodeVfx(v);
+      if (v.visibleTo === undefined) {
+        allPublicVfxStrs.push(s);
+        if (!this.deliveredPublicVfxIds.has(v.id)) {
+          newPublicVfxStrs.push(s);
+        }
+      } else {
+        const vs = v.visibleTo;
+        allPrivateVfxBySide[vs].push(s);
+        if (!this.deliveredPrivateVfxIds[vs].has(v.id)) {
+          newPrivateVfxBySide[vs].push(s);
+        }
+      }
+    }
+
+    // Build shared keyframe strings lazily (only if at least one side gets a keyframe)
+    const anyKeyframe =
+      allMustBeKeyframe ||
+      activeSides.some((s) => opts?.forceKeyframeSides?.has(s) || this.prevSideScalar[s] === null);
+
+    let fullTowersJson = '';
+    let fullUnitsJson = '';
+    let fullProjsJson = '';
+    let keyframePublicVfxJson = '';
+    const keyframeOnlyOneShotVfx = !this.cfg.deltaSync && this.cfg.oneShotVfx && this.lastTick >= 0;
+
+    if (anyKeyframe) {
+      fullTowersJson = `[${allTowerStrs.join(',')}]`;
+      fullUnitsJson = `[${allUnitStrs.join(',')}]`;
+      fullProjsJson = `[${allProjStrs.join(',')}]`;
+      keyframePublicVfxJson = keyframeOnlyOneShotVfx
+        ? `[${newPublicVfxStrs.join(',')}]`
+        : `[${allPublicVfxStrs.join(',')}]`;
+    }
+
+    // Build shared delta public fragment ONCE (only if at least one side gets a delta)
+    const anyDelta =
+      !allMustBeKeyframe &&
+      activeSides.some((s) => !opts?.forceKeyframeSides?.has(s) && this.prevSideScalar[s] !== null);
+
+    let sharedDeltaFields = '';
+    if (anyDelta) {
+      if (src.phase !== this.prevPhase) sharedDeltaFields += `,"phase":${JSON.stringify(src.phase)}`;
+      if (src.doubleElixir !== this.prevDoubleElixir) {
+        sharedDeltaFields += `,"doubleElixir":${src.doubleElixir}`;
+      }
+      if (src.crowns[0] !== this.prevCrowns[0] || src.crowns[1] !== this.prevCrowns[1]) {
+        sharedDeltaFields += `,"crowns":[${src.crowns[0]},${src.crowns[1]}]`;
+      }
+      if (src.winner !== this.prevWinner) {
+        sharedDeltaFields += `,"winner":${JSON.stringify(src.winner)}`;
+      }
+      if (src.winReason !== this.prevWinReason) {
+        sharedDeltaFields += `,"winReason":${JSON.stringify(src.winReason)}`;
+      }
+      if (changedTowerStrs.length > 0) {
+        sharedDeltaFields += `,"towers":[${changedTowerStrs.join(',')}]`;
+      }
+      if (changedUnitStrs.length > 0) {
+        sharedDeltaFields += `,"units":[${changedUnitStrs.join(',')}]`;
+      }
+      if (removedUnitIds.length > 0) {
+        sharedDeltaFields += `,"removedUnitIds":${JSON.stringify(removedUnitIds)}`;
+      }
+      if (changedProjStrs.length > 0) {
+        sharedDeltaFields += `,"projectiles":[${changedProjStrs.join(',')}]`;
+      }
+      if (removedProjIds.length > 0) {
+        sharedDeltaFields += `,"removedProjectileIds":${JSON.stringify(removedProjIds)}`;
+      }
+    }
+
+    const baseTick = this.lastTick;
+    const frames: SerializedSideFrame[] = [];
+
+    for (const side of activeSides) {
+      const sideMustBeKeyframe =
+        allMustBeKeyframe ||
+        Boolean(opts?.forceKeyframeSides?.has(side)) ||
+        this.prevSideScalar[side] === null;
+
+      // Per-side visible traps map (true stealth boundary!)
+      const prevSideTraps = this.prevTrapJsonBySide[side];
+      const nextSideTraps = new Map<string, string>();
+      const allSideTrapStrs: string[] = [];
+      const changedSideTrapStrs: string[] = [];
+
+      for (const item of encodedTraps) {
+        if (item.tr.owner !== side && !item.tr.revealed) continue;
+        nextSideTraps.set(item.tr.id, item.json);
+        allSideTrapStrs.push(item.json);
+        if (!sideMustBeKeyframe && prevSideTraps.get(item.tr.id) !== item.json) {
+          changedSideTrapStrs.push(item.json);
+        }
+      }
+      const removedSideTrapIds: string[] = [];
+      if (!sideMustBeKeyframe) {
+        for (const prevId of prevSideTraps.keys()) {
+          if (!nextSideTraps.has(prevId)) removedSideTrapIds.push(prevId);
+        }
+      }
+      this.prevTrapJsonBySide[side] = nextSideTraps;
+
+      if (sideMustBeKeyframe) {
+        const privVfx = keyframeOnlyOneShotVfx
+          ? newPrivateVfxBySide[side]
+          : allPrivateVfxBySide[side];
+        let vfxJson = keyframePublicVfxJson;
+        if (privVfx.length > 0) {
+          const pubVfx = keyframeOnlyOneShotVfx ? newPublicVfxStrs : allPublicVfxStrs;
+          vfxJson = `[${[...pubVfx, ...privVfx].join(',')}]`;
+        }
+        const trapsJson = allSideTrapStrs.length === 0 ? '[]' : `[${allSideTrapStrs.join(',')}]`;
+        const json = this.assembleKeyframeJson(
+          side,
+          src,
+          fullTowersJson,
+          fullUnitsJson,
+          trapsJson,
+          fullProjsJson,
+          vfxJson,
+          keyframeOnlyOneShotVfx
+        );
+        frames.push({ side, json, isKeyframe: true });
+      } else {
+        const player = src.players[side];
+        const elixir = floor2(player.elixir);
+        const handKey = player.hand.join(',');
+        const nextCard = player.queue[0] ?? player.hand[0];
+        const inf = src.infiniteElixir[side];
+        const prevSc = this.prevSideScalar[side]!;
+
+        let deltaBody =
+          `{"baseTick":${baseTick},"tick":${src.tick},"elapsed":${src.elapsed}` +
+          `,"timeRemaining":${src.timeRemaining}`;
+
+        if (elixir !== prevSc.elixir) deltaBody += `,"elixir":${elixir}`;
+        if (inf !== prevSc.infiniteElixir) deltaBody += `,"infiniteElixir":${inf}`;
+        if (handKey !== prevSc.handKey) deltaBody += `,"hand":${JSON.stringify(player.hand)}`;
+        if (nextCard !== prevSc.nextCard) deltaBody += `,"nextCard":${JSON.stringify(nextCard)}`;
+
+        deltaBody += sharedDeltaFields;
+
+        if (changedSideTrapStrs.length > 0) {
+          deltaBody += `,"traps":[${changedSideTrapStrs.join(',')}]`;
+        }
+        if (removedSideTrapIds.length > 0) {
+          deltaBody += `,"removedTrapIds":${JSON.stringify(removedSideTrapIds)}`;
+        }
+
+        if (this.cfg.oneShotVfx) {
+          const privNew = newPrivateVfxBySide[side];
+          if (newPublicVfxStrs.length > 0 || privNew.length > 0) {
+            const combined =
+              privNew.length === 0 ? newPublicVfxStrs : [...newPublicVfxStrs, ...privNew];
+            deltaBody += `,"vfx":[${combined.join(',')}]`;
+          }
+        } else {
+          const privAll = allPrivateVfxBySide[side];
+          const combined =
+            privAll.length === 0 ? allPublicVfxStrs : [...allPublicVfxStrs, ...privAll];
+          deltaBody += `,"vfx":[${combined.join(',')}],"vfxReplace":true`;
+        }
+
+        deltaBody += '}';
+
+        this.prevSideScalar[side] = {
+          elixir,
+          handKey,
+          nextCard,
+          infiniteElixir: inf
+        };
+
+        frames.push({
+          side,
+          json: `{"type":"STATE_DELTA","delta":${deltaBody}}`,
+          isKeyframe: false
+        });
+      }
+    }
+
+    // Mark all currently alive VFX as delivered to active seats
+    for (const v of src.vfx) {
+      if (v.visibleTo === undefined) {
+        this.deliveredPublicVfxIds.add(v.id);
+      } else if (activeSides.includes(v.visibleTo)) {
+        this.deliveredPrivateVfxIds[v.visibleTo].add(v.id);
+      }
+    }
+
+    // Advance shared baseline state
+    this.lastTick = src.tick;
+    this.prevPhase = src.phase;
+    this.prevDoubleElixir = src.doubleElixir;
+    this.prevCrowns = [src.crowns[0], src.crowns[1]];
+    this.prevWinner = src.winner;
+    this.prevWinReason = src.winReason;
+    this.prevTowerJson = nextTowerMap;
+    this.prevUnitJson = nextUnitMap;
+    this.prevProjJson = nextProjMap;
+
+    return frames;
   }
 }

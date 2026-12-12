@@ -306,13 +306,17 @@ test('RoomManager fixed-step accumulator runs close to true 20.0Hz on Windows (n
     sendClient(manager, p0, { type: 'START_BOT' });
 
     await waitMs(1000);
-    const snaps = p0.sent.filter((m) => m.type === 'STATE_SNAPSHOT');
-    const last = snaps[snaps.length - 1];
-    assert.ok(last && last.type === 'STATE_SNAPSHOT');
+    const frameTicks = p0.sent
+      .filter((m) => m.type === 'STATE_SNAPSHOT' || m.type === 'STATE_DELTA')
+      .map((m) => (m.type === 'STATE_SNAPSHOT' ? m.snapshot.tick : m.delta.tick));
+    const deltaCount = p0.sent.filter((m) => m.type === 'STATE_DELTA').length;
+    assert.ok(frameTicks.length > 0);
+    const lastTick = frameTicks[frameTicks.length - 1];
     assert.ok(
-      last.snapshot.tick >= 18 && last.snapshot.tick <= 23,
-      `Expected ~20 ticks in 1000ms (true 20Hz), got ${last.snapshot.tick}`
+      lastTick >= 18 && lastTick <= 23,
+      `Expected ~20 ticks in 1000ms (true 20Hz), got ${lastTick}`
     );
+    assert.ok(deltaCount >= 15, `Expected majority of frames to be STATE_DELTA, got ${deltaCount}`);
   } finally {
     manager.disposeAll();
   }

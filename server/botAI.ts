@@ -7,21 +7,77 @@ import {
   RIVER_MIN_Y
 } from '../shared/constants.js';
 import type {
+  BotDifficulty,
   CardId,
-  GameStateSnapshot,
   Side,
-  TowerSnapshot,
-  UnitSnapshot
+  TowerSnapshot
 } from '../shared/types.js';
-import type { GameEngine } from './gameEngine.js';
+import {
+  createSeededRng,
+  type BotGameView,
+  type BotUnitView,
+  type GameEngine
+} from './gameEngine.js';
 
 type WorldLane = 'left' | 'right';
 
 const LEFT_BRIDGE_X = 4.0;
 const RIGHT_BRIDGE_X = 14.0;
 
+interface DifficultyProfile {
+  initialThinkDelay: number;
+  thinkMin: number;
+  thinkRange: number;
+  doubleThinkMin: number;
+  doubleThinkRange: number;
+  pushThreshold: number;
+  doublePushThreshold: number;
+  punishHeavy: boolean;
+  rememberTraps: boolean;
+}
+
+const DIFFICULTY_PROFILES: Record<BotDifficulty, DifficultyProfile> = {
+  easy: {
+    initialThinkDelay: 1.6,
+    thinkMin: 1.55,
+    thinkRange: 0.7,
+    doubleThinkMin: 1.1,
+    doubleThinkRange: 0.55,
+    pushThreshold: 8.8,
+    doublePushThreshold: 7.0,
+    punishHeavy: false,
+    rememberTraps: false
+  },
+  normal: {
+    initialThinkDelay: 1.1,
+    thinkMin: 1.05,
+    thinkRange: 0.55,
+    doubleThinkMin: 0.75,
+    doubleThinkRange: 0.45,
+    pushThreshold: 8.2,
+    doublePushThreshold: 6.0,
+    punishHeavy: true,
+    rememberTraps: true
+  },
+  hard: {
+    initialThinkDelay: 0.65,
+    thinkMin: 0.55,
+    thinkRange: 0.35,
+    doubleThinkMin: 0.4,
+    doubleThinkRange: 0.28,
+    pushThreshold: 7.4,
+    doublePushThreshold: 5.2,
+    punishHeavy: true,
+    rememberTraps: true
+  }
+};
+
 function laneFromX(x: number): WorldLane {
   return x < ARENA_WIDTH / 2 ? 'left' : 'right';
+}
+
+function oppositeLane(lane: WorldLane): WorldLane {
+  return lane === 'left' ? 'right' : 'left';
 }
 
 function bridgeXForLane(lane: WorldLane): number {
@@ -38,11 +94,31 @@ function canHitAir(cardId: CardId): boolean {
 }
 
 export class BotAI {
+  public readonly difficulty: BotDifficulty;
   private side: Side;
-  private thinkTimer = 1.1;
+  private profile: DifficultyProfile;
+  private rng: () => number;
+  private thinkTimer: number;
 
-  constructor(side: Side = 1) {
+  // Tactical memory: heavy backline punish + remembered enemy bridge trap spots
+  private seenEnemyUnitIds = new Set<string>();
+  private punishLane: WorldLane | null = null;
+  private punishUntilElapsed = 0;
+  private rememberedEnemyTraps = new Map<WorldLane, { x: number; y: number; expiresAt: number }>();
+
+  constructor(side: Side = 1, difficulty: BotDifficulty = 'normal', seed?: number) {
     this.side = side;
+    this.difficulty = difficulty;
+    this.profile = DIFFICULTY_PROFILES[difficulty] ?? DIFFICULTY_PROFILES.normal;
+    this.rng =
+      typeof seed === 'number' && Number.isFinite(seed)
+        ? createSeededRng(seed)
+        : () => Math.random();
+    this.thinkTimer = this.profile.initialThinkDelay;
+  }
+
+  public getRememberedTrapLanes(): WorldLane[] {
+    return [...this.rememberedEnemyTraps.keys()];
   }
 
   public update(engine: GameEngine, dt: number): void {
@@ -51,68 +127,151 @@ export class BotAI {
     this.thinkTimer -= dt;
     if (this.thinkTimer > 0) return;
     this.thinkTimer = engine.doubleElixir
-      ? 0.75 + Math.random() * 0.45
-      : 1.05 + Math.random() * 0.55;
+      ? this.profile.doubleThinkMin + this.rng() * this.profile.doubleThinkRange
+      : this.profile.thinkMin + this.rng() * this.profile.thinkRange;
 
-    const snap = engine.getSnapshot(this.side);
-    const elixir = snap.elixir;
+    // Zero-clone read-only view (still respects true stealth filter!)
+    const view = engine.getBotView(this.side);
+    const elixir = view.elixir;
     const enemySide: Side = this.side === 0 ? 1 : 0;
-    const myUnits = snap.units.filter((u) => u.owner === this.side);
-    const enemyUnits = snap.units.filter((u) => u.owner === enemySide);
-    const enemyTowers = snap.towers.filter((t) => t.owner === enemySide && !t.destroyed);
 
-    // 1. EMP Pulse: tower finisher or high-value AoE spell
-    if (this.tryEmpPlay(engine, snap, enemyUnits, enemyTowers)) {
+    const myUnits: BotUnitView[] = [];
+    const enemyUnits: BotUnitView[] = [];
+    for (const u of view.units) {
+      if (u.hp <= 0) continue;
+      if (u.owner === this.side) myUnits.push(u);
+      else enemyUnits.push(u);
+    }
+    const enemyTowers = view.towers.filter((t) => t.owner === enemySide && !t.destroyed);
+
+    // Update tactical memory (heavy backline plays & revealed/triggered enemy bridge traps)
+    this.updateTacticalMemory(view, enemySide, enemyUnits);
+
+    // 1. EMP Pulse: tower finisher, direct-target AoE, or blind-sweep remembered bridge trap
+    if (this.tryEmpPlay(engine, view, myUnits, enemyUnits, enemyTowers)) {
       return;
     }
 
     // 2. Hidden Spikes: pre-place on bridge against approaching charger or tank
-    if (this.tryBridgeTrapCounter(engine, snap, enemyUnits)) {
+    if (this.tryBridgeTrapCounter(engine, view, enemyUnits)) {
       return;
     }
 
     // 3. Air/Ground-aware defense against threats in or near our half
-    const defenseHandled = this.tryDefendThreats(engine, snap, elixir, enemyUnits);
+    const defenseHandled = this.tryDefendThreats(engine, view, elixir, enemyUnits);
     if (defenseHandled) {
       return;
     }
 
     // 4. Counter-push synergy: back up an unsupported friendly tank/summoner
-    if (this.trySupportFrontliner(engine, snap, myUnits)) {
+    if (this.trySupportFrontliner(engine, view, myUnits)) {
       return;
     }
 
-    // 5. Proactive push with tower-HP lane selection & elixir discipline
-    const pushThreshold = engine.doubleElixir ? 6.0 : 8.2;
+    // 5. Opposite-lane punish after opponent commits a heavy 5-6 elixir unit in the back
+    if (
+      this.profile.punishHeavy &&
+      this.punishLane &&
+      view.elapsed <= this.punishUntilElapsed &&
+      elixir >= 4.5
+    ) {
+      if (this.tryOppositeLanePunish(engine, view, this.punishLane, enemyTowers)) {
+        this.punishLane = null;
+        return;
+      }
+    }
+
+    // 6. Proactive push with tower-HP lane selection & elixir discipline
+    const pushThreshold = engine.doubleElixir
+      ? this.profile.doublePushThreshold
+      : this.profile.pushThreshold;
     if (elixir >= pushThreshold || elixir >= 9.2) {
-      this.tryProactivePush(engine, snap, myUnits, enemyTowers);
+      this.tryProactivePush(engine, view, myUnits, enemyTowers);
+    }
+  }
+
+  private updateTacticalMemory(
+    view: BotGameView,
+    enemySide: Side,
+    enemyUnits: readonly BotUnitView[]
+  ): void {
+    // Expire stale trap memory
+    for (const [lane, info] of this.rememberedEnemyTraps.entries()) {
+      if (view.elapsed > info.expiresAt) {
+        this.rememberedEnemyTraps.delete(lane);
+      }
+    }
+
+    // Observe newly deployed heavy enemy units in backfield -> trigger opposite-lane punish window
+    if (this.profile.punishHeavy) {
+      for (const u of enemyUnits) {
+        if (this.seenEnemyUnitIds.has(u.id)) continue;
+        this.seenEnemyUnitIds.add(u.id);
+        const isHeavy = u.kind === 'disco_zombie' || u.kind === 'pe_juggernaut';
+        const isInEnemyBackfield = enemySide === 0 ? u.y >= 19.5 : u.y <= 12.5;
+        if (isHeavy && isInEnemyBackfield) {
+          this.punishLane = oppositeLane(laneFromX(u.x));
+          this.punishUntilElapsed = view.elapsed + 6.5;
+        }
+      }
+      if (this.seenEnemyUnitIds.size > 120) {
+        this.seenEnemyUnitIds.clear();
+        for (const u of enemyUnits) this.seenEnemyUnitIds.add(u.id);
+      }
+    }
+
+    // Remember revealed enemy traps or spike_pop VFX locations near enemy bridge exit
+    if (this.profile.rememberTraps) {
+      for (const tr of view.traps) {
+        if (tr.owner === enemySide && tr.revealed) {
+          const lane = laneFromX(tr.x);
+          this.rememberedEnemyTraps.set(lane, {
+            x: tr.x,
+            y: tr.y,
+            expiresAt: view.elapsed + 45
+          });
+        }
+      }
+      for (const v of view.vfx) {
+        if (v.kind === 'spike_pop') {
+          const inEnemyHalf = enemySide === 0 ? v.y > RIVER_MAX_Y : v.y < RIVER_MIN_Y;
+          if (inEnemyHalf) {
+            const lane = laneFromX(v.x);
+            this.rememberedEnemyTraps.set(lane, {
+              x: v.x,
+              y: v.y,
+              expiresAt: view.elapsed + 45
+            });
+          }
+        }
+      }
     }
   }
 
   private tryPlay(
     engine: GameEngine,
-    snap: GameStateSnapshot,
+    view: BotGameView,
     cardId: CardId,
     rawX: number,
     rawY: number
   ): boolean {
-    const slot = snap.hand.indexOf(cardId);
+    const slot = view.hand.indexOf(cardId);
     if (slot === -1) return false;
     const card = CARD_DEFS[cardId];
-    if (snap.elixir + 1e-6 < card.cost) return false;
+    if (view.elixir + 1e-6 < card.cost) return false;
 
     let x = clamp(rawX, 1.2, ARENA_WIDTH - 1.2);
     let y = clamp(rawY, 1.5, ARENA_HEIGHT - 1.5);
-    const obstacles = { units: snap.units, traps: snap.traps };
+    const obstacles = { units: view.units, traps: view.traps };
 
     if (card.kind !== 'spell') {
-      const check = isValidDeployPosition(this.side, x, y, card, snap.towers, obstacles);
+      const check = isValidDeployPosition(this.side, x, y, card, view.towers, obstacles);
       if (!check.ok) {
         y =
           this.side === 1
             ? clamp(y, 2.0, RIVER_MIN_Y - 0.5)
             : clamp(y, RIVER_MAX_Y + 0.5, ARENA_HEIGHT - 2.0);
-        const recheck = isValidDeployPosition(this.side, x, y, card, snap.towers, obstacles);
+        const recheck = isValidDeployPosition(this.side, x, y, card, view.towers, obstacles);
         if (!recheck.ok) {
           const candidates = [
             bridgeXForLane(laneFromX(x)),
@@ -121,7 +280,7 @@ export class BotAI {
           ];
           let found = false;
           for (const cx of candidates) {
-            if (isValidDeployPosition(this.side, cx, y, card, snap.towers, obstacles).ok) {
+            if (isValidDeployPosition(this.side, cx, y, card, view.towers, obstacles).ok) {
               x = cx;
               found = true;
               break;
@@ -139,13 +298,14 @@ export class BotAI {
 
   private tryEmpPlay(
     engine: GameEngine,
-    snap: GameStateSnapshot,
-    enemyUnits: UnitSnapshot[],
-    enemyTowers: TowerSnapshot[]
+    view: BotGameView,
+    myUnits: readonly BotUnitView[],
+    enemyUnits: readonly BotUnitView[],
+    enemyTowers: readonly TowerSnapshot[]
   ): boolean {
     const empCard = CARD_DEFS.emp_pulse;
     const spell = empCard.spell;
-    if (!spell || snap.hand.indexOf('emp_pulse') === -1 || snap.elixir + 1e-6 < empCard.cost) {
+    if (!spell || view.hand.indexOf('emp_pulse') === -1 || view.elixir + 1e-6 < empCard.cost) {
       return false;
     }
 
@@ -154,15 +314,15 @@ export class BotAI {
       .filter((t) => t.hp <= spell.towerDamage)
       .sort((a, b) => a.hp - b.hp)[0];
     if (finishable) {
-      return this.tryPlay(engine, snap, 'emp_pulse', finishable.x, finishable.y);
+      return this.tryPlay(engine, view, 'emp_pulse', finishable.x, finishable.y);
     }
 
     const enemySide: Side = this.side === 0 ? 1 : 0;
-    const revealedEnemyTraps = snap.traps.filter(
+    const revealedEnemyTraps = view.traps.filter(
       (tr) => tr.owner === enemySide && tr.revealed && tr.charges > 0
     );
 
-    // High-value AoE blast evaluation (enemy units/buildings + revealed traps)
+    // Aim directly at visible enemy unit/building & revealed trap coordinates (same as human players)
     const centers: Array<{ x: number; y: number }> = [
       ...enemyUnits.map((u) => ({ x: u.x, y: u.y })),
       ...revealedEnemyTraps.map((tr) => ({ x: tr.x, y: tr.y }))
@@ -219,7 +379,23 @@ export class BotAI {
     }
 
     if (bestScore >= 4.0) {
-      return this.tryPlay(engine, snap, 'emp_pulse', bestX, bestY);
+      return this.tryPlay(engine, view, 'emp_pulse', bestX, bestY);
+    }
+
+    // Proactive blind-sweep: if we remember enemy bridge spikes and a friendly charger is approaching
+    if (this.profile.rememberTraps && this.rememberedEnemyTraps.size > 0 && view.elixir >= 6.5) {
+      for (const [lane, spot] of this.rememberedEnemyTraps.entries()) {
+        const approachingCharger = myUnits.some(
+          (u) =>
+            u.tags.includes('charger') &&
+            laneFromX(u.x) === lane &&
+            Math.hypot(u.x - spot.x, u.y - spot.y) <= 5.5
+        );
+        if (approachingCharger) {
+          this.rememberedEnemyTraps.delete(lane);
+          return this.tryPlay(engine, view, 'emp_pulse', spot.x, spot.y);
+        }
+      }
     }
 
     return false;
@@ -227,17 +403,16 @@ export class BotAI {
 
   private tryBridgeTrapCounter(
     engine: GameEngine,
-    snap: GameStateSnapshot,
-    enemyUnits: UnitSnapshot[]
+    view: BotGameView,
+    enemyUnits: readonly BotUnitView[]
   ): boolean {
-    if (snap.hand.indexOf('hidden_spikes') === -1 || snap.elixir < 2.2) {
+    if (view.hand.indexOf('hidden_spikes') === -1 || view.elixir < 2.2) {
       return false;
     }
 
     const incoming = enemyUnits.find((u) => {
       const isBridgeCandidate = u.tags.includes('charger') || u.kind === 'pe_juggernaut';
       if (!isBridgeCandidate) return false;
-      // Only pre-place ahead of enemy units that have not yet passed the bridge-exit trap line
       return this.side === 1 ? u.y < 22 && u.y >= 13.8 : u.y > 10 && u.y <= 18.2;
     });
     if (!incoming) return false;
@@ -246,19 +421,19 @@ export class BotAI {
     const bx = bridgeXForLane(lane);
     const by = this.side === 1 ? 13.5 : 18.5;
 
-    const hasNearbyOwnTrap = snap.traps.some(
+    const hasNearbyOwnTrap = view.traps.some(
       (tr) => tr.owner === this.side && Math.hypot(tr.x - bx, tr.y - by) <= 2.6
     );
     if (hasNearbyOwnTrap) return false;
 
-    return this.tryPlay(engine, snap, 'hidden_spikes', bx, by);
+    return this.tryPlay(engine, view, 'hidden_spikes', bx, by);
   }
 
   private tryDefendThreats(
     engine: GameEngine,
-    snap: GameStateSnapshot,
+    view: BotGameView,
     elixir: number,
-    enemyUnits: UnitSnapshot[]
+    enemyUnits: readonly BotUnitView[]
   ): boolean {
     const threats = enemyUnits.filter((u) => (this.side === 1 ? u.y <= 17.5 : u.y >= 14.5));
     if (threats.length === 0) return false;
@@ -288,14 +463,13 @@ export class BotAI {
         if (!canHitAir(cid)) continue;
         if (cid === 'campus_tesla') {
           const ty = this.side === 1 ? 10.8 : 21.2;
-          if (this.tryPlay(engine, snap, cid, 9.0, ty)) return true;
+          if (this.tryPlay(engine, view, cid, 9.0, ty)) return true;
         } else {
           const dy =
             this.side === 1 ? Math.max(4.0, threat.y - 3.2) : Math.min(28.0, threat.y + 3.2);
-          if (this.tryPlay(engine, snap, cid, threat.x, dy)) return true;
+          if (this.tryPlay(engine, view, cid, threat.x, dy)) return true;
         }
       }
-      // Hold elixir for an anti-air card rather than feeding ground units to an air unit
       return elixir < 9.4;
     }
 
@@ -321,7 +495,7 @@ export class BotAI {
     for (const cid of defOrder) {
       if (cid === 'campus_tesla' || cid === 'buyi_kennel') {
         const ty = this.side === 1 ? 11.2 : 20.8;
-        if (this.tryPlay(engine, snap, cid, 9.0, ty)) return true;
+        if (this.tryPlay(engine, view, cid, 9.0, ty)) return true;
         continue;
       }
 
@@ -331,20 +505,19 @@ export class BotAI {
         this.side === 1
           ? Math.max(4.0, threat.y - offset)
           : Math.min(28.0, threat.y + offset);
-      if (this.tryPlay(engine, snap, cid, threat.x, dy)) return true;
+      if (this.tryPlay(engine, view, cid, threat.x, dy)) return true;
     }
 
-    // Hold elixir briefly to defend unless nearly capped
     return elixir < 9.2;
   }
 
   private trySupportFrontliner(
     engine: GameEngine,
-    snap: GameStateSnapshot,
-    myUnits: UnitSnapshot[]
+    view: BotGameView,
+    myUnits: readonly BotUnitView[]
   ): boolean {
     const minElixir = engine.doubleElixir ? 2.4 : 3.2;
-    if (snap.elixir < minElixir) return false;
+    if (view.elixir < minElixir) return false;
 
     const frontliners = myUnits.filter(
       (u) =>
@@ -364,10 +537,12 @@ export class BotAI {
       );
       if (hasSupport) continue;
 
-      const supportOrder: CardId[] = ['archery_senior', 'club_drone', 'wild_dog', 'roller_charger'];
+      const supportOrder: CardId[] = this.rememberedEnemyTraps.has(lane)
+        ? ['club_drone', 'archery_senior', 'wild_dog', 'roller_charger']
+        : ['archery_senior', 'club_drone', 'wild_dog', 'roller_charger'];
       const supportY = this.side === 1 ? front.y - 2.6 : front.y + 2.6;
       for (const cid of supportOrder) {
-        if (this.tryPlay(engine, snap, cid, front.x, supportY)) {
+        if (this.tryPlay(engine, view, cid, front.x, supportY)) {
           return true;
         }
       }
@@ -376,10 +551,45 @@ export class BotAI {
     return false;
   }
 
+  private tryOppositeLanePunish(
+    engine: GameEngine,
+    view: BotGameView,
+    lane: WorldLane,
+    enemyTowers: readonly TowerSnapshot[]
+  ): boolean {
+    const laneX = bridgeXForLane(lane);
+    const lanePrincessAlive = enemyTowers.some(
+      (t) => t.role !== 'king' && laneFromX(t.x) === lane
+    );
+    const py = !lanePrincessAlive
+      ? this.side === 1
+        ? 18.2
+        : 13.8
+      : this.side === 1
+        ? 13.8
+        : 18.2;
+
+    // Scout with club_drone first if we remember spikes on that bridge
+    const punishOrder: CardId[] = this.rememberedEnemyTraps.has(lane)
+      ? ['club_drone', 'buyi_kennel', 'roller_charger', 'wild_dog']
+      : ['roller_charger', 'buyi_kennel', 'club_drone', 'wild_dog'];
+
+    for (const cid of punishOrder) {
+      if (cid === 'buyi_kennel') {
+        const ty = this.side === 1 ? 10.6 : 21.4;
+        if (this.tryPlay(engine, view, cid, laneX, ty)) return true;
+        continue;
+      }
+      if (this.tryPlay(engine, view, cid, laneX, py)) {
+        return true;
+      }
+    }
+    return false;
+  }
+
   private chooseAttackLane(
-    snap: GameStateSnapshot,
-    myUnits: UnitSnapshot[],
-    enemyTowers: TowerSnapshot[]
+    myUnits: readonly BotUnitView[],
+    enemyTowers: readonly TowerSnapshot[]
   ): { lane: WorldLane; princessDown: boolean } {
     const leftPushHp = myUnits
       .filter((u) => u.layer !== 'building' && laneFromX(u.x) === 'left')
@@ -406,7 +616,7 @@ export class BotAI {
         };
       }
       return {
-        lane: Math.random() < 0.5 ? 'left' : 'right',
+        lane: this.rng() < 0.5 ? 'left' : 'right',
         princessDown: false
       };
     }
@@ -425,38 +635,50 @@ export class BotAI {
       return { lane: 'left', princessDown: false };
     }
 
-    return { lane: Math.random() < 0.5 ? 'left' : 'right', princessDown: true };
+    return { lane: this.rng() < 0.5 ? 'left' : 'right', princessDown: true };
   }
 
   private tryProactivePush(
     engine: GameEngine,
-    snap: GameStateSnapshot,
-    myUnits: UnitSnapshot[],
-    enemyTowers: TowerSnapshot[]
+    view: BotGameView,
+    myUnits: readonly BotUnitView[],
+    enemyTowers: readonly TowerSnapshot[]
   ): boolean {
-    const { lane, princessDown } = this.chooseAttackLane(snap, myUnits, enemyTowers);
+    const { lane, princessDown } = this.chooseAttackLane(myUnits, enemyTowers);
     const laneX = bridgeXForLane(lane);
 
-    const pushOrder: CardId[] = [
-      'pe_juggernaut',
-      'disco_zombie',
-      'buyi_kennel',
-      'roller_charger',
-      'club_drone',
-      'archery_senior',
-      'wild_dog',
-      'campus_tesla'
-    ];
+    // If enemy trap remembered on this lane, lead with anti-stealth club_drone before ground chargers
+    const pushOrder: CardId[] = this.rememberedEnemyTraps.has(lane)
+      ? [
+          'club_drone',
+          'pe_juggernaut',
+          'disco_zombie',
+          'buyi_kennel',
+          'archery_senior',
+          'roller_charger',
+          'wild_dog',
+          'campus_tesla'
+        ]
+      : [
+          'pe_juggernaut',
+          'disco_zombie',
+          'buyi_kennel',
+          'roller_charger',
+          'club_drone',
+          'archery_senior',
+          'wild_dog',
+          'campus_tesla'
+        ];
 
     for (const cid of pushOrder) {
       if (cid === 'campus_tesla') {
         const ty = this.side === 1 ? 11.2 : 20.8;
-        if (this.tryPlay(engine, snap, cid, 9.0, ty)) return true;
+        if (this.tryPlay(engine, view, cid, 9.0, ty)) return true;
         continue;
       }
       if (cid === 'buyi_kennel') {
         const ty = this.side === 1 ? 10.6 : 21.4;
-        if (this.tryPlay(engine, snap, cid, laneX, ty)) return true;
+        if (this.tryPlay(engine, view, cid, laneX, ty)) return true;
         continue;
       }
 
@@ -465,14 +687,13 @@ export class BotAI {
       if (isSlowTank) {
         py = this.side === 1 ? 3.5 : 28.5;
       } else if (princessDown) {
-        // Enemy princess tower is down: pressure the enemy pocket directly
         py = this.side === 1 ? 18.2 : 13.8;
       } else {
         py = this.side === 1 ? 13.8 : 18.2;
       }
 
-      const jitter = (Math.random() - 0.5) * 0.8;
-      if (this.tryPlay(engine, snap, cid, laneX + jitter, py)) {
+      const jitter = (this.rng() - 0.5) * 0.8;
+      if (this.tryPlay(engine, view, cid, laneX + jitter, py)) {
         return true;
       }
     }

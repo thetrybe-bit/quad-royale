@@ -1,4 +1,4 @@
-import type { CardDef, CardId, UnitStats } from './types.js';
+import type { CardDef, CardId, UnitKind, UnitStats } from './types.js';
 
 export const WEAK_WILD_DOG_STATS: UnitStats = {
   kind: 'weak_wild_dog',
@@ -315,6 +315,15 @@ export const ALL_CARD_IDS: CardId[] = [
   'campus_tesla',
   'buyi_kennel'
 ];
+
+export function getUnitStatsByKind(kind: UnitKind): UnitStats | undefined {
+  if (kind === 'weak_wild_dog') return WEAK_WILD_DOG_STATS;
+  if (kind === 'buyi_wild_dog') return BUYI_WILD_DOG_STATS;
+  if (Object.hasOwn(CARD_DEFS, kind)) {
+    return CARD_DEFS[kind as CardId].unit;
+  }
+  return undefined;
+}
 
 export const DEFAULT_DECK: CardId[] = [
   'wild_dog',

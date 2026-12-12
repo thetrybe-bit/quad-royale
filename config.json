@@ -1,0 +1,61 @@
+{
+  "server": {
+    "host": "0.0.0.0",
+    "port": 3000,
+    "trustProxy": false,
+    "hideLanUrls": false,
+    "allowedOrigins": [],
+    "staticCacheMaxAgeSec": 86400,
+    "immutableAssetsMaxAgeSec": 31536000,
+    "shutdownGraceMs": 5000
+  },
+  "websocket": {
+    "maxPayloadBytes": 65536,
+    "maxTotalClients": 200,
+    "maxClientsPerIp": 16,
+    "heartbeatIntervalMs": 30000,
+    "backpressureDropBytes": 262144,
+    "backpressureCloseBytes": 2097152,
+    "compression": {
+      "enabled": false,
+      "thresholdBytes": 1024,
+      "level": 1
+    }
+  },
+  "rateLimit": {
+    "msgWindowMs": 1000,
+    "msgMaxPerWindow": 40,
+    "ipMsgWindowMs": 1000,
+    "ipMsgMaxPerWindow": 120,
+    "joinRoomWindowMs": 60000,
+    "joinRoomMaxPerIp": 30
+  },
+  "rooms": {
+    "maxRooms": 128,
+    "schedulerIntervalMs": 16,
+    "maxCatchUpSteps": 4,
+    "disconnectGraceSec": 45,
+    "privateRoomIdleTimeoutSec": 600,
+    "quickMatchTimeoutSec": 60
+  },
+  "protocol": {
+    "deltaSync": true,
+    "keyframeIntervalTicks": 20,
+    "omitStaticFields": true,
+    "oneShotVfx": true
+  },
+  "bot": {
+    "defaultDifficulty": "normal"
+  },
+  "replay": {
+    "enabled": true,
+    "maxInMemory": 50,
+    "saveToDisk": false,
+    "saveDir": "data/replays",
+    "exposeApi": true
+  },
+  "logging": {
+    "structuredJson": true,
+    "level": "info"
+  }
+}

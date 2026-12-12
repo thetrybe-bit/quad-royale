@@ -2,18 +2,25 @@ import crypto from 'node:crypto';
 import { performance } from 'node:perf_hooks';
 import { pickBotDeck, validateDeck } from '../shared/cards.js';
 import { ARENA_HEIGHT, ARENA_WIDTH, TICK_DT, TICK_HZ } from '../shared/constants.js';
-import type { CardId, ServerMessage, Side } from '../shared/types.js';
+import type { BotDifficulty, CardId, ServerMessage, Side } from '../shared/types.js';
 import { BotAI } from './botAI.js';
-import { GameEngine } from './gameEngine.js';
+import {
+  DEFAULT_CONFIG,
+  validateConfig,
+  type AppConfig,
+  type DeepPartial,
+  type StructuredLogger
+} from './config.js';
+import { EngineWireSyncer, GameEngine } from './gameEngine.js';
+import { ReplayStore, type MatchReplay, type ReplayAction } from './replayStore.js';
 
-export const DEFAULT_DISCONNECT_GRACE_MS = 18_000;
-export const MAX_WS_BUFFERED_BYTES = 256 * 1024;
-export const MAX_WS_HARD_BUFFERED_BYTES = 2 * 1024 * 1024;
-export const DEFAULT_MAX_ACTIVE_ROOMS = 200;
-export const DEFAULT_MSG_RATE_LIMIT = 60;
-export const DEFAULT_MSG_RATE_WINDOW_MS = 2_000;
-export const DEFAULT_JOIN_FAIL_LIMIT = 8;
-export const DEFAULT_JOIN_FAIL_WINDOW_MS = 15_000;
+export const DEFAULT_DISCONNECT_GRACE_MS = DEFAULT_CONFIG.rooms.disconnectGraceSec * 1000;
+export const MAX_WS_BUFFERED_BYTES = DEFAULT_CONFIG.websocket.backpressureDropBytes;
+export const MAX_WS_HARD_BUFFERED_BYTES = DEFAULT_CONFIG.websocket.backpressureCloseBytes;
+export const DEFAULT_MAX_ACTIVE_ROOMS = DEFAULT_CONFIG.rooms.maxRooms;
+
+const VALID_BOT_DIFFICULTIES = new Set<BotDifficulty>(['easy', 'normal', 'hard']);
+const REMATCH_COOLDOWN_MS = 15_000;
 
 export interface SocketLike {
   readonly readyState: number;
@@ -23,6 +30,9 @@ export interface SocketLike {
 }
 
 export interface RoomManagerOptions {
+  config?: AppConfig | DeepPartial<AppConfig>;
+  logger?: StructuredLogger;
+  // Legacy convenience overrides (preserve backward compatibility with existing unit tests)
   disconnectGraceMs?: number;
   maxActiveRooms?: number;
   msgRateLimit?: number;
@@ -33,6 +43,7 @@ export interface RoomManagerOptions {
 
 interface ClientMeta {
   ws: SocketLike;
+  clientIp: string;
   sessionId: string;
   resumeToken: string;
   roomId?: string;
@@ -40,20 +51,58 @@ interface ClientMeta {
   deck: CardId[];
   msgTimestamps: number[];
   joinFailTimestamps: number[];
+  lastOpponentSessionId?: string;
+  lastMatchEndedAt?: number;
+}
+
+interface QuickQueueEntry {
+  meta: ClientMeta;
+  enqueuedAt: number;
+}
+
+interface PrivateWaitEntry {
+  host: ClientMeta;
+  createdAt: number;
 }
 
 interface GameRoom {
   id: string;
   code?: string;
   mode: 'bot' | 'pvp';
+  botDifficulty?: BotDifficulty;
   engine: GameEngine;
+  syncer: EngineWireSyncer;
   bot?: BotAI;
   clients: [ClientMeta | null, ClientMeta | null];
   sessionIds: [string | null, string | null];
   resumeTokens: [string | null, string | null];
   disconnectTimers: [ReturnType<typeof setTimeout> | null, ReturnType<typeof setTimeout> | null];
-  timer?: ReturnType<typeof setInterval>;
+  forceKeyframeSides: Set<Side>;
+  lastNow: number;
+  accumulatorMs: number;
+  startedAtIso: string;
+  initialInfiniteElixirSides: Side[];
+  replayActions: ReplayAction[];
   endedNotified: boolean;
+}
+
+export interface RoomManagerMetrics {
+  activeRooms: number;
+  botRooms: number;
+  pvpRooms: number;
+  onlinePlayers: number;
+  waitingQuick: number;
+  waitingPrivate: number;
+  backpressureDroppedFrames: number;
+  keyframesSent: number;
+  deltasSent: number;
+  replaysStored: number;
+  schedulerTickMs: {
+    avg: number;
+    p95: number;
+    p99: number;
+    max: number;
+  };
 }
 
 function generateSessionId(): string {
@@ -95,32 +144,70 @@ function pruneSlidingWindow(timestamps: number[], now: number, windowMs: number)
   }
 }
 
+function round3(v: number): number {
+  return Math.round(v * 1000) / 1000;
+}
+
+const NOOP_LOGGER: StructuredLogger = {
+  debug: () => {},
+  info: () => {},
+  warn: () => {},
+  error: () => {}
+};
+
 export class RoomManager {
+  public readonly config: AppConfig;
+  public readonly replayStore: ReplayStore;
+
+  private logger: StructuredLogger;
   private clients = new Map<SocketLike, ClientMeta>();
   private rooms = new Map<string, GameRoom>();
   private sessionToRoom = new Map<string, { roomId: string; side: Side }>();
-  private waitingQuick: ClientMeta | null = null;
-  private waitingPrivate = new Map<string, ClientMeta>();
+  private waitingQuick: QuickQueueEntry[] = [];
+  private waitingPrivate = new Map<string, PrivateWaitEntry>();
   private nextRoomNum = 1;
+
+  // Persistent IP-level sliding windows (survive socket disconnect/reconnect)
+  private ipMsgWindows = new Map<string, number[]>();
+  private ipJoinFailWindows = new Map<string, number[]>();
+
+  // Effective runtime parameters (config + optional programmatic overrides)
   private disconnectGraceMs: number;
   private maxActiveRooms: number;
   private msgRateLimit: number;
   private msgRateWindowMs: number;
   private joinFailLimit: number;
   private joinFailWindowMs: number;
+  private backpressureDropBytes: number;
+  private backpressureCloseBytes: number;
+
+  // Single global scheduler + rolling telemetry
+  private schedulerTimer?: ReturnType<typeof setInterval>;
+  private lastMaintenanceAt = 0;
+  private tickDurationSamples: number[] = [];
+  private backpressureDroppedFrames = 0;
+  private keyframesSent = 0;
+  private deltasSent = 0;
 
   constructor(opts?: RoomManagerOptions) {
-    this.disconnectGraceMs = opts?.disconnectGraceMs ?? DEFAULT_DISCONNECT_GRACE_MS;
-    this.maxActiveRooms = opts?.maxActiveRooms ?? DEFAULT_MAX_ACTIVE_ROOMS;
-    this.msgRateLimit = opts?.msgRateLimit ?? DEFAULT_MSG_RATE_LIMIT;
-    this.msgRateWindowMs = opts?.msgRateWindowMs ?? DEFAULT_MSG_RATE_WINDOW_MS;
-    this.joinFailLimit = opts?.joinFailLimit ?? DEFAULT_JOIN_FAIL_LIMIT;
-    this.joinFailWindowMs = opts?.joinFailWindowMs ?? DEFAULT_JOIN_FAIL_WINDOW_MS;
+    this.config = validateConfig(opts?.config);
+    this.logger = opts?.logger ?? NOOP_LOGGER;
+    this.replayStore = new ReplayStore(this.config.replay);
+
+    this.disconnectGraceMs = opts?.disconnectGraceMs ?? this.config.rooms.disconnectGraceSec * 1000;
+    this.maxActiveRooms = opts?.maxActiveRooms ?? this.config.rooms.maxRooms;
+    this.msgRateLimit = opts?.msgRateLimit ?? this.config.rateLimit.msgMaxPerWindow;
+    this.msgRateWindowMs = opts?.msgRateWindowMs ?? this.config.rateLimit.msgWindowMs;
+    this.joinFailLimit = opts?.joinFailLimit ?? this.config.rateLimit.joinRoomMaxPerIp;
+    this.joinFailWindowMs = opts?.joinFailWindowMs ?? this.config.rateLimit.joinRoomWindowMs;
+    this.backpressureDropBytes = this.config.websocket.backpressureDropBytes;
+    this.backpressureCloseBytes = this.config.websocket.backpressureCloseBytes;
   }
 
-  public addClient(ws: SocketLike): void {
+  public addClient(ws: SocketLike, clientIp = 'unknown'): void {
     this.clients.set(ws, {
       ws,
+      clientIp,
       sessionId: generateSessionId(),
       resumeToken: generateResumeToken(),
       deck: validateDeck(),
@@ -138,6 +225,7 @@ export class RoomManager {
     if (meta.roomId && meta.side !== undefined) {
       this.handleUnexpectedDisconnect(meta);
     }
+    this.stopSchedulerIfIdle();
   }
 
   public getStats(): { activeRooms: number; onlinePlayers: number } {
@@ -147,20 +235,89 @@ export class RoomManager {
     };
   }
 
+  public getMetrics(): RoomManagerMetrics {
+    let botRooms = 0;
+    let pvpRooms = 0;
+    for (const r of this.rooms.values()) {
+      if (r.mode === 'bot') botRooms++;
+      else pvpRooms++;
+    }
+
+    let avg = 0;
+    let p95 = 0;
+    let p99 = 0;
+    let max = 0;
+    if (this.tickDurationSamples.length > 0) {
+      const sorted = [...this.tickDurationSamples].sort((a, b) => a - b);
+      const sum = sorted.reduce((acc, v) => acc + v, 0);
+      avg = round3(sum / sorted.length);
+      p95 = round3(sorted[Math.min(sorted.length - 1, Math.floor(sorted.length * 0.95))]);
+      p99 = round3(sorted[Math.min(sorted.length - 1, Math.floor(sorted.length * 0.99))]);
+      max = round3(sorted[sorted.length - 1]);
+    }
+
+    return {
+      activeRooms: this.rooms.size,
+      botRooms,
+      pvpRooms,
+      onlinePlayers: this.clients.size,
+      waitingQuick: this.waitingQuick.length,
+      waitingPrivate: this.waitingPrivate.size,
+      backpressureDroppedFrames: this.backpressureDroppedFrames,
+      keyframesSent: this.keyframesSent,
+      deltasSent: this.deltasSent,
+      replaysStored: this.replayStore.size,
+      schedulerTickMs: { avg, p95, p99, max }
+    };
+  }
+
   public _getRoomEngineForTest(sessionId: string): GameEngine | undefined {
     const binding = this.sessionToRoom.get(sessionId);
     if (!binding) return undefined;
     return this.rooms.get(binding.roomId)?.engine;
   }
 
+  public _getRoomBotDifficultyForTest(sessionId: string): BotDifficulty | undefined {
+    const binding = this.sessionToRoom.get(sessionId);
+    if (!binding) return undefined;
+    return this.rooms.get(binding.roomId)?.botDifficulty;
+  }
+
+  public notifyShutdownAndDispose(message = '服务器正在维护重启，请稍后重连'): void {
+    for (const meta of this.clients.values()) {
+      this.send(meta.ws, { type: 'ERROR', message });
+      try {
+        meta.ws.close?.(1001, 'server_shutdown');
+      } catch {
+        // ignore
+      }
+    }
+    this.disposeAll();
+  }
+
   public disposeAll(): void {
+    if (this.schedulerTimer) {
+      clearInterval(this.schedulerTimer);
+      this.schedulerTimer = undefined;
+    }
     for (const room of [...this.rooms.values()]) {
       this.destroyRoom(room);
     }
-    this.waitingQuick = null;
+    this.waitingQuick = [];
     this.waitingPrivate.clear();
     this.sessionToRoom.clear();
     this.clients.clear();
+    this.ipMsgWindows.clear();
+    this.ipJoinFailWindows.clear();
+  }
+
+  private getOrCreateIpWindow(map: Map<string, number[]>, ip: string): number[] {
+    let arr = map.get(ip);
+    if (!arr) {
+      arr = [];
+      map.set(ip, arr);
+    }
+    return arr;
   }
 
   public handleMessage(ws: SocketLike, raw: string): void {
@@ -168,15 +325,33 @@ export class RoomManager {
     if (!meta) return;
 
     const now = performance.now();
+
+    // 1. Per-socket sliding window rate limit
     pruneSlidingWindow(meta.msgTimestamps, now, this.msgRateWindowMs);
     if (meta.msgTimestamps.length >= this.msgRateLimit) {
       if (meta.msgTimestamps.length === this.msgRateLimit) {
         meta.msgTimestamps.push(now);
+        this.logger.warn('rate_limit.socket', { ip: meta.clientIp, sessionId: meta.sessionId });
         this.send(ws, { type: 'ERROR', message: '请求过于频繁，请稍候再试' });
       }
       return;
     }
     meta.msgTimestamps.push(now);
+
+    // 2. Per-IP sliding window rate limit (persists across reconnects)
+    if (meta.clientIp !== 'unknown') {
+      const ipWin = this.getOrCreateIpWindow(this.ipMsgWindows, meta.clientIp);
+      pruneSlidingWindow(ipWin, now, this.config.rateLimit.ipMsgWindowMs);
+      if (ipWin.length >= this.config.rateLimit.ipMsgMaxPerWindow) {
+        if (ipWin.length === this.config.rateLimit.ipMsgMaxPerWindow) {
+          ipWin.push(now);
+          this.logger.warn('rate_limit.ip', { ip: meta.clientIp });
+          this.send(ws, { type: 'ERROR', message: '请求过于频繁，请稍候再试' });
+        }
+        return;
+      }
+      ipWin.push(now);
+    }
 
     let parsed: unknown;
     try {
@@ -209,8 +384,12 @@ export class RoomManager {
           this.send(ws, { type: 'ERROR', message: '当前对局房间已满，请稍后重试' });
           return;
         }
+        const difficulty: BotDifficulty =
+          typeof msg.difficulty === 'string' && VALID_BOT_DIFFICULTIES.has(msg.difficulty as BotDifficulty)
+            ? (msg.difficulty as BotDifficulty)
+            : this.config.bot.defaultDifficulty;
         meta.deck = validateDeck(msg.deck);
-        this.startBotRoom(meta, msg.infiniteElixir === true);
+        this.startBotRoom(meta, msg.infiniteElixir === true, difficulty);
         break;
       }
       case 'SET_INFINITE_ELIXIR': {
@@ -219,28 +398,25 @@ export class RoomManager {
         const room = this.rooms.get(meta.roomId);
         if (!room || room.mode !== 'bot' || room.endedNotified) return;
         room.engine.setInfiniteElixir(0, msg.enabled);
-        this.send(ws, { type: 'STATE_SNAPSHOT', snapshot: room.engine.getSnapshot(0) });
+        room.replayActions.push({
+          tick: room.engine.tick,
+          type: 'infinite_elixir',
+          side: 0,
+          enabled: msg.enabled
+        });
+        const frameJson = room.syncer.buildSingleKeyframePayload(0);
+        if (!this.sendRaw(ws, frameJson, true)) {
+          room.forceKeyframeSides.add(0);
+        } else {
+          this.keyframesSent++;
+        }
         break;
       }
       case 'QUICK_MATCH': {
         this.cleanupClientWaiting(meta);
         this.leaveActiveRoom(meta, true);
         meta.deck = validateDeck(msg.deck);
-        if (this.waitingQuick && this.waitingQuick.ws.readyState !== 1) {
-          this.waitingQuick = null;
-        }
-        if (this.waitingQuick && this.waitingQuick.ws !== ws && this.waitingQuick.ws.readyState === 1) {
-          if (this.rooms.size >= this.maxActiveRooms) {
-            this.send(ws, { type: 'ERROR', message: '当前对局房间已满，请稍后重试' });
-            return;
-          }
-          const opponent = this.waitingQuick;
-          this.waitingQuick = null;
-          this.startPvpRoom(opponent, meta);
-        } else {
-          this.waitingQuick = meta;
-          this.send(ws, { type: 'MATCH_WAITING', mode: 'quick' });
-        }
+        this.enqueueOrMatchQuick(meta, now);
         break;
       }
       case 'CREATE_ROOM': {
@@ -252,31 +428,33 @@ export class RoomManager {
           this.send(ws, { type: 'ERROR', message: '当前私有房间已满，请稍后重试' });
           return;
         }
-        this.waitingPrivate.set(code, meta);
+        this.waitingPrivate.set(code, { host: meta, createdAt: now });
+        this.ensureSchedulerRunning();
         this.send(ws, { type: 'ROOM_CREATED', roomCode: code });
         this.send(ws, { type: 'MATCH_WAITING', mode: 'room', roomCode: code });
         break;
       }
       case 'JOIN_ROOM': {
-        pruneSlidingWindow(meta.joinFailTimestamps, now, this.joinFailWindowMs);
-        if (meta.joinFailTimestamps.length >= this.joinFailLimit) {
+        if (this.isJoinRateLimited(meta, now)) {
+          this.logger.warn('rate_limit.join_room', { ip: meta.clientIp, sessionId: meta.sessionId });
           this.send(ws, { type: 'ERROR', message: '尝试加入房间过于频繁，请稍候再试' });
           return;
         }
 
         const code = typeof msg.roomCode === 'string' ? msg.roomCode.trim() : '';
         if (!/^\d{4}$/.test(code)) {
-          meta.joinFailTimestamps.push(now);
+          this.recordJoinFailure(meta, now);
           this.send(ws, { type: 'ERROR', message: '房间号格式无效（需为4位数字）' });
           return;
         }
 
-        const host = this.waitingPrivate.get(code);
+        const entry = this.waitingPrivate.get(code);
+        const host = entry?.host;
         if (host && host.ws.readyState !== 1) {
           this.waitingPrivate.delete(code);
         }
         if (!host || host.ws === ws || host.ws.readyState !== 1) {
-          meta.joinFailTimestamps.push(now);
+          this.recordJoinFailure(meta, now);
           this.send(ws, { type: 'ERROR', message: `房间 ${code} 不存在或已失效` });
           return;
         }
@@ -293,11 +471,13 @@ export class RoomManager {
       }
       case 'CANCEL_MATCH': {
         this.cleanupClientWaiting(meta);
+        this.stopSchedulerIfIdle();
         break;
       }
       case 'LEAVE_ROOM': {
         this.cleanupClientWaiting(meta);
         this.leaveActiveRoom(meta, true);
+        this.stopSchedulerIfIdle();
         break;
       }
       case 'PLAY_CARD': {
@@ -327,6 +507,14 @@ export class RoomManager {
         const res = room.engine.playCard(meta.side, slotIndex, x, y);
         if (!res.ok) {
           this.send(ws, { type: 'PLAY_REJECTED', reason: res.reason ?? '出牌失败' });
+        } else {
+          room.replayActions.push({
+            tick: room.engine.tick,
+            side: meta.side,
+            slotIndex,
+            x,
+            y
+          });
         }
         break;
       }
@@ -335,6 +523,64 @@ export class RoomManager {
         break;
       }
     }
+  }
+
+  private isJoinRateLimited(meta: ClientMeta, now: number): boolean {
+    pruneSlidingWindow(meta.joinFailTimestamps, now, this.joinFailWindowMs);
+    if (meta.joinFailTimestamps.length >= this.joinFailLimit) return true;
+
+    if (meta.clientIp !== 'unknown') {
+      const ipWin = this.getOrCreateIpWindow(this.ipJoinFailWindows, meta.clientIp);
+      pruneSlidingWindow(ipWin, now, this.config.rateLimit.joinRoomWindowMs);
+      if (ipWin.length >= this.config.rateLimit.joinRoomMaxPerIp) return true;
+    }
+    return false;
+  }
+
+  private recordJoinFailure(meta: ClientMeta, now: number): void {
+    meta.joinFailTimestamps.push(now);
+    if (meta.clientIp !== 'unknown') {
+      const ipWin = this.getOrCreateIpWindow(this.ipJoinFailWindows, meta.clientIp);
+      ipWin.push(now);
+    }
+  }
+
+  private enqueueOrMatchQuick(meta: ClientMeta, now: number): void {
+    // Prune closed sockets from FIFO queue
+    this.waitingQuick = this.waitingQuick.filter(
+      (entry) => entry.meta.ws.readyState === 1 && entry.meta.ws !== meta.ws
+    );
+
+    if (this.waitingQuick.length > 0) {
+      if (this.rooms.size >= this.maxActiveRooms) {
+        this.send(meta.ws, { type: 'ERROR', message: '当前对局房间已满，请稍后重试' });
+        return;
+      }
+
+      // FIFO preference: skip immediate rematch with last opponent if another waiter is available
+      let pickIdx = 0;
+      const inRematchCooldown =
+        meta.lastOpponentSessionId !== undefined &&
+        meta.lastMatchEndedAt !== undefined &&
+        now - meta.lastMatchEndedAt < REMATCH_COOLDOWN_MS;
+
+      if (inRematchCooldown && this.waitingQuick.length > 1) {
+        const altIdx = this.waitingQuick.findIndex(
+          (e) => e.meta.sessionId !== meta.lastOpponentSessionId
+        );
+        if (altIdx !== -1) {
+          pickIdx = altIdx;
+        }
+      }
+
+      const [matched] = this.waitingQuick.splice(pickIdx, 1);
+      this.startPvpRoom(matched.meta, meta);
+      return;
+    }
+
+    this.waitingQuick.push({ meta, enqueuedAt: now });
+    this.ensureSchedulerRunning();
+    this.send(meta.ws, { type: 'MATCH_WAITING', mode: 'quick' });
   }
 
   private findLiveClientBySessionId(sid: string, exclude: ClientMeta): ClientMeta | null {
@@ -358,7 +604,6 @@ export class RoomManager {
         const side = binding.side;
         const prevClient = room.clients[side];
 
-        // Already bound to this exact seat
         if (prevClient === meta) {
           this.send(meta.ws, {
             type: 'SESSION_READY',
@@ -372,7 +617,6 @@ export class RoomManager {
         const expectedToken = room.resumeTokens[side];
         const prevIsLive = prevClient !== null && prevClient.ws.readyState === 1;
 
-        // Block unauthenticated takeover of an active live player connection
         if (prevIsLive && !tokensMatch(expectedToken, providedToken)) {
           if (meta.roomId) {
             this.send(meta.ws, { type: 'ERROR', message: '目标会话当前在线，无法接管' });
@@ -390,7 +634,6 @@ export class RoomManager {
           return;
         }
 
-        // If caller supplied a resumeToken during grace period, it must match
         if (!prevIsLive && providedToken !== null && !tokensMatch(expectedToken, providedToken)) {
           if (meta.roomId) {
             this.send(meta.ws, { type: 'ERROR', message: '会话恢复凭证无效' });
@@ -408,7 +651,6 @@ export class RoomManager {
           return;
         }
 
-        // Clean up any existing waiting queue / active room on THIS socket before resuming
         this.cleanupClientWaiting(meta);
         this.leaveActiveRoom(meta, true);
 
@@ -447,10 +689,12 @@ export class RoomManager {
           roomCode: room.code,
           resumed: true
         });
-        this.send(meta.ws, {
-          type: 'STATE_SNAPSHOT',
-          snapshot: room.engine.getSnapshot(side)
-        });
+        const resumeJson = room.syncer.buildSingleKeyframePayload(side);
+        if (!this.sendRaw(meta.ws, resumeJson, true)) {
+          room.forceKeyframeSides.add(side);
+        } else {
+          this.keyframesSent++;
+        }
 
         if (room.mode === 'pvp') {
           const otherSide: Side = side === 0 ? 1 : 0;
@@ -462,11 +706,9 @@ export class RoomManager {
         return;
       }
 
-      // Clean stale session binding
       this.sessionToRoom.delete(sid);
     }
 
-    // Switching sessions while already in another room or waiting queue: clean up old bindings first
     if (meta.roomId) {
       this.cleanupClientWaiting(meta);
       this.leaveActiveRoom(meta, true);
@@ -474,7 +716,6 @@ export class RoomManager {
       this.cleanupClientWaiting(meta);
     }
 
-    // Prevent two live connections (e.g. dual browser tabs sharing storage) from colliding on sessionId
     if (this.findLiveClientBySessionId(sid, meta) !== null) {
       sid = generateSessionId();
       meta.resumeToken = generateResumeToken();
@@ -540,7 +781,6 @@ export class RoomManager {
     if (!room) return;
     room.disconnectTimers[side] = null;
 
-    // Player already reconnected before timeout fired
     if (room.clients[side] !== null) return;
 
     const sid = room.sessionIds[side];
@@ -553,16 +793,19 @@ export class RoomManager {
     if (room.mode === 'pvp' && !room.endedNotified) {
       const otherSide: Side = side === 0 ? 1 : 0;
       const other = room.clients[otherSide];
+      const reason = '对手断线超时，你直接获胜！';
       room.endedNotified = true;
+      this.recordRoomReplay(room, otherSide, reason);
       if (other && other.ws.readyState === 1) {
         this.send(other.ws, {
           type: 'MATCH_ENDED',
           winner: otherSide,
           crowns: room.engine.crowns,
-          reason: '对手断线超时，你直接获胜！'
+          reason
         });
       }
       this.destroyRoom(room);
+      this.stopSchedulerIfIdle();
       return;
     }
 
@@ -574,12 +817,13 @@ export class RoomManager {
         room.sessionIds[1] === null)
     ) {
       this.destroyRoom(room);
+      this.stopSchedulerIfIdle();
     }
   }
 
   private pruneStaleWaitingPrivate(): void {
-    for (const [code, host] of this.waitingPrivate.entries()) {
-      if (host.ws.readyState !== 1) {
+    for (const [code, entry] of this.waitingPrivate.entries()) {
+      if (entry.host.ws.readyState !== 1) {
         this.waitingPrivate.delete(code);
       }
     }
@@ -602,11 +846,11 @@ export class RoomManager {
   }
 
   private cleanupClientWaiting(meta: ClientMeta): void {
-    if (this.waitingQuick === meta) {
-      this.waitingQuick = null;
+    if (this.waitingQuick.length > 0) {
+      this.waitingQuick = this.waitingQuick.filter((entry) => entry.meta !== meta);
     }
-    for (const [code, host] of this.waitingPrivate.entries()) {
-      if (host === meta) {
+    for (const [code, entry] of this.waitingPrivate.entries()) {
+      if (entry.host === meta) {
         this.waitingPrivate.delete(code);
       }
     }
@@ -656,13 +900,15 @@ export class RoomManager {
     if (room.mode === 'pvp' && notifyOpponent && !room.endedNotified) {
       const otherSide: Side = oldSide === 0 ? 1 : 0;
       const other = room.clients[otherSide];
+      const reason = '对手已离开对局，你直接获胜！';
       room.endedNotified = true;
+      this.recordRoomReplay(room, otherSide, reason);
       if (other && other.ws.readyState === 1) {
         this.send(other.ws, {
           type: 'MATCH_ENDED',
           winner: otherSide,
           crowns: room.engine.crowns,
-          reason: '对手已离开对局，你直接获胜！'
+          reason
         });
       }
       this.destroyRoom(room);
@@ -675,22 +921,36 @@ export class RoomManager {
     }
   }
 
-  private startBotRoom(player: ClientMeta, infiniteElixir = false): void {
+  private startBotRoom(
+    player: ClientMeta,
+    infiniteElixir = false,
+    difficulty: BotDifficulty = this.config.bot.defaultDifficulty
+  ): void {
     const id = `room_${this.nextRoomNum++}`;
     const botDeck = pickBotDeck();
-    const engine = new GameEngine(player.deck, botDeck, {
-      infiniteElixirSides: infiniteElixir ? [0] : []
-    });
-    const bot = new BotAI(1);
+    const infiniteElixirSides: Side[] = infiniteElixir ? [0] : [];
+    const engine = new GameEngine(player.deck, botDeck, { infiniteElixirSides });
+    const bot = new BotAI(1, difficulty, (engine.seed ^ 0x9e3779b9) >>> 0);
+    const syncer = engine.createWireSyncer(this.config.protocol);
+    const now = performance.now();
+
     const room: GameRoom = {
       id,
       mode: 'bot',
+      botDifficulty: difficulty,
       engine,
+      syncer,
       bot,
       clients: [player, null],
       sessionIds: [player.sessionId, null],
       resumeTokens: [player.resumeToken, null],
       disconnectTimers: [null, null],
+      forceKeyframeSides: new Set<Side>(),
+      lastNow: now,
+      accumulatorMs: 0,
+      startedAtIso: new Date().toISOString(),
+      initialInfiniteElixirSides: infiniteElixirSides,
+      replayActions: [],
       endedNotified: false
     };
     player.roomId = id;
@@ -698,13 +958,26 @@ export class RoomManager {
     this.rooms.set(id, room);
     this.sessionToRoom.set(player.sessionId, { roomId: id, side: 0 });
 
+    this.logger.info('room.started', {
+      roomId: id,
+      mode: 'bot',
+      difficulty,
+      seed: engine.seed
+    });
+
     this.send(player.ws, { type: 'MATCH_STARTED', mySide: 0, mode: 'bot' });
-    this.send(player.ws, { type: 'STATE_SNAPSHOT', snapshot: engine.getSnapshot(0) });
-    this.startRoomLoop(room);
+    const initialFrames = syncer.buildTickPayloads([0], { forceKeyframe: true });
+    for (const f of initialFrames) {
+      if (this.sendRaw(player.ws, f.json, f.isKeyframe)) {
+        this.keyframesSent++;
+      } else {
+        room.forceKeyframeSides.add(0);
+      }
+    }
+    this.ensureSchedulerRunning();
   }
 
   private startPvpRoom(p0: ClientMeta, p1: ClientMeta, code?: string): void {
-    // Defense-in-depth: guarantee both seats always have distinct sessionIds
     if (p0.sessionId === p1.sessionId) {
       p1.sessionId = generateSessionId();
       p1.resumeToken = generateResumeToken();
@@ -718,122 +991,315 @@ export class RoomManager {
 
     const id = `room_${this.nextRoomNum++}`;
     const engine = new GameEngine(p0.deck, p1.deck);
+    const syncer = engine.createWireSyncer(this.config.protocol);
+    const now = performance.now();
+
     const room: GameRoom = {
       id,
       code,
       mode: 'pvp',
       engine,
+      syncer,
       clients: [p0, p1],
       sessionIds: [p0.sessionId, p1.sessionId],
       resumeTokens: [p0.resumeToken, p1.resumeToken],
       disconnectTimers: [null, null],
+      forceKeyframeSides: new Set<Side>(),
+      lastNow: now,
+      accumulatorMs: 0,
+      startedAtIso: new Date().toISOString(),
+      initialInfiniteElixirSides: [],
+      replayActions: [],
       endedNotified: false
     };
     p0.roomId = id;
     p0.side = 0;
     p1.roomId = id;
     p1.side = 1;
+    p0.lastOpponentSessionId = p1.sessionId;
+    p1.lastOpponentSessionId = p0.sessionId;
     this.rooms.set(id, room);
     this.sessionToRoom.set(p0.sessionId, { roomId: id, side: 0 });
     this.sessionToRoom.set(p1.sessionId, { roomId: id, side: 1 });
 
+    this.logger.info('room.started', {
+      roomId: id,
+      mode: 'pvp',
+      privateCode: Boolean(code),
+      seed: engine.seed
+    });
+
     this.send(p0.ws, { type: 'MATCH_STARTED', mySide: 0, mode: 'pvp', roomCode: code });
     this.send(p1.ws, { type: 'MATCH_STARTED', mySide: 1, mode: 'pvp', roomCode: code });
-    this.send(p0.ws, { type: 'STATE_SNAPSHOT', snapshot: engine.getSnapshot(0) });
-    this.send(p1.ws, { type: 'STATE_SNAPSHOT', snapshot: engine.getSnapshot(1) });
-    this.startRoomLoop(room);
+    const initialFrames = syncer.buildTickPayloads([0, 1], { forceKeyframe: true });
+    for (const f of initialFrames) {
+      const targetClient = room.clients[f.side];
+      if (!targetClient) continue;
+      if (this.sendRaw(targetClient.ws, f.json, f.isKeyframe)) {
+        this.keyframesSent++;
+      } else {
+        room.forceKeyframeSides.add(f.side);
+      }
+    }
+    this.ensureSchedulerRunning();
   }
 
-  private startRoomLoop(room: GameRoom): void {
+  private ensureSchedulerRunning(): void {
+    if (this.schedulerTimer) return;
+    this.schedulerTimer = setInterval(() => {
+      this.runSchedulerPass();
+    }, this.config.rooms.schedulerIntervalMs);
+  }
+
+  private stopSchedulerIfIdle(): void {
+    if (
+      this.schedulerTimer &&
+      this.rooms.size === 0 &&
+      this.waitingQuick.length === 0 &&
+      this.waitingPrivate.size === 0
+    ) {
+      clearInterval(this.schedulerTimer);
+      this.schedulerTimer = undefined;
+    }
+  }
+
+  private runSchedulerPass(): void {
+    const passStart = performance.now();
     const stepMs = 1000 / TICK_HZ;
-    let lastNow = performance.now();
-    let accumulatorMs = 0;
+    const maxSteps = this.config.rooms.maxCatchUpSteps;
+    const maxDeltaMs = Math.max(stepMs * maxSteps + 50, 250);
 
-    // 16ms wakeups + fixed-step accumulator eliminate Windows 15.6ms timer drift (16Hz -> exact 20.0Hz)
-    room.timer = setInterval(() => {
-      // Pause solo Bot match while player is temporarily disconnected during grace period
-      if (room.mode === 'bot' && !room.clients[0]) {
-        lastNow = performance.now();
-        accumulatorMs = 0;
-        return;
-      }
+    for (const room of [...this.rooms.values()]) {
+      this.tickRoom(room, passStart, stepMs, maxSteps, maxDeltaMs);
+    }
 
-      const now = performance.now();
-      const deltaMs = Math.min(250, Math.max(0, now - lastNow));
-      lastNow = now;
-      accumulatorMs += deltaMs;
+    // Periodic queue timeout & IP-window maintenance (~every 500ms)
+    if (passStart - this.lastMaintenanceAt >= 500) {
+      this.lastMaintenanceAt = passStart;
+      this.runMaintenance(passStart);
+    }
 
-      let stepped = false;
-      let stepsThisWake = 0;
-      const maxStepsPerWake = 4;
+    const passElapsedMs = performance.now() - passStart;
+    this.tickDurationSamples.push(passElapsedMs);
+    if (this.tickDurationSamples.length > 200) {
+      this.tickDurationSamples.shift();
+    }
 
-      while (accumulatorMs >= stepMs && stepsThisWake < maxStepsPerWake) {
-        accumulatorMs -= stepMs;
-        stepsThisWake++;
-        stepped = true;
+    this.stopSchedulerIfIdle();
+  }
 
-        if (room.engine.phase !== 'ended') {
-          room.bot?.update(room.engine, TICK_DT);
-          room.engine.step(TICK_DT);
+  private runMaintenance(now: number): void {
+    // 1. Expire timed-out quick match waiters
+    const quickTimeoutMs = this.config.rooms.quickMatchTimeoutSec * 1000;
+    if (this.waitingQuick.length > 0) {
+      const kept: QuickQueueEntry[] = [];
+      for (const entry of this.waitingQuick) {
+        if (entry.meta.ws.readyState !== 1) continue;
+        if (now - entry.enqueuedAt >= quickTimeoutMs) {
+          this.send(entry.meta.ws, {
+            type: 'ERROR',
+            message: '快速匹配超时，请重试或选择人机对战'
+          });
+          continue;
         }
-        if (room.engine.phase === 'ended') {
-          break;
+        kept.push(entry);
+      }
+      this.waitingQuick = kept;
+    }
+
+    // 2. Expire idle private waiting rooms
+    const privateIdleMs = this.config.rooms.privateRoomIdleTimeoutSec * 1000;
+    for (const [code, entry] of this.waitingPrivate.entries()) {
+      if (entry.host.ws.readyState !== 1) {
+        this.waitingPrivate.delete(code);
+        continue;
+      }
+      if (now - entry.createdAt >= privateIdleMs) {
+        this.waitingPrivate.delete(code);
+        this.send(entry.host.ws, {
+          type: 'ERROR',
+          message: `私有房间 ${code} 空闲超时已自动关闭`
+        });
+      }
+    }
+
+    // 3. Prune stale IP rate-limit maps so memory stays bounded
+    for (const [ip, win] of this.ipMsgWindows.entries()) {
+      pruneSlidingWindow(win, now, this.config.rateLimit.ipMsgWindowMs);
+      if (win.length === 0) this.ipMsgWindows.delete(ip);
+    }
+    for (const [ip, win] of this.ipJoinFailWindows.entries()) {
+      pruneSlidingWindow(win, now, this.config.rateLimit.joinRoomWindowMs);
+      if (win.length === 0) this.ipJoinFailWindows.delete(ip);
+    }
+  }
+
+  private tickRoom(
+    room: GameRoom,
+    now: number,
+    stepMs: number,
+    maxSteps: number,
+    maxDeltaMs: number
+  ): void {
+    // Pause solo Bot match while player is temporarily disconnected during grace period
+    if (room.mode === 'bot' && !room.clients[0]) {
+      room.lastNow = now;
+      room.accumulatorMs = 0;
+      return;
+    }
+
+    const deltaMs = Math.min(maxDeltaMs, Math.max(0, now - room.lastNow));
+    room.lastNow = now;
+    room.accumulatorMs += deltaMs;
+
+    let stepped = false;
+    let stepsThisWake = 0;
+
+    while (room.accumulatorMs >= stepMs && stepsThisWake < maxSteps) {
+      room.accumulatorMs -= stepMs;
+      stepsThisWake++;
+      stepped = true;
+
+      if (room.engine.phase !== 'ended') {
+        room.bot?.update(room.engine, TICK_DT);
+        room.engine.step(TICK_DT);
+      }
+      if (room.engine.phase === 'ended') {
+        break;
+      }
+    }
+
+    if (!stepped && room.engine.phase !== 'ended') {
+      return;
+    }
+
+    const activeSides: Side[] = [];
+    for (const side of [0, 1] as Side[]) {
+      const client = room.clients[side];
+      if (client && client.ws.readyState === 1) {
+        activeSides.push(side);
+      }
+    }
+
+    if (activeSides.length > 0) {
+      const frames = room.syncer.buildTickPayloads(activeSides, {
+        forceKeyframe: room.engine.phase === 'ended',
+        forceKeyframeSides: room.forceKeyframeSides.size > 0 ? room.forceKeyframeSides : undefined
+      });
+      for (const f of frames) {
+        const client = room.clients[f.side];
+        if (!client) continue;
+        const sent = this.sendRaw(client.ws, f.json, f.isKeyframe);
+        if (sent) {
+          room.forceKeyframeSides.delete(f.side);
+          if (f.isKeyframe) this.keyframesSent++;
+          else this.deltasSent++;
+        } else {
+          // Dropped under backpressure -> self-heal with full keyframe on next tick
+          room.forceKeyframeSides.add(f.side);
         }
       }
+    }
 
-      if (!stepped && room.engine.phase !== 'ended') {
-        return;
-      }
+    if (room.engine.phase === 'ended' && !room.endedNotified) {
+      room.endedNotified = true;
+      const winner = room.engine.winner ?? 'draw';
+      const reason = room.engine.winReason;
+      this.recordRoomReplay(room, winner, reason);
 
       for (const side of [0, 1] as Side[]) {
         const client = room.clients[side];
-        if (!client || client.ws.readyState !== 1) continue;
-        this.send(client.ws, {
-          type: 'STATE_SNAPSHOT',
-          snapshot: room.engine.getSnapshot(side)
-        });
-      }
-
-      if (room.engine.phase === 'ended' && !room.endedNotified) {
-        room.endedNotified = true;
-        for (const side of [0, 1] as Side[]) {
-          const client = room.clients[side];
-          if (client && client.ws.readyState === 1) {
-            this.send(client.ws, {
-              type: 'MATCH_ENDED',
-              winner: room.engine.winner ?? 'draw',
-              crowns: room.engine.crowns,
-              reason: room.engine.winReason
-            });
-          }
+        if (client && client.ws.readyState === 1) {
+          this.send(client.ws, {
+            type: 'MATCH_ENDED',
+            winner,
+            crowns: room.engine.crowns,
+            reason
+          });
         }
-        // Destroy immediately after sending final snapshot + MATCH_ENDED to prevent room leaks
-        this.destroyRoom(room);
       }
-    }, 16);
+      this.destroyRoom(room);
+    }
+  }
+
+  private recordRoomReplay(room: GameRoom, winner: Side | 'draw', winReason: string): void {
+    const replay: MatchReplay = {
+      replayVersion: 1,
+      id: `${room.id}_${Date.now().toString(36)}_${crypto.randomBytes(3).toString('hex')}`,
+      seed: room.engine.seed,
+      mode: room.mode,
+      botDifficulty: room.botDifficulty,
+      infiniteElixirSides:
+        room.initialInfiniteElixirSides.length > 0
+          ? [...room.initialInfiniteElixirSides]
+          : undefined,
+      startedAt: room.startedAtIso,
+      endedAt: new Date().toISOString(),
+      durationTicks: room.engine.tick,
+      winner,
+      winReason,
+      crowns: [room.engine.crowns[0], room.engine.crowns[1]],
+      deck0: [...room.engine.initialDeck0],
+      deck1: [...room.engine.initialDeck1],
+      actions: room.replayActions
+    };
+    this.replayStore.save(replay);
+    this.logger.info('room.ended', {
+      roomId: room.id,
+      mode: room.mode,
+      winner,
+      crowns: replay.crowns,
+      durationTicks: replay.durationTicks,
+      replayId: replay.id
+    });
   }
 
   private destroyRoom(room: GameRoom): void {
-    if (room.timer) {
-      clearInterval(room.timer);
-      room.timer = undefined;
-    }
+    const endedAt = performance.now();
     this.clearRoomSessions(room);
     for (const side of [0, 1] as Side[]) {
       const client = room.clients[side];
       if (client) {
         client.roomId = undefined;
         client.side = undefined;
+        client.lastMatchEndedAt = endedAt;
         room.clients[side] = null;
       }
     }
     this.rooms.delete(room.id);
   }
 
+  private sendRaw(ws: SocketLike, payload: string, isKeyframe: boolean): boolean {
+    if (ws.readyState !== 1) return false;
+    if (typeof ws.bufferedAmount === 'number') {
+      if (ws.bufferedAmount > this.backpressureCloseBytes) {
+        try {
+          ws.close?.(1008, 'backpressure_overflow');
+        } catch {
+          // ignore
+        }
+        return false;
+      }
+      if (ws.bufferedAmount > this.backpressureDropBytes) {
+        this.backpressureDroppedFrames++;
+        return false;
+      }
+    }
+    try {
+      ws.send(payload);
+      return true;
+    } catch {
+      if (!isKeyframe) {
+        this.backpressureDroppedFrames++;
+      }
+      return false;
+    }
+  }
+
   private send(ws: SocketLike, msg: ServerMessage): void {
     if (ws.readyState !== 1) return;
     if (typeof ws.bufferedAmount === 'number') {
-      if (ws.bufferedAmount > MAX_WS_HARD_BUFFERED_BYTES) {
+      if (ws.bufferedAmount > this.backpressureCloseBytes) {
         try {
           ws.close?.(1008, 'backpressure_overflow');
         } catch {
@@ -841,8 +1307,11 @@ export class RoomManager {
         }
         return;
       }
-      if (msg.type === 'STATE_SNAPSHOT' && ws.bufferedAmount > MAX_WS_BUFFERED_BYTES) {
-        // Drop non-critical intermediate snapshot frame under network backpressure
+      if (
+        (msg.type === 'STATE_SNAPSHOT' || msg.type === 'STATE_DELTA') &&
+        ws.bufferedAmount > this.backpressureDropBytes
+      ) {
+        this.backpressureDroppedFrames++;
         return;
       }
     }
