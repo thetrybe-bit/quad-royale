@@ -1,0 +1,185 @@
+name: Native Clients & Asset Guard
+
+on:
+  push:
+    paths:
+      - 'native/**'
+      - 'shared/**'
+      - 'public/models/**'
+      - 'public/art/cards/**'
+      - 'public/fonts/**'
+      - 'config.json'
+      - '.github/workflows/native-clients.yml'
+  pull_request:
+    paths:
+      - 'native/**'
+      - 'shared/**'
+      - 'public/models/**'
+      - 'public/art/cards/**'
+      - 'public/fonts/**'
+      - 'config.json'
+      - '.github/workflows/native-clients.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build-windows-cpp:
+    name: Build Windows C++20 Client (MSVC)
+    runs-on: windows-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Build zero-dependency Win32/D3D11 client (Release)
+        shell: powershell
+        run: powershell -ExecutionPolicy Bypass -File native/windows/build.ps1 -Config Release
+
+      - name: Verify executable output
+        shell: powershell
+        run: |
+          if (-not (Test-Path 'native/windows/build/QuadRoyale.exe')) {
+            throw 'Expected native/windows/build/QuadRoyale.exe to exist'
+          }
+          Get-Item 'native/windows/build/QuadRoyale.exe' | Select-Object FullName, Length
+
+  build-macos-swift:
+    name: Build macOS Swift 5.9 Client (Apple Silicon)
+    runs-on: macos-14
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Check Swift toolchain
+        run: swift --version
+
+      - name: Build zero-dependency AppKit/SceneKit client (Release)
+        working-directory: native/macos
+        run: swift build -c release
+
+  verify-assets-and-config:
+    name: Verify config.json, GLB Headers & Asset Alignment
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: Validate config.json, 14 GLB models, card art, and offline font
+        run: |
+          node - <<'EOF'
+          const fs = require('node:fs');
+          const path = require('node:path');
+
+          const fail = (msg) => {
+            console.error(`::error::${msg}`);
+            process.exit(1);
+          };
+
+          // 1. Validate root config.json structure and key bounds
+          if (!fs.existsSync('config.json')) {
+            fail('Missing root config.json');
+          }
+          let cfg;
+          try {
+            cfg = JSON.parse(fs.readFileSync('config.json', 'utf8'));
+          } catch (err) {
+            fail(`Invalid config.json: ${err.message}`);
+          }
+          const requiredSections = [
+            'server', 'websocket', 'rateLimit', 'rooms',
+            'protocol', 'bot', 'replay', 'logging'
+          ];
+          for (const sec of requiredSections) {
+            if (!cfg[sec] || typeof cfg[sec] !== 'object' || Array.isArray(cfg[sec])) {
+              fail(`config.json missing required object section: ${sec}`);
+            }
+          }
+          if (!Number.isInteger(cfg.server.port) || cfg.server.port < 1 || cfg.server.port > 65535) {
+            fail(`Invalid config.json server.port: ${cfg.server.port}`);
+          }
+          if (!(cfg.websocket.maxPayloadBytes > 0) || !(cfg.rooms.maxRooms > 0)) {
+            fail('Invalid config.json websocket.maxPayloadBytes or rooms.maxRooms');
+          }
+
+          // 2. Parse ALL_CARD_IDS from shared/cards.ts
+          const cardsSrc = fs.readFileSync('shared/cards.ts', 'utf8');
+          const match = cardsSrc.match(/export const ALL_CARD_IDS\s*:\s*CardId\[\]\s*=\s*\[([\s\S]*?)\];/);
+          if (!match) {
+            fail('Failed to parse ALL_CARD_IDS from shared/cards.ts');
+          }
+          const cardIds = [...match[1].matchAll(/'([a-z0-9_]+)'/g)].map((m) => m[1]);
+          if (cardIds.length === 0) {
+            fail('ALL_CARD_IDS is empty');
+          }
+
+          const extraModelIds = ['weak_wild_dog', 'buyi_wild_dog', 'tower_king', 'tower_princess'];
+          const expectedModels = [...new Set([...cardIds, ...extraModelIds])];
+          const MAX_GLB_BYTES = 10 * 1024 * 1024;
+          const PNG_MAGIC = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
+
+          // 3. Verify every expected .glb binary header, JSON chunk, and 10MB limit
+          let totalGlbBytes = 0;
+          for (const id of expectedModels) {
+            const glbPath = path.join('public/models', `${id}.glb`);
+            if (!fs.existsSync(glbPath)) {
+              fail(`Missing GLB model: ${glbPath}`);
+            }
+            const buf = fs.readFileSync(glbPath);
+            totalGlbBytes += buf.byteLength;
+            if (buf.byteLength < 20) {
+              fail(`GLB too small: ${glbPath} (${buf.byteLength} bytes)`);
+            }
+            if (buf.byteLength > MAX_GLB_BYTES) {
+              fail(`GLB exceeds 10MB limit: ${glbPath} (${buf.byteLength} bytes)`);
+            }
+            const magic = buf.readUInt32LE(0);
+            const version = buf.readUInt32LE(4);
+            const totalLen = buf.readUInt32LE(8);
+            const jsonLen = buf.readUInt32LE(12);
+            const jsonType = buf.readUInt32LE(16);
+            if (magic !== 0x46546c67 || version !== 2 || totalLen !== buf.byteLength || jsonType !== 0x4e4f534a) {
+              fail(`Corrupt GLB binary header: ${glbPath}`);
+            }
+            let json;
+            try {
+              json = JSON.parse(buf.subarray(20, 20 + jsonLen).toString('utf8').trim());
+            } catch (err) {
+              fail(`Invalid GLB JSON chunk in ${glbPath}: ${err.message}`);
+            }
+            if (!Array.isArray(json.nodes) || json.nodes.length === 0) {
+              fail(`GLB has no scene nodes: ${glbPath}`);
+            }
+          }
+
+          // 4. Verify every card in ALL_CARD_IDS has matching valid PNG card art
+          for (const id of cardIds) {
+            const artPath = path.join('public/art/cards', `${id}.png`);
+            if (!fs.existsSync(artPath)) {
+              fail(`Missing card art: ${artPath}`);
+            }
+            const head = fs.readFileSync(artPath).subarray(0, 8);
+            if (!head.equals(PNG_MAGIC)) {
+              fail(`Invalid PNG header in card art: ${artPath}`);
+            }
+          }
+
+          // 5. Verify local offline ZCOOL KuaiLe font
+          const fontPath = 'public/fonts/zcool-kuaile.woff2';
+          if (!fs.existsSync(fontPath)) {
+            fail(`Missing local offline font: ${fontPath}`);
+          }
+          const fontBuf = fs.readFileSync(fontPath);
+          if (fontBuf.subarray(0, 4).toString('ascii') !== 'wOF2' || fontBuf.readUInt32BE(8) !== fontBuf.byteLength) {
+            fail(`Invalid WOFF2 font header: ${fontPath}`);
+          }
+
+          console.log(
+            `OK: config.json valid, ${expectedModels.length} GLBs (${(totalGlbBytes / 1024 / 1024).toFixed(2)} MiB), ${cardIds.length} card PNGs, offline WOFF2 (${(fontBuf.byteLength / 1024).toFixed(1)} KB).`
+          );
+          EOF
