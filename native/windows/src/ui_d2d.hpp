@@ -154,14 +154,13 @@ struct UiViewState {
   std::string resultReason;
   int resultMySide = 0;
 
-  // Opening splash state (strictly no skip button)
+  // Opening splash state (strictly no skip button, 1:1 Web parity)
   SplashStage splashStage = SplashStage::None;
   float splashStageElapsed = 0.0f;
   float splashExitAlpha = 1.0f;
   float splashProgress = 0.0f;  // 0.0 .. 1.0
-  std::string splashStatusText = "正在加载 3D 校园模型 (0/14)...";
   std::string splashTipText;
-  float splashBarkPulse = 0.0f;
+  float splashBarkPulse = 0.0f;  // 0.0 .. 1.0 progress of 0.36s posterBarkPunch
 
   // 3D Match Replay state (matching REPLAY_STATE protocol)
   std::string replayId;
@@ -237,6 +236,7 @@ class UiD2D {
   void drawBattleChrome(const UiViewState& ui, const GameStateSnapshot& snap, float W, float H);
   void drawReplayHud(const UiViewState& ui, const GameStateSnapshot& snap, float W, float H);
   void drawSplashOverlay(const UiViewState& ui, float W, float H);
+  void ensureEmblemMaskBitmap();
   void drawLobby(const UiViewState& ui, float W, float H);
   void drawLobbyBattleTab(const UiViewState& ui, const D2D1_RECT_F& area);
   void drawLobbyDeckTab(const UiViewState& ui, const D2D1_RECT_F& area);
@@ -263,8 +263,8 @@ class UiD2D {
   Microsoft::WRL::ComPtr<IDWriteTextFormat> fmtTiny_;
   Microsoft::WRL::ComPtr<IDWriteTextFormat> fmtBigNum_;
   Microsoft::WRL::ComPtr<IDWriteTextFormat> fmtGiantCountdown_;
-  Microsoft::WRL::ComPtr<IDWriteTextFormat> fmtSplashTitle_;
-  Microsoft::WRL::ComPtr<IDWriteTextFormat> fmtSplashSub_;
+  Microsoft::WRL::ComPtr<IDWriteTextFormat> fmtSplashChar_;
+  Microsoft::WRL::ComPtr<ID2D1Bitmap1> emblemMaskBmp_;
 
   std::unordered_map<std::string, Microsoft::WRL::ComPtr<ID2D1Bitmap1>> artCache_;
   std::deque<PendingArtItem> pendingArtQueue_;

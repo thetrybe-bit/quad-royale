@@ -997,24 +997,21 @@ final class MainWindowController: NSWindowController,
 
     // MARK: - Full 2-Stage Opening Splash Ceremony (Zero Skip, Async 14-GLB Warmup)
 
-    private func formatSplashProgress(_ state: SplashProgressState) -> (Double, String) {
+    private func computeSplashProgressFraction(_ state: SplashProgressState) -> Double {
         if state.assetsReady {
-            return (1.0, "准备就绪！")
+            return 1.0
         }
         let total = max(1, state.glbTotal)
         let loaded = min(total, state.glbLoaded)
         let frac = (Double(loaded) / Double(total)) * 0.85
-        let text = (loaded < total)
-            ? "正在加载 3D 校园模型 (\(loaded)/\(total))..."
-            : "正在初始化卡牌与音频资源..."
-        return (min(0.95, frac), text)
+        return min(0.95, frac)
     }
 
     private func tryCompleteSplash(runId: Int) {
         guard splashRunId == runId, inSplash, let state = activeSplashState, !state.finishing else { return }
         guard state.minDurationDone && state.assetsReady else { return }
         state.finishing = true
-        splashOverlay.updateProgress(fraction: 1.0, text: "准备就绪！")
+        splashOverlay.updateProgress(fraction: 1.0)
         splashOverlay.fadeOutAndHide { [weak self] in
             guard let self, self.splashRunId == runId else { return }
             self.inSplash = false
@@ -1051,9 +1048,9 @@ final class MainWindowController: NSWindowController,
                       let state = self.activeSplashState else { return }
                 state.glbLoaded = loaded
                 state.glbTotal = total
-                if state.stage2Shown {
-                    let (f, txt) = self.formatSplashProgress(state)
-                    self.splashOverlay.updateProgress(fraction: f, text: txt)
+                if state.stage2Shown && !isReplay {
+                    let f = self.computeSplashProgressFraction(state)
+                    self.splashOverlay.updateProgress(fraction: f)
                 }
             }
             guard self.splashRunId == myRun, let state = self.activeSplashState else { return }
@@ -1061,13 +1058,13 @@ final class MainWindowController: NSWindowController,
             self.audio.ensureReady()
             state.assetsReady = true
             if state.stage2Shown && !isReplay {
-                self.splashOverlay.updateProgress(fraction: 1.0, text: "准备就绪！")
+                self.splashOverlay.updateProgress(fraction: 1.0)
             }
             self.tryCompleteSplash(runId: myRun)
         }
 
         // Stage 1 blackout -> Stage 2 key-art loading screen (~2.5s)
-        let blackoutMs = max(900, timing.stage1CutMs - 240)
+        let blackoutMs = max(900, timing.stage1CutMs - 260)
         Task { @MainActor [weak self] in
             try? await Task.sleep(nanoseconds: UInt64(blackoutMs) * 1_000_000)
             guard let self, self.splashRunId == myRun, self.inSplash else { return }
@@ -1080,7 +1077,7 @@ final class MainWindowController: NSWindowController,
                   let state = self.activeSplashState else { return }
             state.stage2Shown = true
             if isReplay {
-                self.splashOverlay.enterStage2Loading(fraction: 0.14, text: "正在加载 3D 校园模型 (14/14)...")
+                self.splashOverlay.enterStage2Loading(fraction: 0.08)
                 // Smooth visual sweep during replay ceremony while honoring real readiness
                 let steps = 12
                 let stage2Ms = max(800, timing.totalDurationMs - timing.stage1CutMs - 250)
@@ -1089,13 +1086,12 @@ final class MainWindowController: NSWindowController,
                     try? await Task.sleep(nanoseconds: stepNs)
                     guard self.splashRunId == myRun, self.inSplash,
                           let st = self.activeSplashState, !st.finishing else { return }
-                    let pct = min(0.96, 0.14 + (Double(step) / Double(steps)) * 0.82)
-                    let txt = step < steps ? "正在加载 3D 校园模型 (14/14)..." : "准备就绪！"
-                    self.splashOverlay.updateProgress(fraction: pct, text: txt)
+                    let pct = min(0.98, 0.08 + (Double(step) / Double(steps)) * 0.90)
+                    self.splashOverlay.updateProgress(fraction: pct)
                 }
             } else {
-                let (f, txt) = self.formatSplashProgress(state)
-                self.splashOverlay.enterStage2Loading(fraction: max(0.08, f), text: txt)
+                let f = self.computeSplashProgressFraction(state)
+                self.splashOverlay.enterStage2Loading(fraction: max(0.08, f))
             }
         }
 
@@ -1126,8 +1122,7 @@ final class MainWindowController: NSWindowController,
         if stopAudio {
             audio.stopSplashIntro()
         }
-        splashOverlay.isHidden = true
-        splashOverlay.alphaValue = 1.0
+        splashOverlay.resetAnimationsAndHide()
     }
 
     // MARK: - 3D Server-Streamed Battle Replay Session

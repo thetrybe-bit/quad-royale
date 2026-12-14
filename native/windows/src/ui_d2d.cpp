@@ -113,8 +113,10 @@ bool UiD2D::init(
   makeFmt(10.0f, DWRITE_FONT_WEIGHT_BOLD, fmtTiny_);
   makeFmt(24.0f, DWRITE_FONT_WEIGHT_EXTRA_BOLD, fmtBigNum_);
   makeFmt(64.0f, DWRITE_FONT_WEIGHT_BLACK, fmtGiantCountdown_);
-  makeFmt(54.0f, DWRITE_FONT_WEIGHT_BLACK, fmtSplashTitle_);
-  makeFmt(17.0f, DWRITE_FONT_WEIGHT_BOLD, fmtSplashSub_);
+  makeFmt(88.0f, DWRITE_FONT_WEIGHT_BLACK, fmtSplashChar_);
+  if (fmtSplashChar_) {
+    fmtSplashChar_->SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP);
+  }
 
   CoCreateInstance(CLSID_WICImagingFactory, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&wic_));
 
@@ -122,6 +124,8 @@ bool UiD2D::init(
     if (outErr) *outErr = "Failed to bind DXGI backbuffer to Direct2D";
     return false;
   }
+
+  ensureEmblemMaskBitmap();
 
   artCache_.clear();
   pendingArtQueue_.clear();
@@ -147,8 +151,8 @@ void UiD2D::shutdown() {
   fmtTiny_.Reset();
   fmtBigNum_.Reset();
   fmtGiantCountdown_.Reset();
-  fmtSplashTitle_.Reset();
-  fmtSplashSub_.Reset();
+  fmtSplashChar_.Reset();
+  emblemMaskBmp_.Reset();
   brush_.Reset();
   wic_.Reset();
   dwrite_.Reset();
@@ -907,143 +911,264 @@ void UiD2D::drawReplayHud(const UiViewState& ui, const GameStateSnapshot& snap, 
   addHit(exitR, UiAction::StopReplay);
 }
 
+void UiD2D::ensureEmblemMaskBitmap() {
+  if (!dc_ || !fmtSplashChar_ || !brush_ || emblemMaskBmp_) return;
+  D2D1_BITMAP_PROPERTIES1 props = D2D1::BitmapProperties1(
+      D2D1_BITMAP_OPTIONS_TARGET,
+      D2D1::PixelFormat(DXGI_FORMAT_B8G8R8A8_UNORM, D2D1_ALPHA_MODE_PREMULTIPLIED),
+      96.0f, 96.0f);
+  ComPtr<ID2D1Bitmap1> maskBmp;
+  if (FAILED(dc_->CreateBitmap(D2D1::SizeU(220, 220), nullptr, 0, &props, &maskBmp))) return;
+
+  ComPtr<ID2D1Image> prevTarget;
+  dc_->GetTarget(&prevTarget);
+  dc_->SetTarget(maskBmp.Get());
+  dc_->BeginDraw();
+  dc_->SetTransform(D2D1::Matrix3x2F::Identity());
+  dc_->Clear(D2D1::ColorF(0, 0, 0, 0));
+
+  struct CharSpec { const char* utf8; float cx; float cy; };
+  const CharSpec chars[4] = {
+      {"野", 60.0f, 61.0f},
+      {"狗", 160.0f, 61.0f},
+      {"战", 60.0f, 160.0f},
+      {"争", 160.0f, 160.0f},
+  };
+  const D2D1_POINT_2F boldOffsets[5] = {
+      {-2.0f, 0.0f}, {2.0f, 0.0f}, {0.0f, -2.0f}, {0.0f, 2.0f}, {0.0f, 0.0f},
+  };
+  for (const auto& ch : chars) {
+    for (const auto& off : boldOffsets) {
+      D2D1_RECT_F r = makeRect(ch.cx - 56.0f + off.x, ch.cy - 56.0f + off.y,
+                               ch.cx + 56.0f + off.x, ch.cy + 56.0f + off.y);
+      drawText(ch.utf8, r, fmtSplashChar_.Get(), D2D1::ColorF(1, 1, 1, 1), DWRITE_TEXT_ALIGNMENT_CENTER);
+    }
+  }
+  if (SUCCEEDED(dc_->EndDraw())) {
+    emblemMaskBmp_ = maskBmp;
+  }
+  dc_->SetTarget(prevTarget.Get());
+}
+
 void UiD2D::drawSplashOverlay(const UiViewState& ui, float W, float H) {
-  // STRICTLY NO SKIP BUTTON! Full 2-stage portrait opening ceremony aligned 1:1 with Web & macOS.
+  // STRICTLY NO SKIP BUTTON! 1:1 faithful port of Web index.html:569-624 & client/styles.css:3791-4160.
   float masterAlpha = (ui.splashStage == SplashStage::Exiting) ? std::clamp(ui.splashExitAlpha, 0.0f, 1.0f) : 1.0f;
   if (masterAlpha <= 0.002f) return;
 
   if (ui.splashStage == SplashStage::Logo) {
     float t = ui.splashStageElapsed;
-    brush_->SetColor(D2D1::ColorF(0.0196f, 0.0196f, 0.0275f, 1.0f));
+
+    // 1. Pure black studio canvas (#000000) + radial dark vignette (.splash-vignette)
+    brush_->SetColor(D2D1::ColorF(0.0f, 0.0f, 0.0f, 1.0f));
     dc_->FillRectangle(makeRect(0, 0, W, H), brush_.Get());
 
-    float enterAlpha = std::clamp(t / 0.48f, 0.0f, 1.0f);
-    float cutAlpha = (t > 2.22f) ? std::clamp(1.0f - (t - 2.22f) / 0.26f, 0.0f, 1.0f) : 1.0f;
-    float contentAlpha = enterAlpha * cutAlpha;
-
-    // Soft pulsing blue + gold radial aura tuned for 9:16 portrait
-    float pulse = 0.88f + 0.12f * std::sin(t * 2.6f);
-    float auraR = std::min(W, H) * 0.56f * pulse;
-    D2D1_POINT_2F center = D2D1::Point2F(W * 0.5f, H * 0.46f);
-
+    D2D1_POINT_2F center = D2D1::Point2F(W * 0.5f, H * 0.5f);
     {
-      D2D1_GRADIENT_STOP stops[3] = {
-          {0.0f, D2D1::ColorF(0.18f, 0.36f, 0.78f, 0.36f * contentAlpha)},
-          {0.52f, D2D1::ColorF(0.85f, 0.58f, 0.14f, 0.16f * contentAlpha)},
-          {1.0f, D2D1::ColorF(0.02f, 0.02f, 0.03f, 0.0f)},
+      float vigR = std::hypot(W * 0.5f, H * 0.5f);
+      D2D1_GRADIENT_STOP vStops[2] = {
+          {0.44f, D2D1::ColorF(0.0f, 0.0f, 0.0f, 0.0f)},
+          {1.00f, D2D1::ColorF(0.0f, 0.0f, 0.0f, 0.72f)},
       };
-      ComPtr<ID2D1GradientStopCollection> gsc;
-      if (SUCCEEDED(dc_->CreateGradientStopCollection(stops, 3, &gsc))) {
-        ComPtr<ID2D1RadialGradientBrush> rad;
-        D2D1_RADIAL_GRADIENT_BRUSH_PROPERTIES props =
-            D2D1::RadialGradientBrushProperties(center, D2D1::Point2F(0, 0), auraR * 1.10f, auraR * 0.92f);
-        if (SUCCEEDED(dc_->CreateRadialGradientBrush(props, gsc.Get(), &rad))) {
-          dc_->FillEllipse(D2D1::Ellipse(center, auraR * 1.10f, auraR * 0.92f), rad.Get());
-        }
-      }
-    }
-
-    float easeIn = 1.0f - (1.0f - enterAlpha) * (1.0f - enterAlpha) * (1.0f - enterAlpha);
-    float scale = (0.86f + 0.14f * easeIn) * (1.0f + 0.012f * std::sin(t * 2.4f));
-    dc_->SetTransform(D2D1::Matrix3x2F::Scale(scale, scale, center));
-
-    // Golden Crown Crest above title
-    if (d2dFactory_) {
-      ComPtr<ID2D1PathGeometry> crownGeo;
-      if (SUCCEEDED(d2dFactory_->CreatePathGeometry(&crownGeo))) {
-        ComPtr<ID2D1GeometrySink> sink;
-        if (SUCCEEDED(crownGeo->Open(&sink))) {
-          float cw = 76.0f, ch = 52.0f;
-          float ox = center.x - cw * 0.5f;
-          float oy = center.y - 130.0f;
-          auto pt = [&](float nx, float ny) {
-            return D2D1::Point2F(ox + (nx / 64.0f) * cw, oy + (ny / 48.0f) * ch);
-          };
-          sink->BeginFigure(pt(6.0f, 38.0f), D2D1_FIGURE_BEGIN_FILLED);
-          sink->AddLine(pt(10.5f, 14.0f));
-          sink->AddLine(pt(23.0f, 25.0f));
-          sink->AddLine(pt(32.0f, 8.0f));
-          sink->AddLine(pt(41.0f, 25.0f));
-          sink->AddLine(pt(53.5f, 14.0f));
-          sink->AddLine(pt(58.0f, 38.0f));
-          sink->EndFigure(D2D1_FIGURE_END_CLOSED);
-          sink->Close();
-
-          brush_->SetColor(colorFromHex(0xfacc15, 0.95f * contentAlpha));
-          dc_->FillGeometry(crownGeo.Get(), brush_.Get());
-          brush_->SetColor(colorFromHex(0xfef08a, 0.95f * contentAlpha));
-          dc_->DrawGeometry(crownGeo.Get(), brush_.Get(), 2.0f);
-          fillRoundRect(makeRect(ox + 9.0f, oy + ch * 0.85f, ox + cw - 9.0f, oy + ch * 0.96f),
-                        3.0f, colorFromHex(0xf59e0b, 0.95f * contentAlpha));
-        }
-      }
-    }
-
-    // Soft feathered light sweep aura behind the main title
-    if (t >= 0.55f && t <= 1.75f) {
-      float u = (t - 0.55f) / 1.20f;
-      float span = std::min(300.0f, W * 0.62f);
-      float gx = (center.x - span * 0.5f) + u * span;
-      float gy = center.y - 18.0f;
-      float sheenA = std::sin(u * kPi) * 0.42f * contentAlpha;
-      D2D1_GRADIENT_STOP sStops[2] = {
-          {0.0f, D2D1::ColorF(1.0f, 0.96f, 0.78f, sheenA)},
-          {1.0f, D2D1::ColorF(1.0f, 0.96f, 0.78f, 0.0f)},
-      };
-      ComPtr<ID2D1GradientStopCollection> sgsc;
-      ComPtr<ID2D1RadialGradientBrush> sRad;
-      if (SUCCEEDED(dc_->CreateGradientStopCollection(sStops, 2, &sgsc)) &&
+      ComPtr<ID2D1GradientStopCollection> vgsc;
+      ComPtr<ID2D1RadialGradientBrush> vRad;
+      if (SUCCEEDED(dc_->CreateGradientStopCollection(vStops, 2, &vgsc)) &&
           SUCCEEDED(dc_->CreateRadialGradientBrush(
-              D2D1::RadialGradientBrushProperties(D2D1::Point2F(gx, gy), D2D1::Point2F(0, 0), 82.0f, 46.0f),
-              sgsc.Get(), &sRad))) {
-        dc_->FillEllipse(D2D1::Ellipse(D2D1::Point2F(gx, gy), 82.0f, 46.0f), sRad.Get());
+              D2D1::RadialGradientBrushProperties(center, D2D1::Point2F(0, 0), vigR, vigR),
+              vgsc.Get(), &vRad))) {
+        dc_->FillRectangle(makeRect(0, 0, W, H), vRad.Get());
       }
     }
 
-    // Glowing Main Title "野狗战争"
-    float halfTitleW = std::min(220.0f, W * 0.46f);
-    D2D1_RECT_F titleR = makeRect(center.x - halfTitleW, center.y - 64.0f, center.x + halfTitleW, center.y + 24.0f);
-    const D2D1_POINT_2F glowOffsets[4] = {{-3.0f, 0.0f}, {3.0f, 0.0f}, {0.0f, -3.0f}, {0.0f, 4.0f}};
-    for (int i = 0; i < 4; ++i) {
-      D2D1_RECT_F gr = makeRect(titleR.left + glowOffsets[i].x, titleR.top + glowOffsets[i].y,
-                                titleR.right + glowOffsets[i].x, titleR.bottom + glowOffsets[i].y);
-      D2D1_COLOR_F gCol = (i < 2) ? colorFromHex(0x38bdf8, 0.28f * contentAlpha)
-                                  : colorFromHex(0xfacc15, 0.30f * contentAlpha);
-      drawText("野狗战争", gr, fmtSplashTitle_.Get(), gCol, DWRITE_TEXT_ALIGNMENT_CENTER);
+    // Blackout transition at end of Stage 1 (last 260ms: 1.84s -> 2.10s, matching client/main.ts:1442)
+    float blackoutAlpha = (t > 1.84f) ? std::clamp(1.0f - (t - 1.84f) / 0.24f, 0.0f, 1.0f) : 1.0f;
+    if (blackoutAlpha <= 0.002f) return;
+
+    // 2. Centered cool-white soft radial aura (.splash-aura: 340px, rgba(255,255,255,0.065), delay 420ms, dur 650ms)
+    if (t >= 0.42f) {
+      float au = std::clamp((t - 0.42f) / 0.65f, 0.0f, 1.0f);
+      float aEase = 1.0f - (1.0f - au) * (1.0f - au);
+      float auraScale = 0.75f + 0.25f * aEase;
+      float auraRad = 170.0f * auraScale;
+      D2D1_GRADIENT_STOP aStops[2] = {
+          {0.0f, D2D1::ColorF(1.0f, 1.0f, 1.0f, 0.065f * aEase * blackoutAlpha)},
+          {0.70f, D2D1::ColorF(1.0f, 1.0f, 1.0f, 0.0f)},
+      };
+      ComPtr<ID2D1GradientStopCollection> agsc;
+      ComPtr<ID2D1RadialGradientBrush> aRad;
+      if (SUCCEEDED(dc_->CreateGradientStopCollection(aStops, 2, &agsc)) &&
+          SUCCEEDED(dc_->CreateRadialGradientBrush(
+              D2D1::RadialGradientBrushProperties(center, D2D1::Point2F(0, 0), auraRad, auraRad),
+              agsc.Get(), &aRad))) {
+        dc_->FillEllipse(D2D1::Ellipse(center, auraRad, auraRad), aRad.Get());
+      }
     }
-    drawText("野狗战争", titleR, fmtSplashTitle_.Get(),
-             D2D1::ColorF(0.99f, 0.98f, 0.95f, contentAlpha), DWRITE_TEXT_ALIGNMENT_CENTER);
 
-    // Golden Hairline Ornament Divider
-    float divY = center.y + 38.0f;
-    float divHalf = std::min(130.0f, W * 0.28f);
-    brush_->SetColor(colorFromHex(0xfacc15, 0.55f * contentAlpha));
-    dc_->DrawLine(D2D1::Point2F(center.x - divHalf, divY), D2D1::Point2F(center.x - 12.0f, divY), brush_.Get(), 1.4f);
-    dc_->DrawLine(D2D1::Point2F(center.x + 12.0f, divY), D2D1::Point2F(center.x + divHalf, divY), brush_.Get(), 1.4f);
-    fillRoundRect(makeRect(center.x - 4.0f, divY - 4.0f, center.x + 4.0f, divY + 4.0f),
-                  2.0f, colorFromHex(0xfef08a, 0.95f * contentAlpha));
+    // 3. Sculpted 2x2 Supercell-style Studio Emblem (212x212 box, emblemCinemaDrift 1.0 -> 1.065 over 2.0s)
+    float driftU = std::clamp(t / 2.0f, 0.0f, 1.0f);
+    float driftEase = driftU * driftU * (3.0f - 2.0f * driftU);
+    float driftScale = 1.0f + 0.065f * driftEase;
+    float boxScale = (212.0f / 220.0f) * driftScale;
+    D2D1::Matrix3x2F emblemToScreen =
+        D2D1::Matrix3x2F::Translation(-110.0f, -110.0f) *
+        D2D1::Matrix3x2F::Scale(boxScale, boxScale) *
+        D2D1::Matrix3x2F::Translation(center.x, center.y);
 
-    drawText("都市校园实时对战",
-             makeRect(center.x - halfTitleW, divY + 14.0f, center.x + halfTitleW, divY + 44.0f),
-             fmtSplashSub_.Get(), colorFromHex(0xfde68a, 0.96f * contentAlpha), DWRITE_TEXT_ALIGNMENT_CENTER);
-    drawText("W I L D   D O G   W A R",
-             makeRect(center.x - halfTitleW, divY + 46.0f, center.x + halfTitleW, divY + 68.0f),
-             fmtSmall_.Get(), colorFromHex(0x93c5fd, 0.82f * contentAlpha), DWRITE_TEXT_ALIGNMENT_CENTER);
+    struct EmblemCharDef {
+      const char* utf8;
+      float cx;
+      float cy;
+      float delay;
+    };
+    const EmblemCharDef kChars[4] = {
+        {"野", 60.0f, 61.0f, 0.02f},
+        {"狗", 160.0f, 61.0f, 0.12f},
+        {"战", 60.0f, 160.0f, 0.22f},
+        {"争", 160.0f, 160.0f, 0.34f},
+    };
+    const D2D1_POINT_2F boldOffsets[5] = {
+        {-2.0f, 0.0f}, {2.0f, 0.0f}, {0.0f, -2.0f}, {0.0f, 2.0f}, {0.0f, 0.0f},
+    };
+
+    // Soft white drop-shadow halo behind 2x2 emblem matching filter: drop-shadow(0 0 24px rgba(255,255,255,0.1))
+    {
+      float haloVis = std::clamp((t - 0.15f) / 0.35f, 0.0f, 1.0f) * blackoutAlpha;
+      if (haloVis > 0.01f) {
+        D2D1_GRADIENT_STOP hStops[2] = {
+            {0.0f, D2D1::ColorF(1.0f, 1.0f, 1.0f, 0.095f * haloVis)},
+            {1.0f, D2D1::ColorF(1.0f, 1.0f, 1.0f, 0.0f)},
+        };
+        ComPtr<ID2D1GradientStopCollection> hgsc;
+        ComPtr<ID2D1RadialGradientBrush> hRad;
+        if (SUCCEEDED(dc_->CreateGradientStopCollection(hStops, 2, &hgsc)) &&
+            SUCCEEDED(dc_->CreateRadialGradientBrush(
+                D2D1::RadialGradientBrushProperties(center, D2D1::Point2F(0, 0), 132.0f * driftScale, 132.0f * driftScale),
+                hgsc.Get(), &hRad))) {
+          dc_->FillEllipse(D2D1::Ellipse(center, 132.0f * driftScale, 132.0f * driftScale), hRad.Get());
+        }
+      }
+    }
+
+    // Per-character elastic punch (emblemCharPunch: 190ms, scale 1.52 -> 0.955 @68% -> 1.0)
+    for (const auto& ch : kChars) {
+      if (t < ch.delay) continue;
+      float u = std::clamp((t - ch.delay) / 0.19f, 0.0f, 1.0f);
+      float cScale = 1.0f;
+      float cAlpha = 1.0f;
+      if (u < 0.68f) {
+        float p = u / 0.68f;
+        float ease = 1.0f - (1.0f - p) * (1.0f - p) * (1.0f - p);
+        cScale = 1.52f + (0.955f - 1.52f) * ease;
+        cAlpha = ease;
+      } else {
+        float p = (u - 0.68f) / 0.32f;
+        cScale = 0.955f + (1.0f - 0.955f) * p;
+        cAlpha = 1.0f;
+      }
+      float finalA = cAlpha * blackoutAlpha;
+      if (finalA <= 0.002f) continue;
+
+      D2D1::Matrix3x2F charXform =
+          D2D1::Matrix3x2F::Scale(cScale, cScale, D2D1::Point2F(ch.cx, ch.cy)) * emblemToScreen;
+      dc_->SetTransform(charXform);
+
+      // Vertical monochrome ink gradient (#ffffff -> #f3f5f8 @68% -> #d7dde6 @100%)
+      D2D1_GRADIENT_STOP inkStops[3] = {
+          {0.00f, colorFromHex(0xffffff, finalA)},
+          {0.68f, colorFromHex(0xf3f5f8, finalA)},
+          {1.00f, colorFromHex(0xd7dde6, finalA)},
+      };
+      ComPtr<ID2D1GradientStopCollection> igsc;
+      ComPtr<ID2D1LinearGradientBrush> inkBrush;
+      bool hasInkBrush =
+          SUCCEEDED(dc_->CreateGradientStopCollection(inkStops, 3, &igsc)) &&
+          SUCCEEDED(dc_->CreateLinearGradientBrush(
+              D2D1::LinearGradientBrushProperties(D2D1::Point2F(0.0f, 0.0f), D2D1::Point2F(0.0f, 220.0f)),
+              igsc.Get(), &inkBrush));
+
+      std::wstring wch = utf8ToWide(ch.utf8);
+      if (fmtSplashChar_) fmtSplashChar_->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_CENTER);
+      ID2D1Brush* useBrush = hasInkBrush ? static_cast<ID2D1Brush*>(inkBrush.Get()) : static_cast<ID2D1Brush*>(brush_.Get());
+      if (!hasInkBrush) brush_->SetColor(D2D1::ColorF(0.96f, 0.97f, 0.99f, finalA));
+
+      for (const auto& off : boldOffsets) {
+        D2D1_RECT_F r = makeRect(ch.cx - 56.0f + off.x, ch.cy - 56.0f + off.y,
+                                 ch.cx + 56.0f + off.x, ch.cy + 56.0f + off.y);
+        dc_->DrawTextW(wch.c_str(), static_cast<UINT32>(wch.size()), fmtSplashChar_.Get(), r, useBrush, D2D1_DRAW_TEXT_OPTIONS_NONE);
+      }
+    }
+
+    // 4. 24-degree Diagonal White Glint Sweep STRICTLY MASKED to the 4 letters (emblemGlintSweep: delay 440ms, dur 540ms)
+    if (emblemMaskBmp_ && t >= 0.44f && t <= 0.98f) {
+      float gu = std::clamp((t - 0.44f) / 0.54f, 0.0f, 1.0f);
+      float gEase = 1.0f - (1.0f - gu) * (1.0f - gu);
+      float gOpacity = (gu < 0.20f) ? (gu / 0.20f) : ((gu > 0.80f) ? ((1.0f - gu) / 0.20f) : 1.0f);
+      float peakA = 0.90f * gOpacity * blackoutAlpha;
+      float tx = -160.0f + gEase * 440.0f;
+
+      D2D1_GRADIENT_STOP gStops[3] = {
+          {0.0f, D2D1::ColorF(1.0f, 1.0f, 1.0f, 0.0f)},
+          {0.5f, D2D1::ColorF(1.0f, 1.0f, 1.0f, peakA)},
+          {1.0f, D2D1::ColorF(1.0f, 1.0f, 1.0f, 0.0f)},
+      };
+      ComPtr<ID2D1GradientStopCollection> ggsc;
+      ComPtr<ID2D1LinearGradientBrush> glintBrush;
+      if (SUCCEEDED(dc_->CreateGradientStopCollection(gStops, 3, &ggsc)) &&
+          SUCCEEDED(dc_->CreateLinearGradientBrush(
+              D2D1::LinearGradientBrushProperties(D2D1::Point2F(0.0f, 0.0f), D2D1::Point2F(90.0f, 0.0f)),
+              ggsc.Get(), &glintBrush))) {
+        glintBrush->SetTransform(
+            D2D1::Matrix3x2F::Translation(tx, 0.0f) *
+            D2D1::Matrix3x2F::Rotation(24.0f, D2D1::Point2F(110.0f, 110.0f)));
+        dc_->SetTransform(emblemToScreen);
+        D2D1_RECT_F maskRect = makeRect(0.0f, 0.0f, 220.0f, 220.0f);
+        dc_->SetAntialiasMode(D2D1_ANTIALIAS_MODE_ALIASED);
+        dc_->FillOpacityMask(emblemMaskBmp_.Get(), glintBrush.Get(), D2D1_OPACITY_MASK_CONTENT_GRAPHICS, &maskRect, &maskRect);
+        dc_->SetAntialiasMode(D2D1_ANTIALIAS_MODE_PER_PRIMITIVE);
+      }
+    }
 
     dc_->SetTransform(D2D1::Matrix3x2F::Identity());
     return;
   }
 
-  // --- STAGE 2: PORTRAIT LOADING (and EXITING crossfade over Lobby) ---
+  // --- STAGE 2: CLEAN KEY-ART LOADING SCREEN (1:1 index.html:608-624 & styles.css:3895-4064) ---
+  float t = ui.splashStageElapsed;
+
+  // 1. Warm mahogany base gradient (#4b2220 -> #2b1511 -> #110906)
+  {
+    D2D1_GRADIENT_STOP bgStops[3] = {
+        {0.00f, colorFromHex(0x4b2220, masterAlpha)},
+        {0.54f, colorFromHex(0x2b1511, masterAlpha)},
+        {1.00f, colorFromHex(0x110906, masterAlpha)},
+    };
+    ComPtr<ID2D1GradientStopCollection> bgsc;
+    ComPtr<ID2D1LinearGradientBrush> bgBrush;
+    if (SUCCEEDED(dc_->CreateGradientStopCollection(bgStops, 3, &bgsc)) &&
+        SUCCEEDED(dc_->CreateLinearGradientBrush(
+            D2D1::LinearGradientBrushProperties(D2D1::Point2F(0, 0), D2D1::Point2F(0, H)),
+            bgsc.Get(), &bgBrush))) {
+      dc_->FillRectangle(makeRect(0, 0, W, H), bgBrush.Get());
+    } else {
+      brush_->SetColor(colorFromHex(0x110906, masterAlpha));
+      dc_->FillRectangle(makeRect(0, 0, W, H), brush_.Get());
+    }
+  }
+
+  // 2. Full-screen clean loading-splash.jpg poster (NO top badge!) + loadingArtZoom + posterBarkPunch
+  float entryScale = 1.0f + 0.045f * std::pow(1.0f - std::clamp(t / 0.32f, 0.0f, 1.0f), 2.0f);
+  float artZoom = 1.0f + 0.045f * (1.0f - std::pow(1.0f - std::clamp(t / 2.90f, 0.0f, 1.0f), 2.0f));
+  float barkBump = (ui.splashBarkPulse > 0.001f) ? (std::sin(ui.splashBarkPulse * kPi) * 0.028f) : 0.0f;
+  float totalZoom = entryScale * artZoom * (1.0f + barkBump);
+
   if (auto* splashBmp = getArt("loading_splash")) {
     D2D1_SIZE_F bmpSz = splashBmp->GetSize();
-    float imgRatio = (bmpSz.height > 1.0f) ? (bmpSz.width / bmpSz.height) : 1.0f;
+    float imgRatio = (bmpSz.height > 1.0f) ? (bmpSz.width / bmpSz.height) : 0.568f;
     float winRatio = (H > 1.0f) ? (W / H) : 0.568f;
 
     D2D1_RECT_F srcR = makeRect(0.0f, 0.0f, bmpSz.width, bmpSz.height);
     if (winRatio > imgRatio) {
       float cropH = bmpSz.width / winRatio;
-      float sy = (bmpSz.height - cropH) * 0.42f;
+      float sy = (bmpSz.height - cropH) * 0.45f;
       srcR = makeRect(0.0f, sy, bmpSz.width, sy + cropH);
     } else {
       float cropW = bmpSz.height * winRatio;
@@ -1051,105 +1176,157 @@ void UiD2D::drawSplashOverlay(const UiViewState& ui, float W, float H) {
       srcR = makeRect(sx, 0.0f, sx + cropW, bmpSz.height);
     }
 
-    float zoom = 1.0f + std::min(0.045f, ui.splashStageElapsed * 0.015f) + ui.splashBarkPulse * 0.025f;
     dc_->PushAxisAlignedClip(makeRect(0, 0, W, H), D2D1_ANTIALIAS_MODE_PER_PRIMITIVE);
-    dc_->SetTransform(D2D1::Matrix3x2F::Scale(zoom, zoom, D2D1::Point2F(W * 0.5f, H * 0.5f)));
+    dc_->SetTransform(D2D1::Matrix3x2F::Scale(totalZoom, totalZoom, D2D1::Point2F(W * 0.5f, H * 0.5f)));
     dc_->DrawBitmap(splashBmp, makeRect(0, 0, W, H), masterAlpha, D2D1_INTERPOLATION_MODE_HIGH_QUALITY_CUBIC, &srcR);
     dc_->SetTransform(D2D1::Matrix3x2F::Identity());
     dc_->PopAxisAlignedClip();
-  } else {
-    brush_->SetColor(D2D1::ColorF(0.03f, 0.05f, 0.10f, masterAlpha));
-    dc_->FillRectangle(makeRect(0, 0, W, H), brush_.Get());
   }
 
-  if (ui.splashBarkPulse > 0.01f) {
-    brush_->SetColor(D2D1::ColorF(1.0f, 0.96f, 0.84f, 0.14f * ui.splashBarkPulse * masterAlpha));
-    dc_->FillRectangle(makeRect(0, 0, W, H), brush_.Get());
-  }
-
-  // Top & Bottom Dark Gradient Scrims
+  // 3. Top subtle fade & warm bottom gradient scrim (.splash-loading-bg::after + .splash-progress-wrap)
   {
-    D2D1_GRADIENT_STOP stops[4] = {
-        {0.00f, D2D1::ColorF(0.02f, 0.03f, 0.06f, 0.64f * masterAlpha)},
-        {0.20f, D2D1::ColorF(0.02f, 0.03f, 0.06f, 0.00f)},
-        {0.58f, D2D1::ColorF(0.02f, 0.03f, 0.06f, 0.22f * masterAlpha)},
-        {1.00f, D2D1::ColorF(0.02f, 0.03f, 0.06f, 0.95f * masterAlpha)},
+    D2D1_GRADIENT_STOP sStops[5] = {
+        {0.00f, D2D1::ColorF(0.078f, 0.031f, 0.024f, 0.28f * masterAlpha)},
+        {0.10f, D2D1::ColorF(0.063f, 0.031f, 0.020f, 0.00f)},
+        {0.68f, D2D1::ColorF(0.047f, 0.024f, 0.016f, 0.00f)},
+        {0.85f, D2D1::ColorF(0.039f, 0.020f, 0.012f, 0.80f * masterAlpha)},
+        {1.00f, D2D1::ColorF(0.031f, 0.016f, 0.012f, 0.96f * masterAlpha)},
     };
-    ComPtr<ID2D1GradientStopCollection> gsc;
-    if (SUCCEEDED(dc_->CreateGradientStopCollection(stops, 4, &gsc))) {
-      ComPtr<ID2D1LinearGradientBrush> scrim;
-      D2D1_LINEAR_GRADIENT_BRUSH_PROPERTIES props =
-          D2D1::LinearGradientBrushProperties(D2D1::Point2F(0, 0), D2D1::Point2F(0, H));
-      if (SUCCEEDED(dc_->CreateLinearGradientBrush(props, gsc.Get(), &scrim))) {
-        dc_->FillRectangle(makeRect(0, 0, W, H), scrim.Get());
-      }
+    ComPtr<ID2D1GradientStopCollection> sgsc;
+    ComPtr<ID2D1LinearGradientBrush> scrim;
+    if (SUCCEEDED(dc_->CreateGradientStopCollection(sStops, 5, &sgsc)) &&
+        SUCCEEDED(dc_->CreateLinearGradientBrush(
+            D2D1::LinearGradientBrushProperties(D2D1::Point2F(0, 0), D2D1::Point2F(0, H)),
+            sgsc.Get(), &scrim))) {
+      dc_->FillRectangle(makeRect(0, 0, W, H), scrim.Get());
     }
   }
 
-  // Top Brand Emblem Pill
-  {
-    float badgeW = std::min(W - 36.0f, 300.0f);
-    float badgeH = 38.0f;
-    D2D1_RECT_F bR = makeRect((W - badgeW) * 0.5f, 24.0f, (W + badgeW) * 0.5f, 24.0f + badgeH);
-    fillRoundRect(bR, 19.0f,
-                  D2D1::ColorF(0.04f, 0.06f, 0.11f, 0.80f * masterAlpha),
-                  colorFromHex(0xfacc15, 0.72f * masterAlpha), 1.4f);
-    drawText("👑 野狗战争 · 都市校园实时对战", bR, fmtBody_.Get(),
-             colorFromHex(0xfef9c3, masterAlpha), DWRITE_TEXT_ALIGNMENT_CENTER);
+  // 4. Entrance White-Gold Flash Burst (.splash-loading-flash: 420ms ease-out, circle at 50% 34%)
+  if (ui.splashStage == SplashStage::Loading && t < 0.42f) {
+    float fu = std::clamp(t / 0.42f, 0.0f, 1.0f);
+    float fEase = 1.0f - (1.0f - fu) * (1.0f - fu);
+    float fAlpha = (1.0f - fEase) * masterAlpha;
+    float fScale = 0.92f + 0.24f * fEase;
+    float fRad = std::max(W, H) * 0.56f * fScale;
+    D2D1_POINT_2F fCenter = D2D1::Point2F(W * 0.5f, H * 0.34f);
+
+    D2D1_GRADIENT_STOP flStops[3] = {
+        {0.00f, D2D1::ColorF(1.0f, 0.96f, 0.78f, 0.72f * fAlpha)},
+        {0.45f, D2D1::ColorF(0.984f, 0.749f, 0.141f, 0.24f * fAlpha)},
+        {0.74f, D2D1::ColorF(0.984f, 0.749f, 0.141f, 0.0f)},
+    };
+    ComPtr<ID2D1GradientStopCollection> flgsc;
+    ComPtr<ID2D1RadialGradientBrush> flBrush;
+    if (SUCCEEDED(dc_->CreateGradientStopCollection(flStops, 3, &flgsc)) &&
+        SUCCEEDED(dc_->CreateRadialGradientBrush(
+            D2D1::RadialGradientBrushProperties(fCenter, D2D1::Point2F(0, 0), fRad, fRad),
+            flgsc.Get(), &flBrush))) {
+      dc_->FillRectangle(makeRect(0, 0, W, H), flBrush.Get());
+    }
   }
 
-  // Bottom Progress Bar Panel with multi-line wrapped tip
+  // 5. Bottom Progress Panel (1:1 styles.css:3982-4064 — EXACT original copy "正在载入竞技场")
   {
-    float barW = std::min(W - 40.0f, 460.0f);
+    float padX = 26.0f;
+    float barW = std::min(W - padX * 2.0f, 448.0f);
     float barL = (W - barW) * 0.5f;
     float barR = barL + barW;
-    float trackY = H - 102.0f;
-    float trackH = 14.0f;
+    float trackH = 18.0f;
+    float trackY = H - 96.0f;
 
     float pct = std::clamp(ui.splashProgress, 0.0f, 1.0f);
     int pctInt = std::clamp(static_cast<int>(std::lround(pct * 100.0f)), 0, 100);
 
-    drawText(ui.splashStatusText,
-             makeRect(barL + 2.0f, trackY - 28.0f, barR - 58.0f, trackY - 4.0f),
-             fmtSmall_.Get(), D2D1::ColorF(0.96f, 0.97f, 1.0f, masterAlpha), DWRITE_TEXT_ALIGNMENT_LEADING);
-    drawText(std::to_string(pctInt) + "%",
-             makeRect(barR - 58.0f, trackY - 28.0f, barR - 2.0f, trackY - 4.0f),
-             fmtHeading_.Get(), colorFromHex(0xfacc15, masterAlpha), DWRITE_TEXT_ALIGNMENT_TRAILING);
+    // Header Row: Left fixed "正在载入竞技场" (#fff1d6 90%) | Right "XX%" (#fde047)
+    D2D1_RECT_F headL = makeRect(barL + 2.0f, trackY - 26.0f, barR - 64.0f, trackY - 5.0f);
+    D2D1_RECT_F headR = makeRect(barR - 64.0f, trackY - 26.0f, barR - 2.0f, trackY - 5.0f);
+    drawText("正在载入竞技场", makeRect(headL.left, headL.top + 1.0f, headL.right, headL.bottom + 1.0f),
+             fmtSmall_.Get(), D2D1::ColorF(0, 0, 0, 0.85f * masterAlpha), DWRITE_TEXT_ALIGNMENT_LEADING);
+    drawText("正在载入竞技场", headL,
+             fmtSmall_.Get(), colorFromHex(0xfff1d6, 0.92f * masterAlpha), DWRITE_TEXT_ALIGNMENT_LEADING);
 
+    std::string pctText = std::to_string(pctInt) + "%";
+    drawText(pctText, makeRect(headR.left, headR.top + 1.0f, headR.right, headR.bottom + 1.0f),
+             fmtBody_.Get(), colorFromHex(0xf59e0b, 0.45f * masterAlpha), DWRITE_TEXT_ALIGNMENT_TRAILING);
+    drawText(pctText, headR,
+             fmtBody_.Get(), colorFromHex(0xfde047, masterAlpha), DWRITE_TEXT_ALIGNMENT_TRAILING);
+
+    // Outer Track (18px tall, 3px inner padding, rgba(16,9,6,0.92), border 1.5px rgba(251,191,36,0.42))
     D2D1_RECT_F trackR = makeRect(barL, trackY, barR, trackY + trackH);
-    fillRoundRect(trackR, 7.0f,
-                  D2D1::ColorF(0.05f, 0.08f, 0.15f, 0.90f * masterAlpha),
-                  D2D1::ColorF(1.0f, 1.0f, 1.0f, 0.24f * masterAlpha), 1.2f);
+    fillRoundRect(trackR, 9.0f,
+                  D2D1::ColorF(0.063f, 0.035f, 0.024f, 0.92f * masterAlpha),
+                  colorFromHex(0xfbbf24, 0.42f * masterAlpha), 1.5f);
 
+    // Inner Golden Fill (#fef08a 0% -> #facc15 42% -> #d97706 100%) + top highlight + sheen + bright leading edge
     if (pct > 0.005f) {
-      float fillW = std::max(14.0f, barW * pct);
-      D2D1_RECT_F fillRect = makeRect(barL + 1.0f, trackY + 1.0f, std::min(barR - 1.0f, barL + fillW - 1.0f), trackY + trackH - 1.0f);
+      float innerL = barL + 3.0f;
+      float innerR = barR - 3.0f;
+      float innerT = trackY + 3.0f;
+      float innerB = trackY + trackH - 3.0f;
+      float fillW = std::max(12.0f, (innerR - innerL) * pct);
+      D2D1_RECT_F fillRect = makeRect(innerL, innerT, std::min(innerR, innerL + fillW), innerB);
+
+      // Soft golden outer glow behind fill
+      fillRoundRect(makeRect(fillRect.left - 1.0f, fillRect.top - 1.5f, fillRect.right + 1.0f, fillRect.bottom + 1.5f),
+                    7.5f, colorFromHex(0xfbbf24, 0.28f * masterAlpha));
+
       D2D1_GRADIENT_STOP fStops[3] = {
-          {0.0f, colorFromHex(0xf59e0b, masterAlpha)},
-          {0.58f, colorFromHex(0xfacc15, masterAlpha)},
-          {1.0f, colorFromHex(0xc084fc, masterAlpha)},
+          {0.00f, colorFromHex(0xfef08a, masterAlpha)},
+          {0.42f, colorFromHex(0xfacc15, masterAlpha)},
+          {1.00f, colorFromHex(0xd97706, masterAlpha)},
       };
       ComPtr<ID2D1GradientStopCollection> fgsc;
       ComPtr<ID2D1LinearGradientBrush> fBrush;
       if (SUCCEEDED(dc_->CreateGradientStopCollection(fStops, 3, &fgsc)) &&
           SUCCEEDED(dc_->CreateLinearGradientBrush(
-              D2D1::LinearGradientBrushProperties(D2D1::Point2F(barL, trackY), D2D1::Point2F(barR, trackY)),
+              D2D1::LinearGradientBrushProperties(D2D1::Point2F(0.0f, innerT), D2D1::Point2F(0.0f, innerB)),
               fgsc.Get(), &fBrush))) {
         dc_->FillRoundedRectangle(D2D1::RoundedRect(fillRect, 6.0f, 6.0f), fBrush.Get());
       } else {
         fillRoundRect(fillRect, 6.0f, colorFromHex(0xfacc15, masterAlpha));
       }
 
+      // Crisp 1px white top rim highlight (inset 0 1px 0 rgba(255,255,255,0.75))
+      brush_->SetColor(D2D1::ColorF(1.0f, 1.0f, 1.0f, 0.65f * masterAlpha));
+      dc_->DrawLine(D2D1::Point2F(fillRect.left + 4.0f, innerT + 0.8f),
+                    D2D1::Point2F(std::max(fillRect.left + 4.0f, fillRect.right - 4.0f), innerT + 0.8f),
+                    brush_.Get(), 1.0f);
+
+      // Animated splashBarSheen sweep (1.1s cycle) clipped to fillRect
+      dc_->PushAxisAlignedClip(fillRect, D2D1_ANTIALIAS_MODE_PER_PRIMITIVE);
+      float sheenPhase = std::fmod(t, 1.1f) / 1.1f;
+      float sheenW = std::max(44.0f, (fillRect.right - fillRect.left) * 0.45f);
+      float sheenX = (fillRect.left - sheenW) + sheenPhase * ((fillRect.right - fillRect.left) + sheenW * 2.0f);
+      D2D1_GRADIENT_STOP shStops[3] = {
+          {0.0f, D2D1::ColorF(1.0f, 1.0f, 1.0f, 0.0f)},
+          {0.5f, D2D1::ColorF(1.0f, 1.0f, 1.0f, 0.52f * masterAlpha)},
+          {1.0f, D2D1::ColorF(1.0f, 1.0f, 1.0f, 0.0f)},
+      };
+      ComPtr<ID2D1GradientStopCollection> shgsc;
+      ComPtr<ID2D1LinearGradientBrush> shBrush;
+      if (SUCCEEDED(dc_->CreateGradientStopCollection(shStops, 3, &shgsc)) &&
+          SUCCEEDED(dc_->CreateLinearGradientBrush(
+              D2D1::LinearGradientBrushProperties(D2D1::Point2F(sheenX, innerT), D2D1::Point2F(sheenX + sheenW, innerT)),
+              shgsc.Get(), &shBrush))) {
+        dc_->FillRectangle(makeRect(sheenX, innerT, sheenX + sheenW, innerB), shBrush.Get());
+      }
+      dc_->PopAxisAlignedClip();
+
+      // Bright white highlight cap at leading tip
       if (pct < 0.995f) {
-        brush_->SetColor(D2D1::ColorF(1.0f, 0.98f, 0.85f, 0.72f * masterAlpha));
-        dc_->FillEllipse(D2D1::Ellipse(D2D1::Point2F(fillRect.right - 3.0f, trackY + trackH * 0.5f), 5.0f, 5.0f), brush_.Get());
+        brush_->SetColor(D2D1::ColorF(1.0f, 0.99f, 0.92f, 0.90f * masterAlpha));
+        dc_->FillEllipse(D2D1::Ellipse(D2D1::Point2F(fillRect.right - 3.5f, (innerT + innerB) * 0.5f), 4.5f, 4.5f), brush_.Get());
       }
     }
 
+    // Bottom Tip (100% raw original SPLASH_TIPS copy — NO prefix!)
     if (!ui.splashTipText.empty()) {
-      drawText("💡 战前提示：" + ui.splashTipText,
-               makeRect(barL, trackY + 22.0f, barR, trackY + 74.0f),
-               fmtSmall_.Get(), colorFromHex(0xcbd5e1, 0.94f * masterAlpha), DWRITE_TEXT_ALIGNMENT_CENTER);
+      D2D1_RECT_F tipR = makeRect(barL, trackY + 26.0f, barR, trackY + 72.0f);
+      drawText(ui.splashTipText, makeRect(tipR.left, tipR.top + 1.0f, tipR.right, tipR.bottom + 1.0f),
+               fmtSmall_.Get(), D2D1::ColorF(0, 0, 0, 0.85f * masterAlpha), DWRITE_TEXT_ALIGNMENT_CENTER);
+      drawText(ui.splashTipText, tipR,
+               fmtSmall_.Get(), colorFromHex(0xf5e8d6, 0.80f * masterAlpha), DWRITE_TEXT_ALIGNMENT_CENTER);
     }
   }
 }

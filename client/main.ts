@@ -418,7 +418,6 @@ class GameClient {
   private splashGateEl = document.getElementById('splash-gate')!;
   private splashStageLogoEl = document.getElementById('splash-stage-logo')!;
   private splashStageLoadingEl = document.getElementById('splash-stage-loading')!;
-  private splashProgressLabelEl = document.getElementById('splash-progress-label')!;
   private splashProgressFillEl = document.getElementById('splash-progress-fill')!;
   private splashProgressPctEl = document.getElementById('splash-progress-pct')!;
   private splashTipEl = document.getElementById('splash-tip')!;
@@ -1365,7 +1364,6 @@ class GameClient {
 
     this.splashStageLoadingEl.classList.add('hidden');
     this.splashStageLoadingEl.classList.remove('active', 'bark-accent');
-    this.splashProgressLabelEl.textContent = '正在加载 3D 校园模型…';
     this.splashProgressFillEl.style.width = '0%';
     this.splashProgressPctEl.textContent = '0%';
     this.splashTipEl.textContent = SPLASH_TIPS[Math.floor(Math.random() * SPLASH_TIPS.length)];
@@ -1380,7 +1378,6 @@ class GameClient {
     let minDurationDone = false;
     let loadingStageShown = false;
     let displayedPct = 0;
-    let displayedLabel = '';
 
     const computeRealPct = (): number => {
       const glbFrac = glbTotal > 0 ? Math.min(1, glbLoaded / glbTotal) : 1;
@@ -1395,15 +1392,6 @@ class GameClient {
         displayedPct = target;
         this.splashProgressFillEl.style.width = `${target}%`;
         this.splashProgressPctEl.textContent = `${target}%`;
-      }
-      const nextLabel = assetsReady
-        ? '准备就绪！'
-        : glbLoaded >= glbTotal && !sfxDone
-          ? '正在预热音效资源…'
-          : `正在加载 3D 校园模型 (${glbLoaded}/${glbTotal})…`;
-      if (nextLabel !== displayedLabel) {
-        displayedLabel = nextLabel;
-        this.splashProgressLabelEl.textContent = nextLabel;
       }
     };
 

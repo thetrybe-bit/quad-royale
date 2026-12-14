@@ -243,7 +243,6 @@ void App::startSplashSequence(bool isReplay) {
   ui_.splashExitAlpha = 1.0f;
   ui_.splashProgress = 0.0f;
   ui_.splashBarkPulse = 0.0f;
-  ui_.splashStatusText = "正在加载 3D 校园模型 (0/14)...";
   ui_.splashTipText = kSplashTips[splashTipIndex_ % kTipCount];
   ++splashTipIndex_;
   ui_.settingsModalOpen = false;
@@ -264,22 +263,24 @@ void App::finishSplash() {
 void App::updateSplash(float dt) {
   ui_.splashStageElapsed += dt;
   if (ui_.splashBarkPulse > 0.0f) {
-    ui_.splashBarkPulse = std::max(0.0f, ui_.splashBarkPulse - dt * 2.4f);
+    // 360ms posterBarkPunch progress (0 -> 1 -> 0) matching client/styles.css:4151
+    ui_.splashBarkPulse = std::max(0.0f, ui_.splashBarkPulse - dt / 0.36f);
   }
 
   if (ui_.splashStage == SplashStage::Logo) {
-    // Stage 1: ~2.5s deep dark Logo + blue-gold aura + intro fanfare
-    if (ui_.splashStageElapsed >= 2.50f) {
+    // Stage 1: 2.10s sculpted 2x2 studio emblem + blackout cut (1.84s..2.10s, matching client/main.ts:1442)
+    if (ui_.splashStageElapsed >= 2.10f) {
       ui_.splashStage = SplashStage::Loading;
       ui_.splashStageElapsed = 0.0f;
+      ui_.splashProgress = 0.08f;
       splashBarkTriggered_ = false;
     }
     return;
   }
 
   if (ui_.splashStage == SplashStage::Loading) {
-    // Trigger public/audio/intro/bark.mp3 + subtle poster punch right after Stage 2 reveals
-    if (!splashBarkTriggered_ && ui_.splashStageElapsed >= 0.25f) {
+    // Trigger public/audio/intro/bark.mp3 + posterBarkPunch at ~2.15s total (matching Web barkDelayMs=2150)
+    if (!splashBarkTriggered_ && ui_.splashStageElapsed >= 0.05f) {
       splashBarkTriggered_ = true;
       ui_.splashBarkPulse = 1.0f;
       audio_.playSplashBark();
@@ -298,30 +299,15 @@ void App::updateSplash(float dt) {
     float artFrac = std::clamp(static_cast<float>(loadedArt) / static_cast<float>(totalArt), 0.0f, 1.0f);
     float rawProgress = 0.72f * modelFrac + 0.23f * artFrac + (audioReady ? 0.05f : 0.0f);
 
-    // Paced cap ensures smooth progression even when SSD/replay hits 100% cache instantly,
-    // while strictly never overtaking actual unready asset progress!
-    float pacedCap = std::clamp(0.10f + (ui_.splashStageElapsed / 2.15f) * 0.90f, 0.10f, 1.0f);
+    // Smooth real-asset-bound progress (0% -> 100%, never overtaking real asset readiness)
+    float pacedCap = std::clamp(0.08f + (ui_.splashStageElapsed / 1.90f) * 0.92f, 0.08f, 1.0f);
     float targetProgress = std::min(rawProgress, pacedCap);
     ui_.splashProgress = std::max(ui_.splashProgress, targetProgress);
 
-    if (!modelsReady) {
-      ui_.splashStatusText = "正在加载 3D 校园模型 (" + std::to_string(loadedModels) + "/" + std::to_string(totalModels) + ")...";
-    } else if (!artReady) {
-      ui_.splashStatusText = "正在解码高清卡牌贴图 (" + std::to_string(loadedArt) + "/" + std::to_string(totalArt) + ")...";
-    } else if (ui_.splashProgress < 0.99f) {
-      int shownModels = std::min(totalModels, std::max(1, static_cast<int>(std::floor(ui_.splashProgress * static_cast<float>(totalModels)))));
-      ui_.splashStatusText = splashIsReplay_
-                                 ? ("正在预热 3D 校园模型 (" + std::to_string(shownModels) + "/" + std::to_string(totalModels) + ")...")
-                                 : ("正在加载 3D 校园模型 (" + std::to_string(loadedModels) + "/" + std::to_string(totalModels) + ")...");
-    } else {
-      ui_.splashStatusText = "准备就绪！";
-    }
-
-    // Complete Stage 2 only when BOTH minimum ceremony (~2.4s) AND 100% real assets are ready (7.5s safety cap)
-    if ((ui_.splashStageElapsed >= 2.40f && realAssetsReady && ui_.splashProgress >= 0.99f) ||
+    // Complete Stage 2 only when BOTH minimum ceremony (~2.0s) AND 100% real assets are ready (7.5s safety cap)
+    if ((ui_.splashStageElapsed >= 2.00f && realAssetsReady && ui_.splashProgress >= 0.99f) ||
         ui_.splashStageElapsed >= 7.50f) {
       ui_.splashProgress = 1.0f;
-      ui_.splashStatusText = "准备就绪！";
       ui_.splashStage = SplashStage::Exiting;
       ui_.splashStageElapsed = 0.0f;
       ui_.splashExitAlpha = 1.0f;
@@ -1436,15 +1422,14 @@ int App::runSmokeTest(const LaunchOptions& opts, std::string& outLog) {
   if (opts.splashStage == "logo") {
     ui_.screen = ScreenMode::Splash;
     ui_.splashStage = SplashStage::Logo;
-    ui_.splashStageElapsed = 1.05f;
+    ui_.splashStageElapsed = 0.72f;  // All 4 chars popped in + 24deg diagonal glint mid-sweep!
     ui_.splashExitAlpha = 1.0f;
   } else if (opts.splashStage == "loading") {
     ui_.screen = ScreenMode::Splash;
     ui_.splashStage = SplashStage::Loading;
-    ui_.splashStageElapsed = 1.45f;
+    ui_.splashStageElapsed = 1.20f;
     ui_.splashExitAlpha = 1.0f;
     ui_.splashProgress = 0.78f;
-    ui_.splashStatusText = "正在加载 3D 校园模型 (11/14)...";
     ui_.splashTipText = kSplashTips[0];
     ui_.splashBarkPulse = 0.0f;
   } else if (opts.smokeReplayView) {
