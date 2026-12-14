@@ -118,25 +118,31 @@ final class ArenaHUDOverlayView: NSView {
         let trailRatio = CGFloat(max(Double(ratio), min(1.0, bar.trailHp / max(1.0, bar.maxHp))))
         let x = bar.centerX - bar.width * 0.5
         let y = bar.topY
-        let radius: CGFloat = bar.showNumber ? 3.5 : 2.0
+        let radius: CGFloat = bar.showNumber ? 4.5 : 2.2
 
         ctx.saveGState()
 
-        // Outer architectural dark bezel
-        let bezelRect = CGRect(x: x - 1.5, y: y - 1.5, width: bar.width + 3.0, height: bar.height + 3.0)
-        let bezelPath = safeRoundedRectPath(rect: bezelRect, radius: radius + 1.0)
-        ctx.setFillColor(NSColor(srgbRed: 0.05, green: 0.06, blue: 0.08, alpha: 0.92).cgColor)
+        // Crisp dark Clash Royale bezel matching stageA_battle_cr.png
+        let bezelPad: CGFloat = bar.showNumber ? 2.0 : 1.5
+        let bezelRect = CGRect(
+            x: x - bezelPad,
+            y: y - bezelPad,
+            width: bar.width + bezelPad * 2.0,
+            height: bar.height + bezelPad * 2.0
+        )
+        let bezelPath = safeRoundedRectPath(rect: bezelRect, radius: radius + 1.5)
+        ctx.setFillColor(NSColor(srgbRed: 0.04, green: 0.05, blue: 0.08, alpha: 0.96).cgColor)
         ctx.addPath(bezelPath)
         ctx.fillPath()
-        ctx.setStrokeColor(NSColor(white: 1.0, alpha: 0.16).cgColor)
-        ctx.setLineWidth(0.75)
+        ctx.setStrokeColor(NSColor(white: 1.0, alpha: bar.showNumber ? 0.24 : 0.16).cgColor)
+        ctx.setLineWidth(bar.showNumber ? 0.9 : 0.7)
         ctx.addPath(bezelPath)
         ctx.strokePath()
 
         // Empty trough
         let troughRect = CGRect(x: x, y: y, width: bar.width, height: bar.height)
         let troughPath = safeRoundedRectPath(rect: troughRect, radius: radius)
-        ctx.setFillColor(NSColor(srgbRed: 0.09, green: 0.10, blue: 0.13, alpha: 0.95).cgColor)
+        ctx.setFillColor(NSColor(srgbRed: 0.09, green: 0.10, blue: 0.14, alpha: 0.96).cgColor)
         ctx.addPath(troughPath)
         ctx.fillPath()
 
@@ -146,13 +152,13 @@ final class ArenaHUDOverlayView: NSView {
             if trailW > 0.5 {
                 let trailRect = CGRect(x: x, y: y, width: trailW, height: bar.height)
                 let trailPath = safeRoundedRectPath(rect: trailRect, radius: radius)
-                ctx.setFillColor(NSColor(srgbRed: 1.0, green: 0.96, blue: 0.84, alpha: 0.9).cgColor)
+                ctx.setFillColor(NSColor(srgbRed: 1.0, green: 0.96, blue: 0.84, alpha: 0.92).cgColor)
                 ctx.addPath(trailPath)
                 ctx.fillPath()
             }
         }
 
-        // Main health fill gradient
+        // Vivid top-lit Clash Royale health fill gradient
         if ratio > 0 {
             let fillW = max(2.0, bar.width * ratio)
             let fillRect = CGRect(x: x, y: y, width: fillW, height: bar.height)
@@ -161,8 +167,8 @@ final class ArenaHUDOverlayView: NSView {
             ctx.addPath(fillPath)
             ctx.clip()
 
-            let topCol = bar.isMine ? NSColor(hex: 0x3B8EF3).cgColor : NSColor(hex: 0xEB4446).cgColor
-            let botCol = bar.isMine ? NSColor(hex: 0x1A62D6).cgColor : NSColor(hex: 0xB91C24).cgColor
+            let topCol = bar.isMine ? NSColor(hex: 0x4CA4FF).cgColor : NSColor(hex: 0xFF525A).cgColor
+            let botCol = bar.isMine ? NSColor(hex: 0x1A62E0).cgColor : NSColor(hex: 0xC41C28).cgColor
             if let grad = CGGradient(
                 colorsSpace: CGColorSpaceCreateDeviceRGB(),
                 colors: [topCol, botCol] as CFArray,
@@ -175,17 +181,23 @@ final class ArenaHUDOverlayView: NSView {
                     options: []
                 )
             }
-            ctx.setFillColor(NSColor(white: 1.0, alpha: 0.24).cgColor)
-            ctx.fill(CGRect(x: x + 0.5, y: y, width: max(0.0, fillW - 1.0), height: 1.0))
+            // Crisp glossy top specular highlight matching stageA_battle_cr.png
+            ctx.setFillColor(NSColor(white: 1.0, alpha: bar.showNumber ? 0.36 : 0.24).cgColor)
+            ctx.fill(CGRect(x: x + 0.5, y: y + 0.5, width: max(0.0, fillW - 1.0), height: bar.showNumber ? 2.0 : 1.0))
             ctx.restoreGState()
         }
 
         if bar.showNumber {
             let text = "\(max(0, Int(bar.hp.rounded())))"
-            let font = NSFont.monospacedDigitSystemFont(ofSize: 9.5, weight: .bold)
+            let font = GameFont.display(size: 11.0, fallbackWeight: .heavy)
+            let shadow = NSShadow()
+            shadow.shadowColor = NSColor(white: 0.0, alpha: 0.85)
+            shadow.shadowBlurRadius = 1.5
+            shadow.shadowOffset = NSSize(width: 0.0, height: -1.0)
             let attrs: [NSAttributedString.Key: Any] = [
                 .font: font,
-                .foregroundColor: NSColor.white
+                .foregroundColor: NSColor.white,
+                .shadow: shadow
             ]
             let attrStr = NSAttributedString(string: text, attributes: attrs)
             let sz = attrStr.size()
@@ -617,7 +629,7 @@ final class ArenaSceneView: SCNView {
                 sun.castsShadow = true
                 sun.shadowMapSize = CGSize(width: 2048, height: 2048)
                 sun.shadowSampleCount = 8
-                sun.shadowRadius = 2.4
+                sun.shadowRadius = 2.1
             case .medium:
                 sun.castsShadow = true
                 sun.shadowMapSize = CGSize(width: 1024, height: 1024)
@@ -828,7 +840,7 @@ final class ArenaSceneView: SCNView {
                 CGFloat(53.0 * aspectFactor),
                 CGFloat(41.6 * sign * aspectFactor)
             )
-            cameraNode.look(at: SCNVector3(CGFloat(0.0), CGFloat(0.0), CGFloat(3.70 * sign)))
+            cameraNode.look(at: SCNVector3(CGFloat(0.0), CGFloat(0.0), CGFloat(3.85 * sign)))
         }
 
         if shakeTimer > 0 {
@@ -1178,9 +1190,9 @@ final class ArenaSceneView: SCNView {
             data.hpBars.append(
                 ProjectedHpBar(
                     centerX: pt.x,
-                    topY: pt.y - 4.0,
-                    width: tower.role == .king ? 60.0 : 52.0,
-                    height: 12.0,
+                    topY: pt.y - 6.0,
+                    width: tower.role == .king ? 68.0 : 58.0,
+                    height: 15.0,
                     hp: tower.hp,
                     trailHp: rig?.trailHp ?? tower.hp,
                     maxHp: tower.maxHp,

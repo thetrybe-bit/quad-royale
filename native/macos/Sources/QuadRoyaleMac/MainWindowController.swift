@@ -94,6 +94,7 @@ final class MainWindowController: NSWindowController,
     private var keyMonitor: Any?
 
     init(config: LaunchConfig) {
+        GameFont.registerFromAssets(publicRoot: config.assetsRoot)
         let assetRepo = AssetRepository(publicRoot: config.assetsRoot)
         let savedMuted = ClientStorage.loadMuted()
         let initialDeck = ClientStorage.loadDeck()
@@ -159,7 +160,11 @@ final class MainWindowController: NSWindowController,
             initialGraphics: initialGraphics,
             initialPlayerRecord: initialRecord
         )
-        self.graphicsModal = GraphicsSettingsModalView(initialSettings: initialGraphics)
+        self.graphicsModal = GraphicsSettingsModalView(
+            initialSettings: initialGraphics,
+            initialServer: config.serverAddress,
+            initialInfinite: initialInfinite
+        )
         self.waitingModal = WaitingModalView(frame: .zero)
         self.resultModal = ResultModalView(frame: .zero)
         self.dragGhost = DragGhostCardView(frame: .zero)
@@ -260,12 +265,12 @@ final class MainWindowController: NSWindowController,
             battleTopBar.topAnchor.constraint(equalTo: root.topAnchor),
             battleTopBar.leadingAnchor.constraint(equalTo: root.leadingAnchor),
             battleTopBar.trailingAnchor.constraint(equalTo: root.trailingAnchor),
-            battleTopBar.heightAnchor.constraint(equalToConstant: 52),
+            battleTopBar.heightAnchor.constraint(equalToConstant: 54),
 
             battleBottomBar.bottomAnchor.constraint(equalTo: root.bottomAnchor),
             battleBottomBar.leadingAnchor.constraint(equalTo: root.leadingAnchor),
             battleBottomBar.trailingAnchor.constraint(equalTo: root.trailingAnchor),
-            battleBottomBar.heightAnchor.constraint(equalToConstant: 144),
+            battleBottomBar.heightAnchor.constraint(equalToConstant: 146),
 
             replayControlBar.bottomAnchor.constraint(equalTo: root.bottomAnchor),
             replayControlBar.leadingAnchor.constraint(equalTo: root.leadingAnchor),
@@ -293,7 +298,7 @@ final class MainWindowController: NSWindowController,
         root.addSubview(eventBanner)
 
         NSLayoutConstraint.activate([
-            eventBanner.topAnchor.constraint(equalTo: root.topAnchor, constant: 58),
+            eventBanner.topAnchor.constraint(equalTo: root.topAnchor, constant: 60),
             eventBanner.centerXAnchor.constraint(equalTo: root.centerXAnchor),
             eventBanner.leadingAnchor.constraint(greaterThanOrEqualTo: root.leadingAnchor, constant: 12),
             eventBanner.trailingAnchor.constraint(lessThanOrEqualTo: root.trailingAnchor, constant: -12)
@@ -347,6 +352,15 @@ final class MainWindowController: NSWindowController,
             self.applyGraphicsSettings(nextSettings)
             self.showToast("画质已切换：\(nextSettings.preset.displayName)")
         }
+        graphicsModal.onReconnectServer = { [weak self] addr in
+            self?.lobbyDidRequestReconnect(serverAddress: addr)
+        }
+        graphicsModal.onToggleInfiniteElixir = { [weak self] in
+            self?.lobbyDidToggleInfiniteElixir()
+        }
+        graphicsModal.onEnterSandboxPreview = { [weak self] in
+            self?.lobbyDidToggleSandboxPreview()
+        }
 
         waitingModal.onCancel = { [weak self] in
             guard let self else { return }
@@ -390,7 +404,7 @@ final class MainWindowController: NSWindowController,
 
             if event.keyCode == 53 { // Escape
                 if !self.graphicsModal.isHidden {
-                    self.graphicsModal.isHidden = true
+                    self.graphicsModal.dismiss()
                     return nil
                 }
                 if self.inReplayMode {
@@ -509,6 +523,7 @@ final class MainWindowController: NSWindowController,
 
     func networkClient(_ client: NetworkClient, didUpdateServerInfo info: ServerInfoResponse?) {
         lobbyOverlay.updateServerInfo(info)
+        graphicsModal.updateServerInfo(info)
     }
 
     func networkClient(_ client: NetworkClient, didEncounterError text: String) {
@@ -573,7 +588,7 @@ final class MainWindowController: NSWindowController,
             arenaView.setMySide(mySide)
 
             lobbyOverlay.isHidden = true
-            graphicsModal.isHidden = true
+            graphicsModal.dismiss()
             waitingModal.isHidden = true
             resultModal.isHidden = true
             disconnectWifiView.hide()
@@ -709,6 +724,7 @@ final class MainWindowController: NSWindowController,
         infiniteElixirEnabled.toggle()
         ClientStorage.saveInfiniteElixir(infiniteElixirEnabled)
         lobbyOverlay.setInfiniteElixir(infiniteElixirEnabled)
+        graphicsModal.setInfiniteElixir(infiniteElixirEnabled)
         showToast(infiniteElixirEnabled ? "人机无限圣水已开启" : "人机无限圣水已关闭")
     }
 
@@ -747,7 +763,11 @@ final class MainWindowController: NSWindowController,
     }
 
     func lobbyDidRequestOpenGraphicsSettings() {
-        graphicsModal.present(with: graphicsSettings)
+        graphicsModal.present(
+            with: graphicsSettings,
+            serverAddress: network.serverAddress,
+            infiniteElixir: infiniteElixirEnabled
+        )
     }
 
     func lobbyDidEmitToast(_ message: String) {
@@ -800,6 +820,7 @@ final class MainWindowController: NSWindowController,
         infiniteElixirEnabled = nextState
         ClientStorage.saveInfiniteElixir(nextState)
         lobbyOverlay.setInfiniteElixir(nextState)
+        graphicsModal.setInfiniteElixir(nextState)
         _ = network.send(.setInfiniteElixir(enabled: nextState))
     }
 
@@ -1028,7 +1049,7 @@ final class MainWindowController: NSWindowController,
         splashRunId += 1
         let myRun = splashRunId
         inSplash = true
-        graphicsModal.isHidden = true
+        graphicsModal.dismiss()
 
         let progressState = SplashProgressState()
         activeSplashState = progressState
@@ -1141,7 +1162,7 @@ final class MainWindowController: NSWindowController,
             arenaView.setMySide(state.viewSide)
 
             lobbyOverlay.isHidden = true
-            graphicsModal.isHidden = true
+            graphicsModal.dismiss()
             waitingModal.isHidden = true
             resultModal.isHidden = true
             battleBottomBar.isHidden = true
@@ -1330,7 +1351,7 @@ final class MainWindowController: NSWindowController,
         battleTopBar.isHidden = true
         battleBottomBar.isHidden = true
         replayControlBar.isHidden = true
-        graphicsModal.isHidden = true
+        graphicsModal.dismiss()
         waitingModal.isHidden = true
         resultModal.isHidden = true
         eventBanner.hide()

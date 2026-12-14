@@ -87,9 +87,9 @@ EOF
 echo "[3/4] Copying public/ game assets into Contents/Resources/public..."
 if [[ -d "${REPO_ROOT}/public" ]]; then
   cp -R "${REPO_ROOT}/public" "${RESOURCES_DIR}/public"
-  for required_asset in "art/loading-splash.jpg" "audio/intro/bark.mp3"; do
+  for required_asset in "art/loading-splash.jpg" "art/arena-campus.png" "fonts/zcool-kuaile.woff2" "audio/intro/bark.mp3"; do
     if [[ ! -f "${RESOURCES_DIR}/public/${required_asset}" ]]; then
-      echo "Warning: expected splash asset missing in bundle: public/${required_asset}" >&2
+      echo "Warning: expected game asset missing in bundle: public/${required_asset}" >&2
     fi
   done
 else

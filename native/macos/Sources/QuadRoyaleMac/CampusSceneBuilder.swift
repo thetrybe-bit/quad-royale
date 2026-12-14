@@ -18,10 +18,10 @@ enum CampusPalette {
     static let mossStone: UInt32 = 0x7A9668
     static let pebbleGray: UInt32 = 0x8D99A8
 
-    static let grassLight: UInt32 = 0x6FAE56
-    static let grassDark: UInt32 = 0x5C9646
-    static let grassDeep: UInt32 = 0x5F9A49
-    static let grassTuft: UInt32 = 0x4F883E
+    static let grassLight: UInt32 = 0x5CB832
+    static let grassDark: UInt32 = 0x4E9A2C
+    static let grassDeep: UInt32 = 0x488E28
+    static let grassTuft: UInt32 = 0x428323
     static let mortarDark: UInt32 = 0xBCB29D
     static let curbStone: UInt32 = 0xD5CCB6
     static let hedgeGreen: UInt32 = 0x347C36
@@ -477,7 +477,7 @@ enum ProceduralTextures {
             let w = CGFloat(2 + (i % 3))
             let h = CGFloat(3 + (i % 4))
             ctx.setFillColor(
-                NSColor(hex: i % 2 == 0 ? 0x7EC063 : 0x4E873C, alpha: 0.28).cgColor
+                NSColor(hex: i % 2 == 0 ? 0x68C43C : 0x428524, alpha: 0.26).cgColor
             )
             ctx.fill(CGRect(x: x, y: y, width: w, height: h))
         }
@@ -660,32 +660,33 @@ final class CampusEnvironment {
     static func setupLighting(in scene: SCNScene) -> SCNLight {
         scene.background.contents = NSColor(hex: 0x8EC5E8)
         scene.fogColor = NSColor(hex: 0xCDE4F5)
-        scene.fogStartDistance = 68.0
-        scene.fogEndDistance = 128.0
+        // Push fog well behind the portrait camera frustum so enemy towers & turf never wash out
+        scene.fogStartDistance = 128.0
+        scene.fogEndDistance = 220.0
         scene.fogDensityExponent = 1.0
 
-        // Warm Campus Ambient Fill
+        // Balanced Campus Ambient Fill (prevents milky overexposure, preserves deep saturated turf & shadows)
         let ambientNode = SCNNode()
         let ambient = SCNLight()
         ambient.type = .ambient
         ambient.color = NSColor(hex: 0xDCE8EE)
-        ambient.intensity = 520.0
+        ambient.intensity = 370.0
         ambientNode.light = ambient
         scene.rootNode.addChildNode(ambientNode)
 
-        // Primary Sun Directional Light with Soft Shadows covering all 4 arena corners
+        // Primary Sun Directional Light with Crisp Grounded Shadows covering all 4 arena corners
         let sunNode = SCNNode()
         sunNode.position = SCNVector3(CGFloat(18.0), CGFloat(28.0), CGFloat(15.0))
         sunNode.look(at: SCNVector3(CGFloat(0.0), CGFloat(0.0), CGFloat(0.0)))
         let sun = SCNLight()
         sun.type = .directional
-        sun.color = NSColor(hex: 0xFFECC9)
-        sun.intensity = 1150.0
+        sun.color = NSColor(hex: 0xFFF0D0)
+        sun.intensity = 1220.0
         sun.castsShadow = true
         sun.shadowMode = .forward
-        sun.shadowColor = NSColor(white: 0.0, alpha: 0.36)
+        sun.shadowColor = NSColor(white: 0.0, alpha: 0.46)
         sun.shadowMapSize = CGSize(width: 2048, height: 2048)
-        sun.shadowRadius = 2.4
+        sun.shadowRadius = 2.1
         sun.shadowSampleCount = 8
         sun.automaticallyAdjustsShadowProjection = false
         sun.orthographicScale = 23.0
@@ -694,14 +695,14 @@ final class CampusEnvironment {
         sunNode.light = sun
         scene.rootNode.addChildNode(sunNode)
 
-        // Cool Sky Rim Light
+        // Subtle Cool Sky Rim Light
         let rimNode = SCNNode()
         rimNode.position = SCNVector3(CGFloat(-14.0), CGFloat(12.0), CGFloat(-16.0))
         rimNode.look(at: SCNVector3(CGFloat(0.0), CGFloat(0.0), CGFloat(0.0)))
         let rim = SCNLight()
         rim.type = .directional
         rim.color = NSColor(hex: 0x7DB3E8)
-        rim.intensity = 340.0
+        rim.intensity = 240.0
         rim.castsShadow = false
         rimNode.light = rim
         scene.rootNode.addChildNode(rimNode)

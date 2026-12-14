@@ -1,12 +1,866 @@
 import AppKit
+import CoreGraphics
 import Foundation
 import QuartzCore
 
-// MARK: - Shared AppKit Helpers
+// MARK: - Shared AppKit Helpers & Clash Royale Custom Vector Components
 
 @MainActor
 final class FlippedContentView: NSView {
     override var isFlipped: Bool { true }
+}
+
+private func safeLobbyRoundedPath(rect: CGRect, radius: CGFloat) -> CGPath {
+    guard rect.origin.x.isFinite, rect.origin.y.isFinite,
+          rect.size.width.isFinite, rect.size.height.isFinite,
+          rect.size.width > 0.0, rect.size.height > 0.0 else {
+        return CGMutablePath()
+    }
+    let clamped = max(0.0, min(radius, min(rect.width, rect.height) * 0.5))
+    if clamped <= 0.0 {
+        return CGPath(rect: rect, transform: nil)
+    }
+    return CGPath(roundedRect: rect, cornerWidth: clamped, cornerHeight: clamped, transform: nil)
+}
+
+private func makeTeardropCGPath(in rect: CGRect, inset: CGFloat) -> CGPath {
+    let w = max(2.0, rect.width - inset * 2.0)
+    let h = max(2.0, rect.height - inset * 2.0)
+    let cx = rect.midX
+    let topY = rect.maxY - inset
+    let botY = rect.minY + inset
+    let r = min(w * 0.5, h * 0.34)
+    let bellyY = botY + r
+
+    let p = CGMutablePath()
+    p.move(to: CGPoint(x: cx, y: topY))
+    p.addCurve(
+        to: CGPoint(x: cx - r, y: bellyY),
+        control1: CGPoint(x: cx - r * 0.18, y: topY - h * 0.22),
+        control2: CGPoint(x: cx - r, y: bellyY + r * 0.74)
+    )
+    // Non-flipped CG (Y-up): pi (left) -> 3*pi/2 (bottom) -> 2*pi (right) is counter-clockwise (clockwise: false)
+    p.addArc(
+        center: CGPoint(x: cx, y: bellyY),
+        radius: r,
+        startAngle: CGFloat.pi,
+        endAngle: CGFloat.pi * 2.0,
+        clockwise: false
+    )
+    p.addCurve(
+        to: CGPoint(x: cx, y: topY),
+        control1: CGPoint(x: cx + r, y: bellyY + r * 0.74),
+        control2: CGPoint(x: cx + r * 0.18, y: topY - h * 0.22)
+    )
+    p.closeSubpath()
+    return p
+}
+
+/// Glossy 3D purple elixir teardrop cost badge (matches lobby.png & stageA_battle_cr.png)
+@MainActor
+final class ElixirTeardropBadgeView: NSView {
+    var costText: String = "" {
+        didSet {
+            if costText != oldValue {
+                needsDisplay = true
+            }
+        }
+    }
+    var fontSize: CGFloat = 12.0 {
+        didSet { needsDisplay = true }
+    }
+    var dimmed: Bool = false {
+        didSet {
+            if dimmed != oldValue {
+                needsDisplay = true
+            }
+        }
+    }
+
+    init(costText: String = "", fontSize: CGFloat = 12.0) {
+        self.costText = costText
+        self.fontSize = fontSize
+        super.init(frame: .zero)
+        wantsLayer = true
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) {
+        fatalError("init(coder:) has not been implemented")
+    }
+
+    override func hitTest(_ point: NSPoint) -> NSView? { nil }
+
+    override func draw(_ dirtyRect: NSRect) {
+        guard let ctx = NSGraphicsContext.current?.cgContext,
+              bounds.width > 4.0, bounds.height > 4.0 else { return }
+
+        let path = makeTeardropCGPath(in: bounds, inset: 1.5)
+        let space = CGColorSpaceCreateDeviceRGB()
+
+        ctx.saveGState()
+        // Outer drop shadow
+        ctx.setShadow(offset: CGSize(width: 0.0, height: -1.5), blur: 3.0, color: NSColor(white: 0.0, alpha: 0.55).cgColor)
+        ctx.addPath(path)
+        ctx.setFillColor(NSColor(hex: dimmed ? 0x374151 : 0x9333EA).cgColor)
+        ctx.fillPath()
+        ctx.restoreGState()
+
+        // Glossy magenta-purple gradient fill
+        ctx.saveGState()
+        ctx.addPath(path)
+        ctx.clip()
+        let colors: CFArray
+        if dimmed {
+            colors = [
+                NSColor(hex: 0x6B7280).cgColor,
+                NSColor(hex: 0x4B5563).cgColor,
+                NSColor(hex: 0x1F2937).cgColor
+            ] as CFArray
+        } else {
+            colors = [
+                NSColor(hex: 0xF79BFF).cgColor,
+                NSColor(hex: 0xD946EF).cgColor,
+                NSColor(hex: 0x7E22CE).cgColor
+            ] as CFArray
+        }
+        if let grad = CGGradient(colorsSpace: space, colors: colors, locations: [0.0, 0.45, 1.0]) {
+            ctx.drawLinearGradient(
+                grad,
+                start: CGPoint(x: bounds.midX, y: bounds.maxY),
+                end: CGPoint(x: bounds.midX, y: bounds.minY),
+                options: []
+            )
+        }
+
+        // Specular highlight arc on upper-left cheek
+        let specPath = CGMutablePath()
+        specPath.move(to: CGPoint(x: bounds.midX - bounds.width * 0.21, y: bounds.minY + bounds.height * 0.44))
+        specPath.addQuadCurve(
+            to: CGPoint(x: bounds.midX - bounds.width * 0.14, y: bounds.minY + bounds.height * 0.23),
+            control: CGPoint(x: bounds.midX - bounds.width * 0.28, y: bounds.minY + bounds.height * 0.32)
+        )
+        ctx.setStrokeColor(NSColor(white: 1.0, alpha: dimmed ? 0.25 : 0.72).cgColor)
+        ctx.setLineWidth(1.5)
+        ctx.setLineCap(.round)
+        ctx.addPath(specPath)
+        ctx.strokePath()
+        ctx.restoreGState()
+
+        // Crisp dark plum outline
+        ctx.saveGState()
+        ctx.addPath(path)
+        ctx.setStrokeColor(NSColor(hex: dimmed ? 0x111827 : 0x3B0764).cgColor)
+        ctx.setLineWidth(1.6)
+        ctx.setLineJoin(.round)
+        ctx.strokePath()
+        ctx.restoreGState()
+
+        if !costText.isEmpty {
+            let font = GameFont.display(size: fontSize, fallbackWeight: .heavy)
+            let shadow = NSShadow()
+            shadow.shadowColor = NSColor(white: 0.0, alpha: 0.85)
+            shadow.shadowBlurRadius = 1.5
+            shadow.shadowOffset = NSSize(width: 0.0, height: -1.0)
+            let attrs: [NSAttributedString.Key: Any] = [
+                .font: font,
+                .foregroundColor: dimmed ? NSColor(hex: 0xCBD5E1) : NSColor.white,
+                .shadow: shadow
+            ]
+            let attrStr = NSAttributedString(string: costText, attributes: attrs)
+            let sz = attrStr.size()
+            let drawPt = NSPoint(
+                x: bounds.midX - sz.width * 0.5,
+                y: bounds.minY + bounds.height * 0.37 - sz.height * 0.5
+            )
+            attrStr.draw(at: drawPt)
+        }
+    }
+}
+
+/// 3D glossy purple elixir orb for the Battle Bottom Bar (matches stageA_battle_cr.png)
+@MainActor
+final class GlossyElixirOrbView: NSView {
+    var valueText: String = "5" {
+        didSet {
+            if valueText != oldValue {
+                needsDisplay = true
+            }
+        }
+    }
+    var isInfinite: Bool = false {
+        didSet {
+            if isInfinite != oldValue {
+                needsDisplay = true
+            }
+        }
+    }
+
+    override init(frame frameRect: NSRect) {
+        super.init(frame: frameRect)
+        wantsLayer = true
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) {
+        fatalError("init(coder:) has not been implemented")
+    }
+
+    override func draw(_ dirtyRect: NSRect) {
+        guard let ctx = NSGraphicsContext.current?.cgContext,
+              bounds.width > 4.0, bounds.height > 4.0 else { return }
+
+        let inset: CGFloat = 2.0
+        let circleRect = bounds.insetBy(dx: inset, dy: inset)
+        let center = CGPoint(x: circleRect.midX, y: circleRect.midY)
+        let radius = min(circleRect.width, circleRect.height) * 0.5
+        let space = CGColorSpaceCreateDeviceRGB()
+
+        // Soft purple/gold outer glow
+        ctx.saveGState()
+        ctx.setShadow(
+            offset: .zero,
+            blur: 6.0,
+            color: NSColor(hex: isInfinite ? 0xF59E0B : 0xD946EF, alpha: 0.62).cgColor
+        )
+        ctx.setFillColor(NSColor(hex: isInfinite ? 0xD97706 : 0xA21CAF).cgColor)
+        ctx.fillEllipse(in: circleRect)
+        ctx.restoreGState()
+
+        // 3D sphere radial gradient
+        ctx.saveGState()
+        ctx.addEllipse(in: circleRect)
+        ctx.clip()
+        let colors: CFArray = isInfinite
+            ? [NSColor(hex: 0xFEF08A).cgColor, NSColor(hex: 0xF59E0B).cgColor, NSColor(hex: 0xB45309).cgColor] as CFArray
+            : [NSColor(hex: 0xF9C6FF).cgColor, NSColor(hex: 0xC026D3).cgColor, NSColor(hex: 0x6B21A8).cgColor] as CFArray
+        if let grad = CGGradient(colorsSpace: space, colors: colors, locations: [0.0, 0.52, 1.0]) {
+            ctx.drawRadialGradient(
+                grad,
+                startCenter: CGPoint(x: center.x - radius * 0.30, y: center.y + radius * 0.32),
+                startRadius: radius * 0.05,
+                endCenter: center,
+                endRadius: radius * 1.05,
+                options: [.drawsAfterEndLocation]
+            )
+        }
+        // Glossy top-left oval highlight
+        ctx.setFillColor(NSColor(white: 1.0, alpha: 0.42).cgColor)
+        ctx.fillEllipse(in: CGRect(
+            x: circleRect.minX + circleRect.width * 0.18,
+            y: circleRect.minY + circleRect.height * 0.62,
+            width: circleRect.width * 0.36,
+            height: circleRect.height * 0.22
+        ))
+        ctx.restoreGState()
+
+        // Crisp bright rim stroke
+        ctx.saveGState()
+        ctx.setStrokeColor(NSColor(hex: isInfinite ? 0xFEF3C7 : 0xF5D0FE, alpha: 0.85).cgColor)
+        ctx.setLineWidth(1.5)
+        ctx.strokeEllipse(in: circleRect)
+        ctx.restoreGState()
+
+        let font = GameFont.display(size: isInfinite ? 19.0 : 16.5, fallbackWeight: .heavy)
+        let shadow = NSShadow()
+        shadow.shadowColor = NSColor(white: 0.0, alpha: 0.72)
+        shadow.shadowBlurRadius = 2.0
+        shadow.shadowOffset = NSSize(width: 0.0, height: -1.0)
+        let attrs: [NSAttributedString.Key: Any] = [
+            .font: font,
+            .foregroundColor: NSColor.white,
+            .shadow: shadow
+        ]
+        let attrStr = NSAttributedString(string: valueText, attributes: attrs)
+        let sz = attrStr.size()
+        attrStr.draw(at: NSPoint(x: center.x - sz.width * 0.5, y: center.y - sz.height * 0.5))
+    }
+}
+
+/// Beveled 3D gold-orange Clash Royale hero CTA button ("⚔️ 开始对战  人机 · 普通")
+@MainActor
+final class GoldenBattleCTAButton: NSView {
+    var onTap: (() -> Void)?
+
+    private var tagText: String = "人机 · 普通"
+    private var isHovered: Bool = false
+    private var isPressed: Bool = false
+    private var trackingRef: NSTrackingArea?
+
+    override init(frame frameRect: NSRect) {
+        super.init(frame: frameRect)
+        wantsLayer = true
+        layer?.shadowColor = NSColor(hex: 0xF59E0B).cgColor
+        layer?.shadowOpacity = 0.42
+        layer?.shadowRadius = 11.0
+        layer?.shadowOffset = CGSize(width: 0.0, height: -3.0)
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) {
+        fatalError("init(coder:) has not been implemented")
+    }
+
+    func setTagText(_ text: String) {
+        guard tagText != text else { return }
+        tagText = text
+        needsDisplay = true
+    }
+
+    override func updateTrackingAreas() {
+        super.updateTrackingAreas()
+        if let existing = trackingRef {
+            removeTrackingArea(existing)
+        }
+        let area = NSTrackingArea(
+            rect: bounds,
+            options: [.mouseEnteredAndExited, .activeInKeyWindow, .inVisibleRect],
+            owner: self,
+            userInfo: nil
+        )
+        addTrackingArea(area)
+        trackingRef = area
+    }
+
+    override func mouseEntered(with event: NSEvent) {
+        isHovered = true
+        needsDisplay = true
+    }
+
+    override func mouseExited(with event: NSEvent) {
+        isHovered = false
+        isPressed = false
+        needsDisplay = true
+    }
+
+    override func mouseDown(with event: NSEvent) {
+        isPressed = true
+        needsDisplay = true
+    }
+
+    override func mouseUp(with event: NSEvent) {
+        let local = convert(event.locationInWindow, from: nil)
+        let inside = bounds.contains(local)
+        isPressed = false
+        needsDisplay = true
+        if inside {
+            onTap?()
+        }
+    }
+
+    override func draw(_ dirtyRect: NSRect) {
+        guard let ctx = NSGraphicsContext.current?.cgContext,
+              bounds.width > 12.0, bounds.height > 12.0 else { return }
+
+        let corner: CGFloat = 14.0
+        let lipH: CGFloat = isPressed ? 2.0 : 5.0
+        let pressShift: CGFloat = isPressed ? 2.5 : 0.0
+        let space = CGColorSpaceCreateDeviceRGB()
+
+        // 1. Thick 3D dark-amber beveled bottom base (#92400E -> #B45309)
+        let baseRect = CGRect(x: 0.0, y: 0.0, width: bounds.width, height: bounds.height - pressShift)
+        let basePath = safeLobbyRoundedPath(rect: baseRect, radius: corner)
+        ctx.saveGState()
+        ctx.addPath(basePath)
+        ctx.setFillColor(NSColor(hex: 0x9A4204).cgColor)
+        ctx.fillPath()
+        ctx.restoreGState()
+
+        // 2. Main vibrant gold-orange top face
+        let faceRect = CGRect(
+            x: 0.0,
+            y: lipH,
+            width: bounds.width,
+            height: max(8.0, bounds.height - lipH - pressShift)
+        )
+        let facePath = safeLobbyRoundedPath(rect: faceRect, radius: corner)
+        ctx.saveGState()
+        ctx.addPath(facePath)
+        ctx.clip()
+
+        let faceColors: CFArray = isHovered
+            ? [NSColor(hex: 0xFFF275).cgColor, NSColor(hex: 0xFFC524).cgColor, NSColor(hex: 0xF59E0B).cgColor] as CFArray
+            : [NSColor(hex: 0xFFE359).cgColor, NSColor(hex: 0xFFB016).cgColor, NSColor(hex: 0xE67E00).cgColor] as CFArray
+        if let grad = CGGradient(colorsSpace: space, colors: faceColors, locations: [0.0, 0.52, 1.0]) {
+            ctx.drawLinearGradient(
+                grad,
+                start: CGPoint(x: 0.0, y: faceRect.maxY),
+                end: CGPoint(x: 0.0, y: faceRect.minY),
+                options: []
+            )
+        }
+
+        // 3. Curved glossy top sheen matching Clash Royale CTA
+        let sheenRect = CGRect(
+            x: 3.0,
+            y: faceRect.minY + faceRect.height * 0.54,
+            width: max(4.0, faceRect.width - 6.0),
+            height: faceRect.height * 0.42
+        )
+        let sheenPath = safeLobbyRoundedPath(rect: sheenRect, radius: corner - 3.0)
+        ctx.addPath(sheenPath)
+        ctx.setFillColor(NSColor(white: 1.0, alpha: 0.28).cgColor)
+        ctx.fillPath()
+        ctx.restoreGState()
+
+        // 4. Crisp luminous top rim border
+        ctx.saveGState()
+        ctx.addPath(facePath)
+        ctx.setStrokeColor(NSColor(hex: 0xFEF3C7, alpha: 0.85).cgColor)
+        ctx.setLineWidth(1.2)
+        ctx.strokePath()
+        ctx.restoreGState()
+
+        // 5. Centered content: "⚔️" + "开始对战" (ZCOOL KuaiLe) + warm tag pill ("人机 · 普通")
+        let titleShadow = NSShadow()
+        titleShadow.shadowColor = NSColor(hex: 0x5C2400, alpha: 0.88)
+        titleShadow.shadowBlurRadius = 2.0
+        titleShadow.shadowOffset = NSSize(width: 0.0, height: -1.5)
+
+        let titleFont = GameFont.display(size: 20.5, fallbackWeight: .black)
+        let titleAttr = NSAttributedString(
+            string: "⚔️ 开始对战",
+            attributes: [
+                .font: titleFont,
+                .foregroundColor: NSColor.white,
+                .strokeColor: NSColor(hex: 0x6B2D00),
+                .strokeWidth: NSNumber(value: -2.2),
+                .shadow: titleShadow
+            ]
+        )
+        let titleSz = titleAttr.size()
+
+        let tagFont = NSFont.systemFont(ofSize: 10.5, weight: .bold)
+        let tagAttr = NSAttributedString(
+            string: tagText,
+            attributes: [
+                .font: tagFont,
+                .foregroundColor: NSColor(hex: 0xFFFBEB)
+            ]
+        )
+        let tagSz = tagAttr.size()
+        let pillW = tagSz.width + 14.0
+        let pillH: CGFloat = 20.0
+        let gap: CGFloat = 10.0
+
+        let totalW = titleSz.width + gap + pillW
+        let startX = (faceRect.width - totalW) * 0.5
+        let cy = faceRect.midY
+
+        titleAttr.draw(at: NSPoint(x: startX, y: cy - titleSz.height * 0.5))
+
+        let pillRect = CGRect(x: startX + titleSz.width + gap, y: cy - pillH * 0.5, width: pillW, height: pillH)
+        let pillPath = safeLobbyRoundedPath(rect: pillRect, radius: pillH * 0.5)
+        ctx.saveGState()
+        ctx.addPath(pillPath)
+        ctx.setFillColor(NSColor(hex: 0x92400E, alpha: 0.48).cgColor)
+        ctx.fillPath()
+        ctx.addPath(pillPath)
+        ctx.setStrokeColor(NSColor(hex: 0xFEF3C7, alpha: 0.35).cgColor)
+        ctx.setLineWidth(0.9)
+        ctx.strokePath()
+        ctx.restoreGState()
+
+        tagAttr.draw(at: NSPoint(x: pillRect.midX - tagSz.width * 0.5, y: pillRect.midY - tagSz.height * 0.5))
+    }
+}
+
+/// Arena Hero Banner featuring public/art/arena-campus.png + floating Audio/Replay pills (matches lobby.png)
+@MainActor
+final class ArenaHeroBannerView: NSView {
+    var onToggleMute: (() -> Void)?
+    var onReplayIntro: (() -> Void)?
+
+    private var heroImage: NSImage?
+    private let mutePill: StyledActionButton
+    private let replayPill: StyledActionButton
+    private let kickerLabel = NSTextField(labelWithString: "一阶竞技场")
+    private let titleLabel = NSTextField(labelWithString: "摩登都市校园")
+    private let subtitleLabel = NSTextField(labelWithString: "3 分钟快节奏实时推塔 · 8 张精选出战卡")
+
+    init(heroImage: NSImage?, muted: Bool) {
+        self.heroImage = heroImage
+        self.mutePill = StyledActionButton(
+            title: muted ? "🔇 静音" : "🔊 音乐",
+            bgColor: NSColor(hex: 0x0B1325, alpha: 0.78),
+            borderColor: NSColor(white: 1.0, alpha: 0.24),
+            fontSize: 11.0,
+            weight: .bold,
+            cornerRadius: 12.0
+        )
+        self.replayPill = StyledActionButton(
+            title: "▷ 重播开机",
+            bgColor: NSColor(hex: 0x0B1325, alpha: 0.78),
+            borderColor: NSColor(white: 1.0, alpha: 0.24),
+            fontSize: 11.0,
+            weight: .bold,
+            cornerRadius: 12.0
+        )
+        super.init(frame: .zero)
+        wantsLayer = true
+        layer?.cornerRadius = 16.0
+        layer?.masksToBounds = true
+        layer?.borderWidth = 1.2
+        layer?.borderColor = NSColor(hex: 0x93C5FD, alpha: 0.28).cgColor
+        setupViews()
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) {
+        fatalError("init(coder:) has not been implemented")
+    }
+
+    func setMuted(_ muted: Bool) {
+        mutePill.setButtonTitle(muted ? "🔇 静音" : "🔊 音乐")
+    }
+
+    private func setupViews() {
+        mutePill.translatesAutoresizingMaskIntoConstraints = false
+        mutePill.target = self
+        mutePill.action = #selector(handleMute)
+        addSubview(mutePill)
+
+        replayPill.translatesAutoresizingMaskIntoConstraints = false
+        replayPill.target = self
+        replayPill.action = #selector(handleReplay)
+        addSubview(replayPill)
+
+        let kickerBox = NSView()
+        kickerBox.translatesAutoresizingMaskIntoConstraints = false
+        kickerBox.wantsLayer = true
+        kickerBox.layer?.backgroundColor = NSColor(hex: 0xFACC15).cgColor
+        kickerBox.layer?.cornerRadius = 9.0
+        kickerBox.layer?.borderWidth = 1.0
+        kickerBox.layer?.borderColor = NSColor(hex: 0xFEF08A, alpha: 0.9).cgColor
+        addSubview(kickerBox)
+
+        kickerLabel.translatesAutoresizingMaskIntoConstraints = false
+        kickerLabel.font = NSFont.systemFont(ofSize: 10.5, weight: .heavy)
+        kickerLabel.textColor = NSColor(hex: 0x3B1D00)
+        kickerBox.addSubview(kickerLabel)
+
+        let titleShadow = NSShadow()
+        titleShadow.shadowColor = NSColor(white: 0.0, alpha: 0.85)
+        titleShadow.shadowBlurRadius = 6.0
+        titleShadow.shadowOffset = NSSize(width: 0.0, height: -2.0)
+
+        titleLabel.translatesAutoresizingMaskIntoConstraints = false
+        titleLabel.font = GameFont.display(size: 27.0, fallbackWeight: .black)
+        titleLabel.textColor = .white
+        titleLabel.shadow = titleShadow
+        addSubview(titleLabel)
+
+        let subShadow = NSShadow()
+        subShadow.shadowColor = NSColor(white: 0.0, alpha: 0.85)
+        subShadow.shadowBlurRadius = 4.0
+        subShadow.shadowOffset = NSSize(width: 0.0, height: -1.0)
+
+        subtitleLabel.translatesAutoresizingMaskIntoConstraints = false
+        subtitleLabel.font = NSFont.systemFont(ofSize: 11.0, weight: .semibold)
+        subtitleLabel.textColor = NSColor(hex: 0xE2E8F0, alpha: 0.92)
+        subtitleLabel.lineBreakMode = .byTruncatingTail
+        subtitleLabel.shadow = subShadow
+        subtitleLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        addSubview(subtitleLabel)
+
+        NSLayoutConstraint.activate([
+            replayPill.topAnchor.constraint(equalTo: topAnchor, constant: 10),
+            replayPill.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -10),
+            replayPill.widthAnchor.constraint(equalToConstant: 82),
+            replayPill.heightAnchor.constraint(equalToConstant: 25),
+
+            mutePill.centerYAnchor.constraint(equalTo: replayPill.centerYAnchor),
+            mutePill.trailingAnchor.constraint(equalTo: replayPill.leadingAnchor, constant: -6),
+            mutePill.widthAnchor.constraint(equalToConstant: 64),
+            mutePill.heightAnchor.constraint(equalToConstant: 25),
+
+            subtitleLabel.bottomAnchor.constraint(equalTo: bottomAnchor, constant: -11),
+            subtitleLabel.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 14),
+            subtitleLabel.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -14),
+
+            titleLabel.bottomAnchor.constraint(equalTo: subtitleLabel.topAnchor, constant: -3),
+            titleLabel.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 14),
+            titleLabel.trailingAnchor.constraint(lessThanOrEqualTo: trailingAnchor, constant: -14),
+
+            kickerBox.bottomAnchor.constraint(equalTo: titleLabel.topAnchor, constant: -5),
+            kickerBox.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 14),
+            kickerBox.heightAnchor.constraint(equalToConstant: 20),
+
+            kickerLabel.leadingAnchor.constraint(equalTo: kickerBox.leadingAnchor, constant: 10),
+            kickerLabel.trailingAnchor.constraint(equalTo: kickerBox.trailingAnchor, constant: -10),
+            kickerLabel.centerYAnchor.constraint(equalTo: kickerBox.centerYAnchor)
+        ])
+    }
+
+    override func draw(_ dirtyRect: NSRect) {
+        guard let ctx = NSGraphicsContext.current?.cgContext,
+              bounds.width > 2.0, bounds.height > 2.0 else { return }
+
+        let space = CGColorSpaceCreateDeviceRGB()
+
+        // Fallback night campus gradient behind arena art
+        let fallbackColors = [
+            NSColor(hex: 0x3B82C4).cgColor,
+            NSColor(hex: 0x1E3A5F).cgColor,
+            NSColor(hex: 0x0F172A).cgColor
+        ] as CFArray
+        if let grad = CGGradient(colorsSpace: space, colors: fallbackColors, locations: [0.0, 0.55, 1.0]) {
+            ctx.drawLinearGradient(
+                grad,
+                start: CGPoint(x: 0.0, y: bounds.maxY),
+                end: CGPoint(x: 0.0, y: bounds.minY),
+                options: []
+            )
+        }
+
+        // Aspect-fill arena-campus.png
+        if let img = heroImage, img.size.width > 1.0, img.size.height > 1.0 {
+            let scale = max(bounds.width / img.size.width, bounds.height / img.size.height)
+            let drawW = img.size.width * scale
+            let drawH = img.size.height * scale
+            let drawRect = NSRect(
+                x: (bounds.width - drawW) * 0.5,
+                y: (bounds.height - drawH) * 0.5,
+                width: drawW,
+                height: drawH
+            )
+            img.draw(in: drawRect, from: .zero, operation: .sourceOver, fraction: 1.0)
+        }
+
+        // Bottom dark scrim for crisp title legibility (non-flipped CG: y=0 is bottom, y=maxY is top)
+        let scrimColors = [
+            NSColor(hex: 0x0A1020, alpha: 0.90).cgColor,
+            NSColor(hex: 0x0E162B, alpha: 0.58).cgColor,
+            NSColor(hex: 0x0E162B, alpha: 0.14).cgColor,
+            NSColor(hex: 0x0E162B, alpha: 0.06).cgColor
+        ] as CFArray
+        if let scrim = CGGradient(colorsSpace: space, colors: scrimColors, locations: [0.0, 0.42, 0.72, 1.0]) {
+            ctx.drawLinearGradient(
+                scrim,
+                start: CGPoint(x: 0.0, y: 0.0),
+                end: CGPoint(x: 0.0, y: bounds.maxY),
+                options: []
+            )
+        }
+    }
+
+    @objc private func handleMute() { onToggleMute?() }
+    @objc private func handleReplay() { onReplayIntro?() }
+}
+
+/// Icon-over-label Clash Royale bottom navigation tab button with glossy 3D royal-blue active capsule
+@MainActor
+final class LobbyNavTabButton: NSView {
+    var onTap: (() -> Void)?
+
+    private let iconText: String
+    private var titleText: String
+    private var isSelected: Bool = false
+    private var isHovered: Bool = false
+    private var trackingRef: NSTrackingArea?
+
+    init(icon: String, title: String) {
+        self.iconText = icon
+        self.titleText = title
+        super.init(frame: .zero)
+        wantsLayer = true
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) {
+        fatalError("init(coder:) has not been implemented")
+    }
+
+    func setSelected(_ selected: Bool) {
+        guard isSelected != selected else { return }
+        isSelected = selected
+        needsDisplay = true
+    }
+
+    func setTitle(_ title: String) {
+        guard titleText != title else { return }
+        titleText = title
+        needsDisplay = true
+    }
+
+    override func updateTrackingAreas() {
+        super.updateTrackingAreas()
+        if let existing = trackingRef {
+            removeTrackingArea(existing)
+        }
+        let area = NSTrackingArea(
+            rect: bounds,
+            options: [.mouseEnteredAndExited, .activeInKeyWindow, .inVisibleRect],
+            owner: self,
+            userInfo: nil
+        )
+        addTrackingArea(area)
+        trackingRef = area
+    }
+
+    override func mouseEntered(with event: NSEvent) {
+        isHovered = true
+        needsDisplay = true
+    }
+
+    override func mouseExited(with event: NSEvent) {
+        isHovered = false
+        needsDisplay = true
+    }
+
+    override func mouseDown(with event: NSEvent) {
+        onTap?()
+    }
+
+    override func draw(_ dirtyRect: NSRect) {
+        guard let ctx = NSGraphicsContext.current?.cgContext,
+              bounds.width > 8.0, bounds.height > 8.0 else { return }
+
+        let corner: CGFloat = 13.0
+        let space = CGColorSpaceCreateDeviceRGB()
+
+        if isSelected {
+            // 3D royal blue glossy capsule matching lobby.png
+            let pillRect = bounds.insetBy(dx: 1.0, dy: 1.0)
+            let basePath = safeLobbyRoundedPath(rect: pillRect, radius: corner)
+            ctx.saveGState()
+            ctx.addPath(basePath)
+            ctx.setFillColor(NSColor(hex: 0x1D4ED8).cgColor)
+            ctx.fillPath()
+            ctx.restoreGState()
+
+            let faceRect = CGRect(x: pillRect.minX, y: pillRect.minY + 2.5, width: pillRect.width, height: max(4.0, pillRect.height - 2.5))
+            let facePath = safeLobbyRoundedPath(rect: faceRect, radius: corner)
+            ctx.saveGState()
+            ctx.addPath(facePath)
+            ctx.clip()
+            let colors = [
+                NSColor(hex: 0x6AA3FF).cgColor,
+                NSColor(hex: 0x3B7CFF).cgColor,
+                NSColor(hex: 0x255CE6).cgColor
+            ] as CFArray
+            if let grad = CGGradient(colorsSpace: space, colors: colors, locations: [0.0, 0.45, 1.0]) {
+                ctx.drawLinearGradient(
+                    grad,
+                    start: CGPoint(x: 0.0, y: faceRect.maxY),
+                    end: CGPoint(x: 0.0, y: faceRect.minY),
+                    options: []
+                )
+            }
+            // Subtle top highlight
+            ctx.setFillColor(NSColor(white: 1.0, alpha: 0.24).cgColor)
+            ctx.fill(CGRect(x: faceRect.minX + 6.0, y: faceRect.maxY - 2.0, width: max(2.0, faceRect.width - 12.0), height: 1.5))
+            ctx.restoreGState()
+
+            ctx.saveGState()
+            ctx.addPath(facePath)
+            ctx.setStrokeColor(NSColor(hex: 0xBFDBFE, alpha: 0.65).cgColor)
+            ctx.setLineWidth(1.0)
+            ctx.strokePath()
+            ctx.restoreGState()
+        } else if isHovered {
+            let hoverRect = bounds.insetBy(dx: 2.0, dy: 2.0)
+            let hoverPath = safeLobbyRoundedPath(rect: hoverRect, radius: corner)
+            ctx.saveGState()
+            ctx.addPath(hoverPath)
+            ctx.setFillColor(NSColor(white: 1.0, alpha: 0.06).cgColor)
+            ctx.fillPath()
+            ctx.restoreGState()
+        }
+
+        // Icon on TOP, Label on BOTTOM (non-flipped CG: higher Y is top)
+        let icoAttr = NSAttributedString(
+            string: iconText,
+            attributes: [.font: NSFont.systemFont(ofSize: isSelected ? 17.5 : 16.0)]
+        )
+        let icoSz = icoAttr.size()
+        icoAttr.draw(at: NSPoint(x: bounds.midX - icoSz.width * 0.5, y: bounds.midY - 1.0))
+
+        let txtAttr = NSAttributedString(
+            string: titleText,
+            attributes: [
+                .font: NSFont.systemFont(ofSize: 10.5, weight: isSelected ? .heavy : .semibold),
+                .foregroundColor: isSelected ? NSColor.white : NSColor(hex: 0x94A3B8)
+            ]
+        )
+        let txtSz = txtAttr.size()
+        txtAttr.draw(at: NSPoint(x: bounds.midX - txtSz.width * 0.5, y: bounds.minY + 6.0))
+    }
+}
+
+/// Clickable dark Clash Royale mode card for Left "联机快速匹配"
+@MainActor
+private final class ClickableModeCardView: NSView {
+    var onTap: (() -> Void)?
+    private var isHovered: Bool = false
+    private var trackingRef: NSTrackingArea?
+
+    override init(frame frameRect: NSRect) {
+        super.init(frame: frameRect)
+        wantsLayer = true
+        layer?.cornerRadius = 13.0
+        layer?.borderWidth = 1.1
+        applyPalette()
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) {
+        fatalError("init(coder:) has not been implemented")
+    }
+
+    private func applyPalette() {
+        layer?.backgroundColor = NSColor(hex: isHovered ? 0x1D2B4C : 0x16213B, alpha: 0.96).cgColor
+        layer?.borderColor = NSColor(hex: 0x60A5FA, alpha: isHovered ? 0.55 : 0.28).cgColor
+    }
+
+    override func updateTrackingAreas() {
+        super.updateTrackingAreas()
+        if let existing = trackingRef { removeTrackingArea(existing) }
+        let area = NSTrackingArea(
+            rect: bounds,
+            options: [.mouseEnteredAndExited, .activeInKeyWindow, .inVisibleRect],
+            owner: self,
+            userInfo: nil
+        )
+        addTrackingArea(area)
+        trackingRef = area
+    }
+
+    override func mouseEntered(with event: NSEvent) {
+        isHovered = true
+        applyPalette()
+    }
+
+    override func mouseExited(with event: NSEvent) {
+        isHovered = false
+        applyPalette()
+    }
+
+    override func hitTest(_ point: NSPoint) -> NSView? {
+        guard !isHidden, let superview else { return nil }
+        let local = convert(point, from: superview)
+        return bounds.contains(local) ? self : nil
+    }
+
+    override func mouseDown(with event: NSEvent) {
+        onTap?()
+    }
+}
+
+/// Clickable status pill in Lobby header (tapping opens Settings modal for server address)
+@MainActor
+private final class ClickablePillView: NSView {
+    var onTap: (() -> Void)?
+
+    override func hitTest(_ point: NSPoint) -> NSView? {
+        guard !isHidden, let superview else { return nil }
+        let local = convert(point, from: superview)
+        return bounds.contains(local) ? self : nil
+    }
+
+    override func mouseDown(with event: NSEvent) {
+        onTap?()
+    }
 }
 
 @MainActor
@@ -119,7 +973,7 @@ final class StyledActionButton: NSButton {
     }
 }
 
-// MARK: - Interactive Deck Card Tile (PNG Art + Cost Badge + Checkmark)
+// MARK: - Interactive Clash Royale Deck Card Tile (PNG Art + Purple Teardrop Cost + Dark Name Banner)
 
 @MainActor
 final class DeckTileView: NSView {
@@ -127,16 +981,26 @@ final class DeckTileView: NSView {
     var onTap: ((CardId) -> Void)?
 
     private let imageView = NSImageView()
-    private let costBadge = NSTextField(labelWithString: "")
+    private let costDrop: ElixirTeardropBadgeView
     private let checkBadge = NSTextField(labelWithString: "✓")
+    private let nameBanner = NSView()
     private let nameLabel = NSTextField(labelWithString: "")
-    private let statLabel = NSTextField(labelWithString: "")
+    private let showCheckBadge: Bool
 
-    init(card: CardDef, image: NSImage, selected: Bool, inspected: Bool, compact: Bool = false) {
+    init(
+        card: CardDef,
+        image: NSImage,
+        selected: Bool,
+        inspected: Bool,
+        compact: Bool = true,
+        showCheckBadge: Bool = false
+    ) {
         self.cardId = card.id
+        self.showCheckBadge = showCheckBadge
+        self.costDrop = ElixirTeardropBadgeView(costText: "\(card.cost)", fontSize: compact ? 11.5 : 12.5)
         super.init(frame: .zero)
         wantsLayer = true
-        layer?.cornerRadius = compact ? 9.0 : 11.0
+        layer?.cornerRadius = compact ? 10.0 : 12.0
         layer?.masksToBounds = true
         setupViews(card: card, image: image, compact: compact)
         updateState(card: card, selected: selected, inspected: inspected)
@@ -152,99 +1016,91 @@ final class DeckTileView: NSView {
         imageView.image = image
         imageView.imageScaling = .scaleProportionallyUpOrDown
         imageView.wantsLayer = true
-        imageView.layer?.cornerRadius = compact ? 6.0 : 7.0
+        imageView.layer?.cornerRadius = compact ? 7.0 : 8.0
         imageView.layer?.masksToBounds = true
         addSubview(imageView)
 
-        costBadge.translatesAutoresizingMaskIntoConstraints = false
-        costBadge.stringValue = "\(card.cost)"
-        costBadge.font = NSFont.monospacedDigitSystemFont(ofSize: compact ? 10.5 : 11.5, weight: .heavy)
-        costBadge.textColor = .white
-        costBadge.alignment = .center
-        costBadge.wantsLayer = true
-        costBadge.layer?.backgroundColor = NSColor(hex: 0x9333EA).cgColor
-        costBadge.layer?.cornerRadius = compact ? 8.5 : 9.5
-        costBadge.layer?.borderWidth = 1.0
-        costBadge.layer?.borderColor = NSColor(hex: 0xE9D5FF, alpha: 0.7).cgColor
-        addSubview(costBadge)
-
-        checkBadge.translatesAutoresizingMaskIntoConstraints = false
-        checkBadge.font = NSFont.systemFont(ofSize: compact ? 10.0 : 11.0, weight: .heavy)
-        checkBadge.textColor = .white
-        checkBadge.alignment = .center
-        checkBadge.wantsLayer = true
-        checkBadge.layer?.backgroundColor = NSColor(hex: 0x16A34A).cgColor
-        checkBadge.layer?.cornerRadius = compact ? 8.5 : 9.5
-        addSubview(checkBadge)
+        nameBanner.translatesAutoresizingMaskIntoConstraints = false
+        nameBanner.wantsLayer = true
+        nameBanner.layer?.backgroundColor = NSColor(hex: 0x0B1020, alpha: 0.94).cgColor
+        addSubview(nameBanner)
 
         nameLabel.translatesAutoresizingMaskIntoConstraints = false
         nameLabel.stringValue = card.name
         nameLabel.font = NSFont.systemFont(ofSize: compact ? 10.5 : 11.5, weight: .bold)
-        nameLabel.textColor = NSColor(hex: 0xF8FAFC)
+        nameLabel.textColor = .white
         nameLabel.alignment = .center
         nameLabel.lineBreakMode = .byTruncatingTail
         nameLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
-        addSubview(nameLabel)
+        nameBanner.addSubview(nameLabel)
 
-        statLabel.translatesAutoresizingMaskIntoConstraints = false
-        statLabel.stringValue = card.miniStatText
-        statLabel.font = NSFont.systemFont(ofSize: compact ? 8.5 : 9.5, weight: .medium)
-        statLabel.textColor = NSColor(hex: 0x94A3B8)
-        statLabel.alignment = .center
-        statLabel.lineBreakMode = .byTruncatingTail
-        statLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
-        addSubview(statLabel)
+        costDrop.translatesAutoresizingMaskIntoConstraints = false
+        addSubview(costDrop)
 
-        let imgW: CGFloat = compact ? 48 : 78
-        let imgH: CGFloat = compact ? 50 : 86
-        let badgeW: CGFloat = compact ? 18 : 20
-        let badgeH: CGFloat = compact ? 17 : 19
-        let chkSize: CGFloat = compact ? 17 : 19
-        let padX: CGFloat = compact ? 2 : 4
+        checkBadge.translatesAutoresizingMaskIntoConstraints = false
+        checkBadge.font = NSFont.systemFont(ofSize: 9.5, weight: .heavy)
+        checkBadge.textColor = .white
+        checkBadge.alignment = .center
+        checkBadge.wantsLayer = true
+        checkBadge.layer?.backgroundColor = NSColor(hex: 0x16A34A).cgColor
+        checkBadge.layer?.cornerRadius = 8.0
+        checkBadge.isHidden = true
+        addSubview(checkBadge)
+
+        let bannerH: CGFloat = compact ? 20.0 : 22.0
+        let dropW: CGFloat = compact ? 20.0 : 22.0
+        let dropH: CGFloat = compact ? 24.0 : 26.0
 
         NSLayoutConstraint.activate([
-            imageView.topAnchor.constraint(equalTo: topAnchor, constant: compact ? 5 : 6),
-            imageView.centerXAnchor.constraint(equalTo: centerXAnchor),
-            imageView.widthAnchor.constraint(equalToConstant: imgW),
-            imageView.heightAnchor.constraint(equalToConstant: imgH),
+            nameBanner.leadingAnchor.constraint(equalTo: leadingAnchor),
+            nameBanner.trailingAnchor.constraint(equalTo: trailingAnchor),
+            nameBanner.bottomAnchor.constraint(equalTo: bottomAnchor),
+            nameBanner.heightAnchor.constraint(equalToConstant: bannerH),
 
-            costBadge.topAnchor.constraint(equalTo: topAnchor, constant: compact ? 3 : 4),
-            costBadge.leadingAnchor.constraint(equalTo: leadingAnchor, constant: compact ? 3 : 5),
-            costBadge.widthAnchor.constraint(equalToConstant: badgeW),
-            costBadge.heightAnchor.constraint(equalToConstant: badgeH),
+            nameLabel.leadingAnchor.constraint(equalTo: nameBanner.leadingAnchor, constant: 3),
+            nameLabel.trailingAnchor.constraint(equalTo: nameBanner.trailingAnchor, constant: -3),
+            nameLabel.centerYAnchor.constraint(equalTo: nameBanner.centerYAnchor),
 
-            checkBadge.topAnchor.constraint(equalTo: topAnchor, constant: compact ? 3 : 4),
-            checkBadge.trailingAnchor.constraint(equalTo: trailingAnchor, constant: compact ? -3 : -5),
-            checkBadge.widthAnchor.constraint(equalToConstant: chkSize),
-            checkBadge.heightAnchor.constraint(equalToConstant: chkSize),
+            imageView.topAnchor.constraint(equalTo: topAnchor, constant: 2),
+            imageView.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 2),
+            imageView.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -2),
+            imageView.bottomAnchor.constraint(equalTo: nameBanner.topAnchor, constant: -1),
 
-            nameLabel.topAnchor.constraint(equalTo: imageView.bottomAnchor, constant: compact ? 3 : 4),
-            nameLabel.leadingAnchor.constraint(equalTo: leadingAnchor, constant: padX),
-            nameLabel.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -padX),
+            costDrop.topAnchor.constraint(equalTo: topAnchor, constant: 2),
+            costDrop.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 2),
+            costDrop.widthAnchor.constraint(equalToConstant: dropW),
+            costDrop.heightAnchor.constraint(equalToConstant: dropH),
 
-            statLabel.topAnchor.constraint(equalTo: nameLabel.bottomAnchor, constant: 1),
-            statLabel.leadingAnchor.constraint(equalTo: leadingAnchor, constant: padX),
-            statLabel.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -padX),
-            statLabel.bottomAnchor.constraint(lessThanOrEqualTo: bottomAnchor, constant: compact ? -3 : -4)
+            checkBadge.topAnchor.constraint(equalTo: topAnchor, constant: 3),
+            checkBadge.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -3),
+            checkBadge.widthAnchor.constraint(equalToConstant: 16),
+            checkBadge.heightAnchor.constraint(equalToConstant: 16)
         ])
     }
 
     func updateState(card: CardDef, selected: Bool, inspected: Bool) {
-        checkBadge.isHidden = !selected
+        checkBadge.isHidden = !(showCheckBadge && selected)
+        costDrop.dimmed = !selected
         if inspected {
-            layer?.borderWidth = 2.0
+            layer?.borderWidth = 2.2
             layer?.borderColor = NSColor(hex: 0x38BDF8).cgColor
         } else if selected {
-            layer?.borderWidth = 1.5
-            layer?.borderColor = NSColor(hex: card.rarity.accentHex, alpha: 0.9).cgColor
+            layer?.borderWidth = 1.8
+            layer?.borderColor = NSColor(hex: card.rarity.accentHex, alpha: 0.92).cgColor
         } else {
             layer?.borderWidth = 1.0
-            layer?.borderColor = NSColor(white: 1.0, alpha: 0.12).cgColor
+            layer?.borderColor = NSColor(white: 1.0, alpha: 0.14).cgColor
         }
         layer?.backgroundColor = selected
-            ? NSColor(hex: 0x1E293B, alpha: 0.92).cgColor
-            : NSColor(hex: 0x0F172A, alpha: 0.65).cgColor
+            ? NSColor(hex: 0x16223C, alpha: 0.96).cgColor
+            : NSColor(hex: 0x0F172A, alpha: 0.72).cgColor
         alphaValue = selected ? 1.0 : 0.72
+    }
+
+    override func hitTest(_ point: NSPoint) -> NSView? {
+        guard !isHidden, let superview else { return nil }
+        let local = convert(point, from: superview)
+        return bounds.contains(local) ? self : nil
     }
 
     override func mouseDown(with event: NSEvent) {
@@ -252,7 +1108,7 @@ final class DeckTileView: NSView {
     }
 }
 
-// MARK: - Lobby Overlay Delegate & Main Lobby View
+// MARK: - Lobby Overlay Delegate & Clash Royale 1:1 Portrait Lobby View
 
 @MainActor
 protocol LobbyOverlayDelegate: AnyObject {
@@ -280,27 +1136,24 @@ final class LobbyOverlayView: NSView, NSTextFieldDelegate {
     private let assets: AssetRepository
     private var deck: [CardId]
     private var inspectedCard: CardId = .wildDog
-    private var infiniteElixirEnabled: Bool = false
     private var botDifficulty: BotDifficulty = .normal
     private var playerRecord: PlayerRecord
     private var activeTabIndex: Int = 0
 
     private let cardContainer = NSView()
-    private let playerRecordLabel = NSTextField(labelWithString: "🏆 0 · Lv.1 · 0胜0负")
+
+    // Clash Royale Top Bar (aligned 1:1 with lobby.png)
+    private let levelBadgeLabel = NSTextField(labelWithString: "Lv.1")
     private let statusDot = NSView()
     private let statusTextLabel = NSTextField(labelWithString: "离线")
-    private let serverField = NSTextField()
-    private let connectButton: StyledActionButton
-    private let sandboxButton: StyledActionButton
-    private let replayIntroButton: StyledActionButton
-    private let graphicsButton: StyledActionButton
-    private let muteButton: StyledActionButton
+    private let trophyCountLabel = NSTextField(labelWithString: "0")
+    private let gearButton: StyledActionButton
 
-    // 4 Main Tabs (strict 3-platform parity: 对战 / 卡组 / 图鉴 / 战报)
-    private let tabBattleBtn: StyledActionButton
-    private let tabDeckBtn: StyledActionButton
-    private let tabEncyBtn: StyledActionButton
-    private let tabReplaysBtn: StyledActionButton
+    // Bottom Floating 4-Tab Bar (Icon-Over-Label glossy capsule matching lobby.png)
+    private let tabBattleBtn = LobbyNavTabButton(icon: "⚔️", title: "对战")
+    private let tabDeckBtn = LobbyNavTabButton(icon: "🃏", title: "卡组")
+    private let tabEncyBtn = LobbyNavTabButton(icon: "📖", title: "图鉴")
+    private let tabReplaysBtn = LobbyNavTabButton(icon: "🎬", title: "战报")
 
     // Panes
     private let battlePane = NSView()
@@ -309,12 +1162,12 @@ final class LobbyOverlayView: NSView, NSTextFieldDelegate {
     private let replaysPane = NSView()
 
     // Battle Pane subviews
-    private let infiniteToggleBtn: StyledActionButton
+    private let heroBanner: ArenaHeroBannerView
+    private let battleCTA = GoldenBattleCTAButton(frame: .zero)
     private let diffEasyBtn: StyledActionButton
     private let diffNormalBtn: StyledActionButton
     private let diffHardBtn: StyledActionButton
     private let roomCodeField = NSTextField()
-    private let lanInfoLabel = NSTextField(labelWithString: "服务端信息：等待连接...")
     private let battleDeckAvgLabel = NSTextField(labelWithString: "均费 3.8")
     private let battleDeckGrid = NSStackView()
 
@@ -335,6 +1188,13 @@ final class LobbyOverlayView: NSView, NSTextFieldDelegate {
     private let refreshReplaysBtn: StyledActionButton
     private let replaysListStack = NSStackView()
 
+    private static let trophyFormatter: NumberFormatter = {
+        let f = NumberFormatter()
+        f.numberStyle = .decimal
+        f.groupingSeparator = ","
+        return f
+    }()
+
     init(
         assets: AssetRepository,
         initialServer: String,
@@ -347,70 +1207,31 @@ final class LobbyOverlayView: NSView, NSTextFieldDelegate {
     ) {
         self.assets = assets
         self.deck = initialDeck
-        self.infiniteElixirEnabled = initialInfinite
         self.botDifficulty = initialDifficulty
         self.playerRecord = initialPlayerRecord
 
-        self.connectButton = StyledActionButton(
-            title: "连接",
-            bgColor: NSColor(hex: 0x2563EB),
-            fontSize: 11.0,
-            cornerRadius: 7.0
-        )
-        self.sandboxButton = StyledActionButton(
-            title: "3D",
-            bgColor: NSColor(hex: 0x0F766E),
-            fontSize: 11.0,
+        self.gearButton = StyledActionButton(
+            title: "⚙",
+            bgColor: NSColor(hex: 0x1A2542),
+            borderColor: NSColor(white: 1.0, alpha: 0.18),
+            fontSize: 16.5,
             weight: .bold,
-            cornerRadius: 7.0
+            cornerRadius: 17.0
         )
-        self.replayIntroButton = StyledActionButton(
-            title: "▶ 重播",
-            bgColor: NSColor(hex: 0x4338CA),
-            fontSize: 11.0,
-            cornerRadius: 7.0
-        )
-        self.graphicsButton = StyledActionButton(
-            title: "⚙ 画质",
-            bgColor: NSColor(hex: 0x1E293B),
-            fontSize: 11.0,
-            cornerRadius: 7.0
-        )
-        self.muteButton = StyledActionButton(
-            title: initialMuted ? "🔇" : "🔊",
-            bgColor: NSColor(hex: 0x1E293B),
-            fontSize: 12.5,
-            cornerRadius: 7.0
-        )
+        self.heroBanner = ArenaHeroBannerView(heroImage: assets.arenaCampusImage(), muted: initialMuted)
 
-        self.tabBattleBtn = StyledActionButton(title: "⚔️ 对战", bgColor: NSColor(hex: 0x2563EB), fontSize: 12.5, weight: .bold, cornerRadius: 10.0)
-        self.tabDeckBtn = StyledActionButton(title: "🃏 卡组", bgColor: NSColor(hex: 0x1E293B), fontSize: 12.5, weight: .bold, cornerRadius: 10.0)
-        self.tabEncyBtn = StyledActionButton(title: "📖 图鉴", bgColor: NSColor(hex: 0x1E293B), fontSize: 12.5, weight: .bold, cornerRadius: 10.0)
-        self.tabReplaysBtn = StyledActionButton(title: "📜 战报", bgColor: NSColor(hex: 0x1E293B), fontSize: 12.5, weight: .bold, cornerRadius: 10.0)
-
-        self.infiniteToggleBtn = StyledActionButton(
-            title: "∞ 圣水：关",
-            bgColor: NSColor(hex: 0x1E293B),
-            fontSize: 11.5,
-            cornerRadius: 7.0
-        )
-        self.diffEasyBtn = StyledActionButton(title: "简单", bgColor: NSColor(hex: 0x1E293B), fontSize: 11.5, cornerRadius: 7.0)
-        self.diffNormalBtn = StyledActionButton(title: "普通", bgColor: NSColor(hex: 0x2563EB), fontSize: 11.5, cornerRadius: 7.0)
-        self.diffHardBtn = StyledActionButton(title: "困难", bgColor: NSColor(hex: 0x1E293B), fontSize: 11.5, cornerRadius: 7.0)
-
-        self.refreshReplaysBtn = StyledActionButton(title: "🔄 刷新", bgColor: NSColor(hex: 0x2563EB), fontSize: 11.5, cornerRadius: 7.0)
+        self.diffEasyBtn = StyledActionButton(title: "简单", bgColor: NSColor(hex: 0x1E293B), fontSize: 11.0, cornerRadius: 7.0)
+        self.diffNormalBtn = StyledActionButton(title: "普通", bgColor: NSColor(hex: 0x2563EB), fontSize: 11.0, cornerRadius: 7.0)
+        self.diffHardBtn = StyledActionButton(title: "困难", bgColor: NSColor(hex: 0x1E293B), fontSize: 11.0, cornerRadius: 7.0)
+        self.refreshReplaysBtn = StyledActionButton(title: "🔄 刷新", bgColor: NSColor(hex: 0x2563EB), fontSize: 11.5, cornerRadius: 8.0)
 
         super.init(frame: .zero)
         wantsLayer = true
-        layer?.backgroundColor = NSColor(hex: 0x060A14, alpha: 0.68).cgColor
+        layer?.backgroundColor = NSColor(hex: 0x090E1D, alpha: 0.90).cgColor
 
-        serverField.stringValue = initialServer
-        sandboxButton.toolTip = "3D 校园沙盒轨道预览"
-        replayIntroButton.toolTip = "完整重播两阶段开机动画与音效"
-        graphicsButton.toolTip = "打开画面品质设置面板"
+        gearButton.toolTip = "设置、服务器联机与画质"
         setupHierarchy()
         wireActions()
-        updateInfiniteButton()
         updateDifficultyButtons()
         updatePlayerRecord(initialPlayerRecord)
         applyGlassBlur(initialGraphics.glassBlur)
@@ -445,19 +1266,12 @@ final class LobbyOverlayView: NSView, NSTextFieldDelegate {
     }
 
     func updateServerInfo(_ info: ServerInfoResponse?) {
-        guard let info else {
-            lanInfoLabel.stringValue = "服务端状态：未获取到 /api/info（请确认 Node 服务端已在 \(serverField.stringValue) 启动）"
-            return
-        }
-        let lanText = (info.lanUrls?.first).map { "局域网 \($0)" } ?? "本机端口 \(info.port)"
-        let onlineCount = info.onlinePlayers ?? 0
-        let roomsCount = info.activeRooms ?? 0
-        lanInfoLabel.stringValue = "服务端就绪 · \(lanText) · 在线 \(onlineCount) 人 · 活跃房间 \(roomsCount)"
+        // Server info details live cleanly inside the unified ⚙ Settings modal
+        _ = info
     }
 
     func setInfiniteElixir(_ enabled: Bool) {
-        self.infiniteElixirEnabled = enabled
-        updateInfiniteButton()
+        _ = enabled
     }
 
     func setBotDifficulty(_ difficulty: BotDifficulty) {
@@ -466,18 +1280,20 @@ final class LobbyOverlayView: NSView, NSTextFieldDelegate {
     }
 
     func setMuted(_ muted: Bool) {
-        muteButton.setButtonTitle(muted ? "🔇" : "🔊")
+        heroBanner.setMuted(muted)
     }
 
     func updatePlayerRecord(_ record: PlayerRecord) {
         playerRecord = record
-        playerRecordLabel.stringValue = "🏆 \(record.trophies) · Lv.\(record.level) · \(record.wins)胜\(record.losses)负"
-        replaysRecordLabel.stringValue = "本机战绩：🏆 \(record.trophies) 杯 · Lv.\(record.level) · \(record.wins)胜 \(record.losses)负 \(record.draws)平 · 累计 👑 \(record.totalCrowns)"
+        levelBadgeLabel.stringValue = "Lv.\(record.level)"
+        let formattedTrophies = Self.trophyFormatter.string(from: NSNumber(value: record.trophies)) ?? "\(record.trophies)"
+        trophyCountLabel.stringValue = formattedTrophies
+        replaysRecordLabel.stringValue = "本机战绩：🏆 \(formattedTrophies) 杯 · Lv.\(record.level) · \(record.wins)胜 \(record.losses)负 \(record.draws)平 · 累计 👑 \(record.totalCrowns)"
     }
 
     func applyGlassBlur(_ enabled: Bool) {
-        layer?.backgroundColor = NSColor(hex: 0x060A14, alpha: enabled ? 0.64 : 0.84).cgColor
-        cardContainer.layer?.backgroundColor = NSColor(hex: 0x0E1525, alpha: enabled ? 0.88 : 0.98).cgColor
+        layer?.backgroundColor = NSColor(hex: 0x080D1B, alpha: enabled ? 0.84 : 0.96).cgColor
+        cardContainer.layer?.backgroundColor = NSColor(hex: 0x10182C, alpha: enabled ? 0.93 : 0.99).cgColor
     }
 
     func updateReplays(_ replays: [ReplaySummary]?, loading: Bool = false) {
@@ -491,7 +1307,7 @@ final class LobbyOverlayView: NSView, NSTextFieldDelegate {
             return
         }
         guard let replays else {
-            replaysStatusLabel.stringValue = "无法拉取 /api/replays（请确认服务端在线）"
+            replaysStatusLabel.stringValue = "无法拉取 /api/replays（点击右上角 ⚙ 设置可核对服务器地址）"
             return
         }
         if replays.isEmpty {
@@ -506,20 +1322,15 @@ final class LobbyOverlayView: NSView, NSTextFieldDelegate {
         }
     }
 
-    func currentServerAddress() -> String {
-        let trimmed = serverField.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
-        return trimmed.isEmpty ? "127.0.0.1:3000" : trimmed
-    }
-
-    // MARK: - Layout Setup
+    // MARK: - Layout Setup (1:1 Clash Royale Portrait matching lobby.png)
 
     private func setupHierarchy() {
         cardContainer.translatesAutoresizingMaskIntoConstraints = false
         cardContainer.wantsLayer = true
-        cardContainer.layer?.backgroundColor = NSColor(hex: 0x0E1525, alpha: 0.92).cgColor
-        cardContainer.layer?.cornerRadius = 18.0
-        cardContainer.layer?.borderWidth = 1.0
-        cardContainer.layer?.borderColor = NSColor(white: 1.0, alpha: 0.14).cgColor
+        cardContainer.layer?.backgroundColor = NSColor(hex: 0x10182C, alpha: 0.94).cgColor
+        cardContainer.layer?.cornerRadius = 22.0
+        cardContainer.layer?.borderWidth = 1.2
+        cardContainer.layer?.borderColor = NSColor(hex: 0x94A3B8, alpha: 0.20).cgColor
         addSubview(cardContainer)
 
         NSLayoutConstraint.activate([
@@ -529,173 +1340,194 @@ final class LobbyOverlayView: NSView, NSTextFieldDelegate {
             cardContainer.trailingAnchor.constraint(lessThanOrEqualTo: trailingAnchor, constant: -8),
             cardContainer.topAnchor.constraint(greaterThanOrEqualTo: topAnchor, constant: 8),
             cardContainer.bottomAnchor.constraint(lessThanOrEqualTo: bottomAnchor, constant: -8),
-            cardContainer.widthAnchor.constraint(lessThanOrEqualToConstant: 500),
+            cardContainer.widthAnchor.constraint(lessThanOrEqualToConstant: 492),
             cardContainer.widthAnchor.constraint(equalTo: widthAnchor, constant: -16).withPriority(.defaultHigh),
-            cardContainer.heightAnchor.constraint(lessThanOrEqualToConstant: 880),
+            cardContainer.heightAnchor.constraint(lessThanOrEqualToConstant: 868),
             cardContainer.heightAnchor.constraint(equalTo: heightAnchor, constant: -16).withPriority(.defaultHigh)
         ])
 
-        // Compact 2-Row Portrait Top Header
+        // 1. Clean Clash Royale Top Player Header (Avatar+Lv, Name+Online Pill | Trophy Pill + Gear Button)
         let headerBox = NSView()
         headerBox.translatesAutoresizingMaskIntoConstraints = false
         cardContainer.addSubview(headerBox)
 
-        let titleLabel = NSTextField(labelWithString: "野狗战争")
-        titleLabel.translatesAutoresizingMaskIntoConstraints = false
-        titleLabel.font = NSFont.systemFont(ofSize: 16, weight: .heavy)
-        titleLabel.textColor = .white
-        titleLabel.setContentCompressionResistancePriority(.required, for: .horizontal)
-        headerBox.addSubview(titleLabel)
+        let avatarWrap = NSView()
+        avatarWrap.translatesAutoresizingMaskIntoConstraints = false
+        avatarWrap.wantsLayer = true
+        avatarWrap.layer?.cornerRadius = 10.0
+        avatarWrap.layer?.borderWidth = 2.0
+        avatarWrap.layer?.borderColor = NSColor(hex: 0xF59E0B).cgColor
+        avatarWrap.layer?.backgroundColor = NSColor(hex: 0x1E293B).cgColor
+        avatarWrap.layer?.masksToBounds = true
+        headerBox.addSubview(avatarWrap)
 
-        let recordPill = NSView()
-        recordPill.translatesAutoresizingMaskIntoConstraints = false
-        recordPill.wantsLayer = true
-        recordPill.layer?.backgroundColor = NSColor(hex: 0x1E293B, alpha: 0.92).cgColor
-        recordPill.layer?.cornerRadius = 10.0
-        recordPill.layer?.borderWidth = 1.0
-        recordPill.layer?.borderColor = NSColor(hex: 0xFACC15, alpha: 0.35).cgColor
-        headerBox.addSubview(recordPill)
+        let avatarImg = NSImageView(image: assets.cardImage(for: .wildDog))
+        avatarImg.translatesAutoresizingMaskIntoConstraints = false
+        avatarImg.imageScaling = .scaleProportionallyUpOrDown
+        avatarWrap.addSubview(avatarImg)
 
-        playerRecordLabel.translatesAutoresizingMaskIntoConstraints = false
-        playerRecordLabel.font = NSFont.monospacedDigitSystemFont(ofSize: 10.5, weight: .bold)
-        playerRecordLabel.textColor = NSColor(hex: 0xFDE68A)
-        playerRecordLabel.lineBreakMode = .byTruncatingTail
-        playerRecordLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
-        recordPill.addSubview(playerRecordLabel)
+        let levelPill = NSView()
+        levelPill.translatesAutoresizingMaskIntoConstraints = false
+        levelPill.wantsLayer = true
+        levelPill.layer?.backgroundColor = NSColor(hex: 0x2563EB).cgColor
+        levelPill.layer?.cornerRadius = 7.5
+        levelPill.layer?.borderWidth = 1.2
+        levelPill.layer?.borderColor = NSColor(hex: 0xBFDBFE, alpha: 0.9).cgColor
+        headerBox.addSubview(levelPill)
 
-        let statusPill = NSView()
+        levelBadgeLabel.translatesAutoresizingMaskIntoConstraints = false
+        levelBadgeLabel.font = NSFont.monospacedDigitSystemFont(ofSize: 9.0, weight: .heavy)
+        levelBadgeLabel.textColor = .white
+        levelBadgeLabel.alignment = .center
+        levelPill.addSubview(levelBadgeLabel)
+
+        let nameLabel = NSTextField(labelWithString: "校园战术家")
+        nameLabel.translatesAutoresizingMaskIntoConstraints = false
+        nameLabel.font = GameFont.display(size: 13.5, fallbackWeight: .heavy)
+        nameLabel.textColor = .white
+        headerBox.addSubview(nameLabel)
+
+        let statusPill = ClickablePillView()
         statusPill.translatesAutoresizingMaskIntoConstraints = false
         statusPill.wantsLayer = true
-        statusPill.layer?.backgroundColor = NSColor(hex: 0x1E293B, alpha: 0.9).cgColor
-        statusPill.layer?.cornerRadius = 10.0
+        statusPill.layer?.backgroundColor = NSColor(hex: 0x14223B, alpha: 0.95).cgColor
+        statusPill.layer?.cornerRadius = 9.0
         statusPill.layer?.borderWidth = 1.0
-        statusPill.layer?.borderColor = NSColor(white: 1.0, alpha: 0.12).cgColor
+        statusPill.layer?.borderColor = NSColor(white: 1.0, alpha: 0.14).cgColor
+        statusPill.toolTip = "点击打开设置并修改服务器地址"
+        statusPill.onTap = { [weak self] in
+            self?.delegate?.lobbyDidRequestOpenGraphicsSettings()
+        }
         headerBox.addSubview(statusPill)
 
         statusDot.translatesAutoresizingMaskIntoConstraints = false
         statusDot.wantsLayer = true
-        statusDot.layer?.cornerRadius = 4.0
+        statusDot.layer?.cornerRadius = 3.5
         statusDot.layer?.backgroundColor = NSColor(hex: 0xEF4444).cgColor
         statusPill.addSubview(statusDot)
 
         statusTextLabel.translatesAutoresizingMaskIntoConstraints = false
-        statusTextLabel.font = NSFont.systemFont(ofSize: 10.5, weight: .bold)
+        statusTextLabel.font = NSFont.systemFont(ofSize: 10.0, weight: .bold)
         statusTextLabel.textColor = NSColor(hex: 0xFCA5A5)
-        statusTextLabel.setContentCompressionResistancePriority(.required, for: .horizontal)
         statusPill.addSubview(statusTextLabel)
 
-        serverField.translatesAutoresizingMaskIntoConstraints = false
-        serverField.placeholderString = "127.0.0.1:3000"
-        serverField.font = NSFont.monospacedSystemFont(ofSize: 11.5, weight: .medium)
-        serverField.isEditable = true
-        serverField.isBezeled = true
-        serverField.bezelStyle = .roundedBezel
-        serverField.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
-        serverField.delegate = self
-        headerBox.addSubview(serverField)
+        // Right side: Gold Trophy Pill + Circular Gear Button
+        let trophyPill = NSView()
+        trophyPill.translatesAutoresizingMaskIntoConstraints = false
+        trophyPill.wantsLayer = true
+        trophyPill.layer?.backgroundColor = NSColor(hex: 0x131D36, alpha: 0.96).cgColor
+        trophyPill.layer?.cornerRadius = 15.0
+        trophyPill.layer?.borderWidth = 1.3
+        trophyPill.layer?.borderColor = NSColor(hex: 0xF59E0B, alpha: 0.65).cgColor
+        headerBox.addSubview(trophyPill)
 
-        for btn in [connectButton, sandboxButton, replayIntroButton, graphicsButton, muteButton] {
-            btn.translatesAutoresizingMaskIntoConstraints = false
-            headerBox.addSubview(btn)
-        }
+        let trophyIco = NSTextField(labelWithString: "🏆")
+        trophyIco.translatesAutoresizingMaskIntoConstraints = false
+        trophyIco.font = NSFont.systemFont(ofSize: 13.0)
+        trophyPill.addSubview(trophyIco)
 
-        // Fixed Bottom 4-Tab Bar (1:1 Clash Royale portrait parity: 对战 | 卡组 | 图鉴 | 战报)
-        let tabDivider = NSView()
-        tabDivider.translatesAutoresizingMaskIntoConstraints = false
-        tabDivider.wantsLayer = true
-        tabDivider.layer?.backgroundColor = NSColor(white: 1.0, alpha: 0.1).cgColor
-        cardContainer.addSubview(tabDivider)
+        trophyCountLabel.translatesAutoresizingMaskIntoConstraints = false
+        trophyCountLabel.font = GameFont.display(size: 14.0, fallbackWeight: .heavy)
+        trophyCountLabel.textColor = NSColor(hex: 0xFDE047)
+        trophyPill.addSubview(trophyCountLabel)
+
+        gearButton.translatesAutoresizingMaskIntoConstraints = false
+        headerBox.addSubview(gearButton)
+
+        // 2. Floating Bottom 4-Tab Bar (Icon-over-Label glossy bar matching lobby.png)
+        let navBarContainer = NSView()
+        navBarContainer.translatesAutoresizingMaskIntoConstraints = false
+        navBarContainer.wantsLayer = true
+        navBarContainer.layer?.backgroundColor = NSColor(hex: 0x151E35, alpha: 0.96).cgColor
+        navBarContainer.layer?.cornerRadius = 17.0
+        navBarContainer.layer?.borderWidth = 1.0
+        navBarContainer.layer?.borderColor = NSColor(white: 1.0, alpha: 0.14).cgColor
+        cardContainer.addSubview(navBarContainer)
 
         let tabBar = NSStackView(views: [tabBattleBtn, tabDeckBtn, tabEncyBtn, tabReplaysBtn])
         tabBar.translatesAutoresizingMaskIntoConstraints = false
         tabBar.orientation = .horizontal
         tabBar.distribution = .fillEqually
-        tabBar.spacing = 6
-        cardContainer.addSubview(tabBar)
+        tabBar.spacing = 4
+        navBarContainer.addSubview(tabBar)
 
-        // Pane Container between Top Header and Bottom Tab Bar
+        // 3. Central Pane Host
         let paneHost = NSView()
         paneHost.translatesAutoresizingMaskIntoConstraints = false
         cardContainer.addSubview(paneHost)
 
         NSLayoutConstraint.activate([
-            headerBox.topAnchor.constraint(equalTo: cardContainer.topAnchor, constant: 10),
-            headerBox.leadingAnchor.constraint(equalTo: cardContainer.leadingAnchor, constant: 10),
-            headerBox.trailingAnchor.constraint(equalTo: cardContainer.trailingAnchor, constant: -10),
-            headerBox.heightAnchor.constraint(equalToConstant: 64),
+            headerBox.topAnchor.constraint(equalTo: cardContainer.topAnchor, constant: 12),
+            headerBox.leadingAnchor.constraint(equalTo: cardContainer.leadingAnchor, constant: 12),
+            headerBox.trailingAnchor.constraint(equalTo: cardContainer.trailingAnchor, constant: -12),
+            headerBox.heightAnchor.constraint(equalToConstant: 46),
 
-            // Header Row 1: Title + Record Pill | [▶ 重播][⚙ 画质][🔊]
-            titleLabel.leadingAnchor.constraint(equalTo: headerBox.leadingAnchor),
-            titleLabel.topAnchor.constraint(equalTo: headerBox.topAnchor, constant: 4),
+            avatarWrap.leadingAnchor.constraint(equalTo: headerBox.leadingAnchor),
+            avatarWrap.centerYAnchor.constraint(equalTo: headerBox.centerYAnchor),
+            avatarWrap.widthAnchor.constraint(equalToConstant: 40),
+            avatarWrap.heightAnchor.constraint(equalToConstant: 40),
 
-            muteButton.trailingAnchor.constraint(equalTo: headerBox.trailingAnchor),
-            muteButton.centerYAnchor.constraint(equalTo: titleLabel.centerYAnchor),
-            muteButton.widthAnchor.constraint(equalToConstant: 28),
-            muteButton.heightAnchor.constraint(equalToConstant: 26),
+            avatarImg.topAnchor.constraint(equalTo: avatarWrap.topAnchor),
+            avatarImg.bottomAnchor.constraint(equalTo: avatarWrap.bottomAnchor),
+            avatarImg.leadingAnchor.constraint(equalTo: avatarWrap.leadingAnchor),
+            avatarImg.trailingAnchor.constraint(equalTo: avatarWrap.trailingAnchor),
 
-            graphicsButton.trailingAnchor.constraint(equalTo: muteButton.leadingAnchor, constant: -4),
-            graphicsButton.centerYAnchor.constraint(equalTo: titleLabel.centerYAnchor),
-            graphicsButton.widthAnchor.constraint(equalToConstant: 56),
-            graphicsButton.heightAnchor.constraint(equalToConstant: 26),
+            levelPill.trailingAnchor.constraint(equalTo: avatarWrap.trailingAnchor, constant: 5),
+            levelPill.bottomAnchor.constraint(equalTo: avatarWrap.bottomAnchor, constant: 3),
+            levelPill.heightAnchor.constraint(equalToConstant: 15),
 
-            replayIntroButton.trailingAnchor.constraint(equalTo: graphicsButton.leadingAnchor, constant: -4),
-            replayIntroButton.centerYAnchor.constraint(equalTo: titleLabel.centerYAnchor),
-            replayIntroButton.widthAnchor.constraint(equalToConstant: 56),
-            replayIntroButton.heightAnchor.constraint(equalToConstant: 26),
+            levelBadgeLabel.leadingAnchor.constraint(equalTo: levelPill.leadingAnchor, constant: 5),
+            levelBadgeLabel.trailingAnchor.constraint(equalTo: levelPill.trailingAnchor, constant: -5),
+            levelBadgeLabel.centerYAnchor.constraint(equalTo: levelPill.centerYAnchor),
 
-            recordPill.leadingAnchor.constraint(equalTo: titleLabel.trailingAnchor, constant: 6),
-            recordPill.trailingAnchor.constraint(lessThanOrEqualTo: replayIntroButton.leadingAnchor, constant: -6),
-            recordPill.centerYAnchor.constraint(equalTo: titleLabel.centerYAnchor),
-            recordPill.heightAnchor.constraint(equalToConstant: 24),
+            nameLabel.topAnchor.constraint(equalTo: headerBox.topAnchor, constant: 4),
+            nameLabel.leadingAnchor.constraint(equalTo: avatarWrap.trailingAnchor, constant: 10),
 
-            playerRecordLabel.leadingAnchor.constraint(equalTo: recordPill.leadingAnchor, constant: 7),
-            playerRecordLabel.trailingAnchor.constraint(equalTo: recordPill.trailingAnchor, constant: -7),
-            playerRecordLabel.centerYAnchor.constraint(equalTo: recordPill.centerYAnchor),
-
-            // Header Row 2: [● 在线] + [Server Address Field] + [连接][3D]
-            statusPill.leadingAnchor.constraint(equalTo: headerBox.leadingAnchor),
-            statusPill.bottomAnchor.constraint(equalTo: headerBox.bottomAnchor, constant: -2),
-            statusPill.heightAnchor.constraint(equalToConstant: 24),
+            statusPill.topAnchor.constraint(equalTo: nameLabel.bottomAnchor, constant: 3),
+            statusPill.leadingAnchor.constraint(equalTo: avatarWrap.trailingAnchor, constant: 10),
+            statusPill.heightAnchor.constraint(equalToConstant: 18),
 
             statusDot.leadingAnchor.constraint(equalTo: statusPill.leadingAnchor, constant: 7),
             statusDot.centerYAnchor.constraint(equalTo: statusPill.centerYAnchor),
-            statusDot.widthAnchor.constraint(equalToConstant: 8),
-            statusDot.heightAnchor.constraint(equalToConstant: 8),
+            statusDot.widthAnchor.constraint(equalToConstant: 7),
+            statusDot.heightAnchor.constraint(equalToConstant: 7),
 
             statusTextLabel.leadingAnchor.constraint(equalTo: statusDot.trailingAnchor, constant: 5),
             statusTextLabel.trailingAnchor.constraint(equalTo: statusPill.trailingAnchor, constant: -8),
             statusTextLabel.centerYAnchor.constraint(equalTo: statusPill.centerYAnchor),
 
-            sandboxButton.trailingAnchor.constraint(equalTo: headerBox.trailingAnchor),
-            sandboxButton.centerYAnchor.constraint(equalTo: statusPill.centerYAnchor),
-            sandboxButton.widthAnchor.constraint(equalToConstant: 34),
-            sandboxButton.heightAnchor.constraint(equalToConstant: 26),
+            gearButton.trailingAnchor.constraint(equalTo: headerBox.trailingAnchor),
+            gearButton.centerYAnchor.constraint(equalTo: headerBox.centerYAnchor),
+            gearButton.widthAnchor.constraint(equalToConstant: 34),
+            gearButton.heightAnchor.constraint(equalToConstant: 34),
 
-            connectButton.trailingAnchor.constraint(equalTo: sandboxButton.leadingAnchor, constant: -5),
-            connectButton.centerYAnchor.constraint(equalTo: statusPill.centerYAnchor),
-            connectButton.widthAnchor.constraint(equalToConstant: 44),
-            connectButton.heightAnchor.constraint(equalToConstant: 26),
+            trophyPill.trailingAnchor.constraint(equalTo: gearButton.leadingAnchor, constant: -8),
+            trophyPill.centerYAnchor.constraint(equalTo: headerBox.centerYAnchor),
+            trophyPill.heightAnchor.constraint(equalToConstant: 30),
 
-            serverField.leadingAnchor.constraint(equalTo: statusPill.trailingAnchor, constant: 6),
-            serverField.trailingAnchor.constraint(equalTo: connectButton.leadingAnchor, constant: -5),
-            serverField.centerYAnchor.constraint(equalTo: statusPill.centerYAnchor),
+            trophyIco.leadingAnchor.constraint(equalTo: trophyPill.leadingAnchor, constant: 10),
+            trophyIco.centerYAnchor.constraint(equalTo: trophyPill.centerYAnchor),
 
-            // Bottom Fixed 4-Tab Bar
-            tabBar.bottomAnchor.constraint(equalTo: cardContainer.bottomAnchor, constant: -10),
-            tabBar.leadingAnchor.constraint(equalTo: cardContainer.leadingAnchor, constant: 10),
-            tabBar.trailingAnchor.constraint(equalTo: cardContainer.trailingAnchor, constant: -10),
-            tabBar.heightAnchor.constraint(equalToConstant: 42),
+            trophyCountLabel.leadingAnchor.constraint(equalTo: trophyIco.trailingAnchor, constant: 5),
+            trophyCountLabel.trailingAnchor.constraint(equalTo: trophyPill.trailingAnchor, constant: -11),
+            trophyCountLabel.centerYAnchor.constraint(equalTo: trophyPill.centerYAnchor),
 
-            tabDivider.bottomAnchor.constraint(equalTo: tabBar.topAnchor, constant: -8),
-            tabDivider.leadingAnchor.constraint(equalTo: cardContainer.leadingAnchor, constant: 10),
-            tabDivider.trailingAnchor.constraint(equalTo: cardContainer.trailingAnchor, constant: -10),
-            tabDivider.heightAnchor.constraint(equalToConstant: 1),
+            // Floating Bottom Nav Bar
+            navBarContainer.bottomAnchor.constraint(equalTo: cardContainer.bottomAnchor, constant: -10),
+            navBarContainer.leadingAnchor.constraint(equalTo: cardContainer.leadingAnchor, constant: 12),
+            navBarContainer.trailingAnchor.constraint(equalTo: cardContainer.trailingAnchor, constant: -12),
+            navBarContainer.heightAnchor.constraint(equalToConstant: 54),
+
+            tabBar.topAnchor.constraint(equalTo: navBarContainer.topAnchor, constant: 4),
+            tabBar.bottomAnchor.constraint(equalTo: navBarContainer.bottomAnchor, constant: -4),
+            tabBar.leadingAnchor.constraint(equalTo: navBarContainer.leadingAnchor, constant: 4),
+            tabBar.trailingAnchor.constraint(equalTo: navBarContainer.trailingAnchor, constant: -4),
 
             // Central Pane Host
             paneHost.topAnchor.constraint(equalTo: headerBox.bottomAnchor, constant: 8),
-            paneHost.leadingAnchor.constraint(equalTo: cardContainer.leadingAnchor, constant: 10),
-            paneHost.trailingAnchor.constraint(equalTo: cardContainer.trailingAnchor, constant: -10),
-            paneHost.bottomAnchor.constraint(equalTo: tabDivider.topAnchor, constant: -6)
+            paneHost.leadingAnchor.constraint(equalTo: cardContainer.leadingAnchor, constant: 12),
+            paneHost.trailingAnchor.constraint(equalTo: cardContainer.trailingAnchor, constant: -12),
+            paneHost.bottomAnchor.constraint(equalTo: navBarContainer.topAnchor, constant: -8)
         ])
 
         for pane in [battlePane, deckPane, encyPane, replaysPane] {
@@ -725,83 +1557,133 @@ final class LobbyOverlayView: NSView, NSTextFieldDelegate {
         docView.translatesAutoresizingMaskIntoConstraints = false
         scrollView.documentView = docView
 
-        // 1. Primary Bot Battle CTA
-        let botBtn = StyledActionButton(
-            title: "🤖 开始人机对战",
-            bgColor: NSColor(hex: 0x2563EB),
-            fontSize: 15.0,
-            weight: .bold,
-            cornerRadius: 12.0,
-            target: self,
-            action: #selector(onStartBot)
-        )
-        botBtn.translatesAutoresizingMaskIntoConstraints = false
-        docView.addSubview(botBtn)
+        // 1. Arena Hero Banner (public/art/arena-campus.png)
+        heroBanner.translatesAutoresizingMaskIntoConstraints = false
+        heroBanner.onToggleMute = { [weak self] in self?.delegate?.lobbyDidToggleMute() }
+        heroBanner.onReplayIntro = { [weak self] in self?.delegate?.lobbyDidRequestReplayIntro() }
+        docView.addSubview(heroBanner)
 
-        // 2. Compact Bot Options Strip: 3-Tier AI Difficulty + Infinite Elixir Toggle
-        let botOptionsBar = NSView()
-        botOptionsBar.translatesAutoresizingMaskIntoConstraints = false
-        botOptionsBar.wantsLayer = true
-        botOptionsBar.layer?.backgroundColor = NSColor(hex: 0x131D30, alpha: 0.92).cgColor
-        botOptionsBar.layer?.cornerRadius = 10.0
-        botOptionsBar.layer?.borderWidth = 1.0
-        botOptionsBar.layer?.borderColor = NSColor(white: 1.0, alpha: 0.1).cgColor
-        docView.addSubview(botOptionsBar)
+        // 2. Classic 3D Beveled Gold-Orange Battle CTA ("⚔️ 开始对战  人机 · 普通")
+        battleCTA.translatesAutoresizingMaskIntoConstraints = false
+        battleCTA.onTap = { [weak self] in self?.delegate?.lobbyDidRequestStartBot() }
+        docView.addSubview(battleCTA)
 
-        let diffLabel = NSTextField(labelWithString: "难度")
+        // 3. Slim Dark Difficulty Bar right below CTA
+        let diffBar = NSView()
+        diffBar.translatesAutoresizingMaskIntoConstraints = false
+        diffBar.wantsLayer = true
+        diffBar.layer?.backgroundColor = NSColor(hex: 0x131C33, alpha: 0.90).cgColor
+        diffBar.layer?.cornerRadius = 9.0
+        diffBar.layer?.borderWidth = 1.0
+        diffBar.layer?.borderColor = NSColor(white: 1.0, alpha: 0.08).cgColor
+        docView.addSubview(diffBar)
+
+        let diffLabel = NSTextField(labelWithString: "人机难度")
         diffLabel.translatesAutoresizingMaskIntoConstraints = false
-        diffLabel.font = NSFont.systemFont(ofSize: 11.5, weight: .semibold)
-        diffLabel.textColor = NSColor(hex: 0xCBD5E1)
-        botOptionsBar.addSubview(diffLabel)
+        diffLabel.font = NSFont.systemFont(ofSize: 11.0, weight: .semibold)
+        diffLabel.textColor = NSColor(hex: 0x94A3B8)
+        diffBar.addSubview(diffLabel)
 
         let diffStack = NSStackView(views: [diffEasyBtn, diffNormalBtn, diffHardBtn])
         diffStack.translatesAutoresizingMaskIntoConstraints = false
         diffStack.orientation = .horizontal
         diffStack.distribution = .fillEqually
         diffStack.spacing = 4
-        botOptionsBar.addSubview(diffStack)
+        diffBar.addSubview(diffStack)
 
-        infiniteToggleBtn.translatesAutoresizingMaskIntoConstraints = false
-        botOptionsBar.addSubview(infiniteToggleBtn)
+        // 4. Side-by-Side Dark Glass PvP Cards (aligned 1:1 with lobby.png)
+        let quickCard = ClickableModeCardView()
+        quickCard.translatesAutoresizingMaskIntoConstraints = false
+        quickCard.onTap = { [weak self] in self?.delegate?.lobbyDidRequestQuickMatch() }
 
-        // 3. Quick Match & 4-Digit Friend Room Card
+        let qIco = NSTextField(labelWithString: "🎯")
+        qIco.translatesAutoresizingMaskIntoConstraints = false
+        qIco.font = NSFont.systemFont(ofSize: 15.0)
+        quickCard.addSubview(qIco)
+
+        let qTitle = NSTextField(labelWithString: "联机快速匹配")
+        qTitle.translatesAutoresizingMaskIntoConstraints = false
+        qTitle.font = NSFont.systemFont(ofSize: 12.5, weight: .heavy)
+        qTitle.textColor = .white
+        qTitle.lineBreakMode = .byTruncatingTail
+        qTitle.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        quickCard.addSubview(qTitle)
+
+        let qSub = NSTextField(labelWithString: "自动匹配局域网对手")
+        qSub.translatesAutoresizingMaskIntoConstraints = false
+        qSub.font = NSFont.systemFont(ofSize: 10.0, weight: .medium)
+        qSub.textColor = NSColor(hex: 0x94A3B8)
+        qSub.lineBreakMode = .byTruncatingTail
+        qSub.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        quickCard.addSubview(qSub)
+
+        let pvpPill = NSTextField(labelWithString: "PVP")
+        pvpPill.translatesAutoresizingMaskIntoConstraints = false
+        pvpPill.font = NSFont.monospacedSystemFont(ofSize: 9.5, weight: .heavy)
+        pvpPill.textColor = NSColor(hex: 0x93C5FD)
+        pvpPill.alignment = .center
+        pvpPill.wantsLayer = true
+        pvpPill.layer?.backgroundColor = NSColor(hex: 0x1D4ED8, alpha: 0.42).cgColor
+        pvpPill.layer?.cornerRadius = 6.0
+        pvpPill.layer?.borderWidth = 1.0
+        pvpPill.layer?.borderColor = NSColor(hex: 0x60A5FA, alpha: 0.55).cgColor
+        quickCard.addSubview(pvpPill)
+
+        NSLayoutConstraint.activate([
+            qIco.topAnchor.constraint(equalTo: quickCard.topAnchor, constant: 12),
+            qIco.leadingAnchor.constraint(equalTo: quickCard.leadingAnchor, constant: 10),
+            qTitle.centerYAnchor.constraint(equalTo: qIco.centerYAnchor),
+            qTitle.leadingAnchor.constraint(equalTo: qIco.trailingAnchor, constant: 6),
+            qTitle.trailingAnchor.constraint(lessThanOrEqualTo: quickCard.trailingAnchor, constant: -8),
+
+            pvpPill.bottomAnchor.constraint(equalTo: quickCard.bottomAnchor, constant: -11),
+            pvpPill.trailingAnchor.constraint(equalTo: quickCard.trailingAnchor, constant: -9),
+            pvpPill.widthAnchor.constraint(equalToConstant: 34),
+            pvpPill.heightAnchor.constraint(equalToConstant: 19),
+
+            qSub.centerYAnchor.constraint(equalTo: pvpPill.centerYAnchor),
+            qSub.leadingAnchor.constraint(equalTo: quickCard.leadingAnchor, constant: 10),
+            qSub.trailingAnchor.constraint(lessThanOrEqualTo: pvpPill.leadingAnchor, constant: -4)
+        ])
+
+        // Right Card: Friend Room (top: icon + title + "创建", bottom: "输入房号" + royal blue "加入")
         let roomCard = NSView()
         roomCard.translatesAutoresizingMaskIntoConstraints = false
         roomCard.wantsLayer = true
-        roomCard.layer?.backgroundColor = NSColor(hex: 0x162033, alpha: 0.92).cgColor
-        roomCard.layer?.cornerRadius = 12.0
-        roomCard.layer?.borderWidth = 1.0
-        roomCard.layer?.borderColor = NSColor(white: 1.0, alpha: 0.1).cgColor
-        docView.addSubview(roomCard)
+        roomCard.layer?.backgroundColor = NSColor(hex: 0x17203B, alpha: 0.96).cgColor
+        roomCard.layer?.cornerRadius = 13.0
+        roomCard.layer?.borderWidth = 1.1
+        roomCard.layer?.borderColor = NSColor(hex: 0xC084FC, alpha: 0.30).cgColor
 
-        let quickBtn = StyledActionButton(
-            title: "⚡ 快速匹配",
-            bgColor: NSColor(hex: 0x059669),
-            fontSize: 13.0,
-            weight: .bold,
-            cornerRadius: 9.0,
-            target: self,
-            action: #selector(onQuickMatch)
-        )
+        let rIco = NSTextField(labelWithString: "🏠")
+        rIco.translatesAutoresizingMaskIntoConstraints = false
+        rIco.font = NSFont.systemFont(ofSize: 14.5)
+        roomCard.addSubview(rIco)
+
+        let rTitle = NSTextField(labelWithString: "好友房间")
+        rTitle.translatesAutoresizingMaskIntoConstraints = false
+        rTitle.font = NSFont.systemFont(ofSize: 12.5, weight: .heavy)
+        rTitle.textColor = .white
+        rTitle.lineBreakMode = .byTruncatingTail
+        rTitle.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        roomCard.addSubview(rTitle)
+
         let createRoomBtn = StyledActionButton(
-            title: "🏠 创建好友房",
-            bgColor: NSColor(hex: 0x7C3AED),
-            fontSize: 13.0,
+            title: "创建",
+            bgColor: NSColor(hex: 0x263252),
+            borderColor: NSColor(white: 1.0, alpha: 0.18),
+            fontSize: 11.0,
             weight: .bold,
-            cornerRadius: 9.0,
+            cornerRadius: 7.0,
             target: self,
             action: #selector(onCreateRoom)
         )
-        let pvpTopRow = NSStackView(views: [quickBtn, createRoomBtn])
-        pvpTopRow.translatesAutoresizingMaskIntoConstraints = false
-        pvpTopRow.orientation = .horizontal
-        pvpTopRow.distribution = .fillEqually
-        pvpTopRow.spacing = 8
-        roomCard.addSubview(pvpTopRow)
+        createRoomBtn.translatesAutoresizingMaskIntoConstraints = false
+        roomCard.addSubview(createRoomBtn)
 
         roomCodeField.translatesAutoresizingMaskIntoConstraints = false
-        roomCodeField.placeholderString = "输入4位数字房号"
-        roomCodeField.font = NSFont.monospacedSystemFont(ofSize: 13.0, weight: .bold)
+        roomCodeField.placeholderString = "输入房号"
+        roomCodeField.font = NSFont.monospacedSystemFont(ofSize: 12.0, weight: .bold)
         roomCodeField.alignment = .center
         roomCodeField.isEditable = true
         roomCodeField.isBezeled = true
@@ -810,50 +1692,90 @@ final class LobbyOverlayView: NSView, NSTextFieldDelegate {
         roomCard.addSubview(roomCodeField)
 
         let joinRoomBtn = StyledActionButton(
-            title: "加入好友房",
-            bgColor: NSColor(hex: 0xEA580C),
-            fontSize: 12.5,
-            weight: .bold,
-            cornerRadius: 9.0,
+            title: "加入",
+            bgColor: NSColor(hex: 0x3B6CFF),
+            borderColor: NSColor(hex: 0x93C5FD, alpha: 0.65),
+            fontSize: 11.5,
+            weight: .heavy,
+            cornerRadius: 8.0,
             target: self,
             action: #selector(onJoinRoom)
         )
         joinRoomBtn.translatesAutoresizingMaskIntoConstraints = false
         roomCard.addSubview(joinRoomBtn)
 
-        lanInfoLabel.translatesAutoresizingMaskIntoConstraints = false
-        lanInfoLabel.font = NSFont.systemFont(ofSize: 10.5, weight: .medium)
-        lanInfoLabel.textColor = NSColor(hex: 0x94A3B8)
-        lanInfoLabel.lineBreakMode = .byTruncatingTail
-        lanInfoLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
-        roomCard.addSubview(lanInfoLabel)
+        NSLayoutConstraint.activate([
+            rIco.topAnchor.constraint(equalTo: roomCard.topAnchor, constant: 12),
+            rIco.leadingAnchor.constraint(equalTo: roomCard.leadingAnchor, constant: 9),
 
-        // 4. Current 8-Card Deck Preview Section (Portrait 4 cols x 2 rows Grid!)
+            createRoomBtn.centerYAnchor.constraint(equalTo: rIco.centerYAnchor),
+            createRoomBtn.trailingAnchor.constraint(equalTo: roomCard.trailingAnchor, constant: -8),
+            createRoomBtn.widthAnchor.constraint(equalToConstant: 42),
+            createRoomBtn.heightAnchor.constraint(equalToConstant: 22),
+
+            rTitle.centerYAnchor.constraint(equalTo: rIco.centerYAnchor),
+            rTitle.leadingAnchor.constraint(equalTo: rIco.trailingAnchor, constant: 5),
+            rTitle.trailingAnchor.constraint(lessThanOrEqualTo: createRoomBtn.leadingAnchor, constant: -4),
+
+            joinRoomBtn.bottomAnchor.constraint(equalTo: roomCard.bottomAnchor, constant: -10),
+            joinRoomBtn.trailingAnchor.constraint(equalTo: roomCard.trailingAnchor, constant: -8),
+            joinRoomBtn.widthAnchor.constraint(equalToConstant: 46),
+            joinRoomBtn.heightAnchor.constraint(equalToConstant: 24),
+
+            roomCodeField.centerYAnchor.constraint(equalTo: joinRoomBtn.centerYAnchor),
+            roomCodeField.leadingAnchor.constraint(equalTo: roomCard.leadingAnchor, constant: 8),
+            roomCodeField.trailingAnchor.constraint(equalTo: joinRoomBtn.leadingAnchor, constant: -6)
+        ])
+
+        let modeCardsRow = NSStackView(views: [quickCard, roomCard])
+        modeCardsRow.translatesAutoresizingMaskIntoConstraints = false
+        modeCardsRow.orientation = .horizontal
+        modeCardsRow.distribution = .fillEqually
+        modeCardsRow.spacing = 8
+        docView.addSubview(modeCardsRow)
+
+        // 5. Current 8-Card Deck Panel (4 cols x 2 rows matching lobby.png)
         let deckBox = NSView()
         deckBox.translatesAutoresizingMaskIntoConstraints = false
         deckBox.wantsLayer = true
-        deckBox.layer?.backgroundColor = NSColor(hex: 0x111A2B, alpha: 0.92).cgColor
-        deckBox.layer?.cornerRadius = 12.0
+        deckBox.layer?.backgroundColor = NSColor(hex: 0x15203A, alpha: 0.94).cgColor
+        deckBox.layer?.cornerRadius = 15.0
         deckBox.layer?.borderWidth = 1.0
-        deckBox.layer?.borderColor = NSColor(white: 1.0, alpha: 0.1).cgColor
+        deckBox.layer?.borderColor = NSColor(white: 1.0, alpha: 0.12).cgColor
         docView.addSubview(deckBox)
 
         let deckBoxTitle = NSTextField(labelWithString: "当前出战卡组")
         deckBoxTitle.translatesAutoresizingMaskIntoConstraints = false
-        deckBoxTitle.font = NSFont.systemFont(ofSize: 12.5, weight: .bold)
+        deckBoxTitle.font = GameFont.display(size: 14.0, fallbackWeight: .heavy)
         deckBoxTitle.textColor = .white
         deckBox.addSubview(deckBoxTitle)
 
+        let avgPill = NSView()
+        avgPill.translatesAutoresizingMaskIntoConstraints = false
+        avgPill.wantsLayer = true
+        avgPill.layer?.backgroundColor = NSColor(hex: 0x3B1A5A, alpha: 0.90).cgColor
+        avgPill.layer?.cornerRadius = 11.0
+        avgPill.layer?.borderWidth = 1.0
+        avgPill.layer?.borderColor = NSColor(hex: 0xC084FC, alpha: 0.50).cgColor
+        deckBox.addSubview(avgPill)
+
+        let avgDrop = ElixirTeardropBadgeView(costText: "", fontSize: 8.0)
+        avgDrop.translatesAutoresizingMaskIntoConstraints = false
+        avgPill.addSubview(avgDrop)
+
         battleDeckAvgLabel.translatesAutoresizingMaskIntoConstraints = false
-        battleDeckAvgLabel.font = NSFont.monospacedDigitSystemFont(ofSize: 11.5, weight: .bold)
-        battleDeckAvgLabel.textColor = NSColor(hex: 0xD8B4FE)
-        deckBox.addSubview(battleDeckAvgLabel)
+        battleDeckAvgLabel.font = NSFont.monospacedDigitSystemFont(ofSize: 11.0, weight: .bold)
+        battleDeckAvgLabel.textColor = NSColor(hex: 0xF3E8FF)
+        avgPill.addSubview(battleDeckAvgLabel)
 
         let editDeckBtn = StyledActionButton(
-            title: "调整卡组 →",
-            bgColor: NSColor(hex: 0x1E293B),
+            title: "调整卡组 ›",
+            bgColor: NSColor(hex: 0x26211A, alpha: 0.92),
+            textColor: NSColor(hex: 0xFDE047),
+            borderColor: NSColor(hex: 0xF59E0B, alpha: 0.65),
             fontSize: 11.0,
-            cornerRadius: 7.0,
+            weight: .bold,
+            cornerRadius: 11.0,
             target: self,
             action: #selector(onOpenDeckTab)
         )
@@ -863,17 +1785,8 @@ final class LobbyOverlayView: NSView, NSTextFieldDelegate {
         battleDeckGrid.translatesAutoresizingMaskIntoConstraints = false
         battleDeckGrid.orientation = .vertical
         battleDeckGrid.distribution = .fillEqually
-        battleDeckGrid.spacing = 6
+        battleDeckGrid.spacing = 7
         deckBox.addSubview(battleDeckGrid)
-
-        // 5. Wrapping Control Tips Footer
-        let tipLabel = NSTextField(
-            wrappingLabelWithString: "操作提示：战斗中支持「点击选牌再点战场」或「直接从手牌拖拽到 3D 战场」出牌，数字键 1-4 快捷选卡，右键/ESC 取消。"
-        )
-        tipLabel.translatesAutoresizingMaskIntoConstraints = false
-        tipLabel.font = NSFont.systemFont(ofSize: 10.5, weight: .regular)
-        tipLabel.textColor = NSColor(hex: 0x94A3B8)
-        docView.addSubview(tipLabel)
 
         NSLayoutConstraint.activate([
             scrollView.topAnchor.constraint(equalTo: battlePane.topAnchor),
@@ -883,83 +1796,71 @@ final class LobbyOverlayView: NSView, NSTextFieldDelegate {
 
             docView.widthAnchor.constraint(equalTo: scrollView.contentView.widthAnchor),
 
-            botBtn.topAnchor.constraint(equalTo: docView.topAnchor, constant: 2),
-            botBtn.leadingAnchor.constraint(equalTo: docView.leadingAnchor),
-            botBtn.trailingAnchor.constraint(equalTo: docView.trailingAnchor, constant: -4),
-            botBtn.heightAnchor.constraint(equalToConstant: 44),
+            heroBanner.topAnchor.constraint(equalTo: docView.topAnchor),
+            heroBanner.leadingAnchor.constraint(equalTo: docView.leadingAnchor),
+            heroBanner.trailingAnchor.constraint(equalTo: docView.trailingAnchor, constant: -2),
+            heroBanner.heightAnchor.constraint(equalToConstant: 148),
 
-            botOptionsBar.topAnchor.constraint(equalTo: botBtn.bottomAnchor, constant: 8),
-            botOptionsBar.leadingAnchor.constraint(equalTo: docView.leadingAnchor),
-            botOptionsBar.trailingAnchor.constraint(equalTo: docView.trailingAnchor, constant: -4),
-            botOptionsBar.heightAnchor.constraint(equalToConstant: 36),
+            battleCTA.topAnchor.constraint(equalTo: heroBanner.bottomAnchor, constant: 9),
+            battleCTA.leadingAnchor.constraint(equalTo: docView.leadingAnchor),
+            battleCTA.trailingAnchor.constraint(equalTo: docView.trailingAnchor, constant: -2),
+            battleCTA.heightAnchor.constraint(equalToConstant: 54),
 
-            diffLabel.leadingAnchor.constraint(equalTo: botOptionsBar.leadingAnchor, constant: 10),
-            diffLabel.centerYAnchor.constraint(equalTo: botOptionsBar.centerYAnchor),
+            diffBar.topAnchor.constraint(equalTo: battleCTA.bottomAnchor, constant: 6),
+            diffBar.leadingAnchor.constraint(equalTo: docView.leadingAnchor),
+            diffBar.trailingAnchor.constraint(equalTo: docView.trailingAnchor, constant: -2),
+            diffBar.heightAnchor.constraint(equalToConstant: 28),
 
-            diffStack.leadingAnchor.constraint(equalTo: diffLabel.trailingAnchor, constant: 6),
-            diffStack.centerYAnchor.constraint(equalTo: botOptionsBar.centerYAnchor),
-            diffStack.widthAnchor.constraint(equalToConstant: 144),
-            diffStack.heightAnchor.constraint(equalToConstant: 24),
+            diffLabel.leadingAnchor.constraint(equalTo: diffBar.leadingAnchor, constant: 10),
+            diffLabel.centerYAnchor.constraint(equalTo: diffBar.centerYAnchor),
 
-            infiniteToggleBtn.trailingAnchor.constraint(equalTo: botOptionsBar.trailingAnchor, constant: -8),
-            infiniteToggleBtn.centerYAnchor.constraint(equalTo: botOptionsBar.centerYAnchor),
-            infiniteToggleBtn.widthAnchor.constraint(equalToConstant: 110),
-            infiniteToggleBtn.heightAnchor.constraint(equalToConstant: 24),
+            diffStack.trailingAnchor.constraint(equalTo: diffBar.trailingAnchor, constant: -6),
+            diffStack.centerYAnchor.constraint(equalTo: diffBar.centerYAnchor),
+            diffStack.widthAnchor.constraint(equalToConstant: 174),
+            diffStack.heightAnchor.constraint(equalToConstant: 22),
 
-            roomCard.topAnchor.constraint(equalTo: botOptionsBar.bottomAnchor, constant: 8),
-            roomCard.leadingAnchor.constraint(equalTo: docView.leadingAnchor),
-            roomCard.trailingAnchor.constraint(equalTo: docView.trailingAnchor, constant: -4),
-            roomCard.heightAnchor.constraint(equalToConstant: 104),
+            modeCardsRow.topAnchor.constraint(equalTo: diffBar.bottomAnchor, constant: 8),
+            modeCardsRow.leadingAnchor.constraint(equalTo: docView.leadingAnchor),
+            modeCardsRow.trailingAnchor.constraint(equalTo: docView.trailingAnchor, constant: -2),
+            modeCardsRow.heightAnchor.constraint(equalToConstant: 82),
 
-            pvpTopRow.topAnchor.constraint(equalTo: roomCard.topAnchor, constant: 8),
-            pvpTopRow.leadingAnchor.constraint(equalTo: roomCard.leadingAnchor, constant: 10),
-            pvpTopRow.trailingAnchor.constraint(equalTo: roomCard.trailingAnchor, constant: -10),
-            pvpTopRow.heightAnchor.constraint(equalToConstant: 32),
-
-            joinRoomBtn.topAnchor.constraint(equalTo: pvpTopRow.bottomAnchor, constant: 8),
-            joinRoomBtn.trailingAnchor.constraint(equalTo: roomCard.trailingAnchor, constant: -10),
-            joinRoomBtn.widthAnchor.constraint(equalToConstant: 104),
-            joinRoomBtn.heightAnchor.constraint(equalToConstant: 28),
-
-            roomCodeField.centerYAnchor.constraint(equalTo: joinRoomBtn.centerYAnchor),
-            roomCodeField.leadingAnchor.constraint(equalTo: roomCard.leadingAnchor, constant: 10),
-            roomCodeField.trailingAnchor.constraint(equalTo: joinRoomBtn.leadingAnchor, constant: -8),
-
-            lanInfoLabel.bottomAnchor.constraint(equalTo: roomCard.bottomAnchor, constant: -7),
-            lanInfoLabel.leadingAnchor.constraint(equalTo: roomCard.leadingAnchor, constant: 10),
-            lanInfoLabel.trailingAnchor.constraint(equalTo: roomCard.trailingAnchor, constant: -10),
-
-            deckBox.topAnchor.constraint(equalTo: roomCard.bottomAnchor, constant: 8),
+            deckBox.topAnchor.constraint(equalTo: modeCardsRow.bottomAnchor, constant: 9),
             deckBox.leadingAnchor.constraint(equalTo: docView.leadingAnchor),
-            deckBox.trailingAnchor.constraint(equalTo: docView.trailingAnchor, constant: -4),
-            deckBox.heightAnchor.constraint(equalToConstant: 236),
+            deckBox.trailingAnchor.constraint(equalTo: docView.trailingAnchor, constant: -2),
+            deckBox.heightAnchor.constraint(equalToConstant: 250),
+            deckBox.bottomAnchor.constraint(equalTo: docView.bottomAnchor, constant: -4),
 
-            deckBoxTitle.topAnchor.constraint(equalTo: deckBox.topAnchor, constant: 8),
-            deckBoxTitle.leadingAnchor.constraint(equalTo: deckBox.leadingAnchor, constant: 10),
+            deckBoxTitle.topAnchor.constraint(equalTo: deckBox.topAnchor, constant: 11),
+            deckBoxTitle.leadingAnchor.constraint(equalTo: deckBox.leadingAnchor, constant: 12),
 
-            battleDeckAvgLabel.centerYAnchor.constraint(equalTo: deckBoxTitle.centerYAnchor),
-            battleDeckAvgLabel.leadingAnchor.constraint(equalTo: deckBoxTitle.trailingAnchor, constant: 8),
+            avgPill.centerYAnchor.constraint(equalTo: deckBoxTitle.centerYAnchor),
+            avgPill.leadingAnchor.constraint(equalTo: deckBoxTitle.trailingAnchor, constant: 8),
+            avgPill.heightAnchor.constraint(equalToConstant: 22),
+
+            avgDrop.leadingAnchor.constraint(equalTo: avgPill.leadingAnchor, constant: 6),
+            avgDrop.centerYAnchor.constraint(equalTo: avgPill.centerYAnchor),
+            avgDrop.widthAnchor.constraint(equalToConstant: 12),
+            avgDrop.heightAnchor.constraint(equalToConstant: 15),
+
+            battleDeckAvgLabel.leadingAnchor.constraint(equalTo: avgDrop.trailingAnchor, constant: 3),
+            battleDeckAvgLabel.trailingAnchor.constraint(equalTo: avgPill.trailingAnchor, constant: -8),
+            battleDeckAvgLabel.centerYAnchor.constraint(equalTo: avgPill.centerYAnchor),
 
             editDeckBtn.centerYAnchor.constraint(equalTo: deckBoxTitle.centerYAnchor),
             editDeckBtn.trailingAnchor.constraint(equalTo: deckBox.trailingAnchor, constant: -10),
-            editDeckBtn.widthAnchor.constraint(equalToConstant: 82),
-            editDeckBtn.heightAnchor.constraint(equalToConstant: 22),
+            editDeckBtn.widthAnchor.constraint(equalToConstant: 78),
+            editDeckBtn.heightAnchor.constraint(equalToConstant: 23),
 
-            battleDeckGrid.topAnchor.constraint(equalTo: deckBoxTitle.bottomAnchor, constant: 8),
-            battleDeckGrid.leadingAnchor.constraint(equalTo: deckBox.leadingAnchor, constant: 8),
-            battleDeckGrid.trailingAnchor.constraint(equalTo: deckBox.trailingAnchor, constant: -8),
-            battleDeckGrid.bottomAnchor.constraint(equalTo: deckBox.bottomAnchor, constant: -8),
-
-            tipLabel.topAnchor.constraint(equalTo: deckBox.bottomAnchor, constant: 8),
-            tipLabel.leadingAnchor.constraint(equalTo: docView.leadingAnchor, constant: 2),
-            tipLabel.trailingAnchor.constraint(equalTo: docView.trailingAnchor, constant: -6),
-            tipLabel.bottomAnchor.constraint(equalTo: docView.bottomAnchor, constant: -6)
+            battleDeckGrid.topAnchor.constraint(equalTo: deckBoxTitle.bottomAnchor, constant: 10),
+            battleDeckGrid.leadingAnchor.constraint(equalTo: deckBox.leadingAnchor, constant: 10),
+            battleDeckGrid.trailingAnchor.constraint(equalTo: deckBox.trailingAnchor, constant: -10),
+            battleDeckGrid.bottomAnchor.constraint(equalTo: deckBox.bottomAnchor, constant: -10)
         ])
     }
 
     private func setupDeckPane() {
         deckHeaderLabel.translatesAutoresizingMaskIntoConstraints = false
-        deckHeaderLabel.font = NSFont.systemFont(ofSize: 12.5, weight: .bold)
+        deckHeaderLabel.font = GameFont.display(size: 13.5, fallbackWeight: .bold)
         deckHeaderLabel.textColor = .white
         deckHeaderLabel.lineBreakMode = .byTruncatingTail
         deckHeaderLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
@@ -967,16 +1868,15 @@ final class LobbyOverlayView: NSView, NSTextFieldDelegate {
 
         let resetBtn = StyledActionButton(
             title: "恢复默认",
-            bgColor: NSColor(hex: 0x334155),
+            bgColor: NSColor(hex: 0x263252),
             fontSize: 11.5,
-            cornerRadius: 7.0,
+            cornerRadius: 8.0,
             target: self,
             action: #selector(onResetDefaultDeck)
         )
         resetBtn.translatesAutoresizingMaskIntoConstraints = false
         deckPane.addSubview(resetBtn)
 
-        // Scrollable top 4x2 active deck + middle 4-col all-10 card pool
         let scrollView = NSScrollView()
         scrollView.translatesAutoresizingMaskIntoConstraints = false
         scrollView.drawsBackground = false
@@ -1016,8 +1916,8 @@ final class LobbyOverlayView: NSView, NSTextFieldDelegate {
         let inspectorBox = NSView()
         inspectorBox.translatesAutoresizingMaskIntoConstraints = false
         inspectorBox.wantsLayer = true
-        inspectorBox.layer?.backgroundColor = NSColor(hex: 0x162033, alpha: 0.96).cgColor
-        inspectorBox.layer?.cornerRadius = 11.0
+        inspectorBox.layer?.backgroundColor = NSColor(hex: 0x162038, alpha: 0.96).cgColor
+        inspectorBox.layer?.cornerRadius = 12.0
         inspectorBox.layer?.borderWidth = 1.0
         inspectorBox.layer?.borderColor = NSColor(hex: 0x38BDF8, alpha: 0.35).cgColor
         deckPane.addSubview(inspectorBox)
@@ -1159,7 +2059,7 @@ final class LobbyOverlayView: NSView, NSTextFieldDelegate {
             docView.widthAnchor.constraint(equalTo: scrollView.contentView.widthAnchor),
             listStack.topAnchor.constraint(equalTo: docView.topAnchor, constant: 4),
             listStack.leadingAnchor.constraint(equalTo: docView.leadingAnchor, constant: 2),
-            listStack.trailingAnchor.constraint(equalTo: docView.trailingAnchor, constant: -12),
+            listStack.trailingAnchor.constraint(equalTo: docView.trailingAnchor, constant: -10),
             listStack.bottomAnchor.constraint(equalTo: docView.bottomAnchor, constant: -8)
         ])
     }
@@ -1168,8 +2068,8 @@ final class LobbyOverlayView: NSView, NSTextFieldDelegate {
         let card = NSView()
         card.translatesAutoresizingMaskIntoConstraints = false
         card.wantsLayer = true
-        card.layer?.backgroundColor = NSColor(hex: 0x151E30, alpha: 0.94).cgColor
-        card.layer?.cornerRadius = 11.0
+        card.layer?.backgroundColor = NSColor(hex: 0x151E34, alpha: 0.94).cgColor
+        card.layer?.cornerRadius = 12.0
         card.layer?.borderWidth = 1.0
         card.layer?.borderColor = NSColor(hex: entry.accentHex, alpha: 0.35).cgColor
 
@@ -1255,8 +2155,8 @@ final class LobbyOverlayView: NSView, NSTextFieldDelegate {
         let headerCard = NSView()
         headerCard.translatesAutoresizingMaskIntoConstraints = false
         headerCard.wantsLayer = true
-        headerCard.layer?.backgroundColor = NSColor(hex: 0x131D30, alpha: 0.92).cgColor
-        headerCard.layer?.cornerRadius = 11.0
+        headerCard.layer?.backgroundColor = NSColor(hex: 0x151F38, alpha: 0.94).cgColor
+        headerCard.layer?.cornerRadius = 12.0
         headerCard.layer?.borderWidth = 1.0
         headerCard.layer?.borderColor = NSColor(hex: 0xFACC15, alpha: 0.28).cgColor
         replaysPane.addSubview(headerCard)
@@ -1330,8 +2230,8 @@ final class LobbyOverlayView: NSView, NSTextFieldDelegate {
         let card = NSView()
         card.translatesAutoresizingMaskIntoConstraints = false
         card.wantsLayer = true
-        card.layer?.backgroundColor = NSColor(hex: 0x151E30, alpha: 0.94).cgColor
-        card.layer?.cornerRadius = 11.0
+        card.layer?.backgroundColor = NSColor(hex: 0x151E34, alpha: 0.94).cgColor
+        card.layer?.cornerRadius = 12.0
         card.layer?.borderWidth = 1.0
 
         let outcomeText: String
@@ -1355,7 +2255,7 @@ final class LobbyOverlayView: NSView, NSTextFieldDelegate {
 
         let badge = NSTextField(labelWithString: outcomeText)
         badge.translatesAutoresizingMaskIntoConstraints = false
-        badge.font = NSFont.systemFont(ofSize: 11.5, weight: .heavy)
+        badge.font = NSFont.systemFont(ofSize: 11.0, weight: .heavy)
         badge.textColor = .white
         badge.alignment = .center
         badge.wantsLayer = true
@@ -1369,7 +2269,7 @@ final class LobbyOverlayView: NSView, NSTextFieldDelegate {
         switch summary.mode {
         case .bot:
             let dName = summary.botDifficulty?.displayName ?? "普通"
-            modeDesc = "人机 (\(dName))"
+            modeDesc = "人机(\(dName))"
         case .pvp:
             modeDesc = "联机对战"
         }
@@ -1377,7 +2277,7 @@ final class LobbyOverlayView: NSView, NSTextFieldDelegate {
         let secs = max(0, summary.durationTicks / 20)
         let durText = String(format: "%02d:%02d", secs / 60, secs % 60)
         let timeStr = formatReplayTimestamp(summary.endedAt)
-        let timeSuffix = timeStr.isEmpty ? "" : "  ·  \(timeStr)"
+        let timeSuffix = timeStr.isEmpty ? "" : " · \(timeStr)"
 
         let topMeta = NSTextField(
             labelWithString: "👑 \(c0):\(c1) · \(modeDesc) · \(durText)"
@@ -1478,7 +2378,7 @@ final class LobbyOverlayView: NSView, NSTextFieldDelegate {
         return ""
     }
 
-    // MARK: - Dynamic Deck Builder & Strip Refresh
+    // MARK: - Dynamic 4x2 Deck Builder & Preview Refresh
 
     private func averageCostString() -> String {
         guard !deck.isEmpty else { return "0.0" }
@@ -1491,6 +2391,7 @@ final class LobbyOverlayView: NSView, NSTextFieldDelegate {
         cards: [CardId],
         rows: Int,
         markInspected: Bool,
+        showCheckBadge: Bool,
         onTapCard: @escaping (CardId) -> Void
     ) {
         for v in container.arrangedSubviews {
@@ -1514,7 +2415,8 @@ final class LobbyOverlayView: NSView, NSTextFieldDelegate {
                         image: assets.cardImage(for: cid),
                         selected: true,
                         inspected: markInspected && (inspectedCard == cid),
-                        compact: true
+                        compact: true,
+                        showCheckBadge: showCheckBadge
                     )
                     tile.onTap = onTapCard
                     rowStack.addArrangedSubview(tile)
@@ -1522,7 +2424,7 @@ final class LobbyOverlayView: NSView, NSTextFieldDelegate {
                     let placeholder = NSView()
                     placeholder.wantsLayer = true
                     placeholder.layer?.backgroundColor = NSColor(hex: 0x0B1120, alpha: 0.45).cgColor
-                    placeholder.layer?.cornerRadius = 9.0
+                    placeholder.layer?.cornerRadius = 10.0
                     placeholder.layer?.borderWidth = 1.0
                     placeholder.layer?.borderColor = NSColor(white: 1.0, alpha: 0.08).cgColor
                     rowStack.addArrangedSubview(placeholder)
@@ -1534,12 +2436,13 @@ final class LobbyOverlayView: NSView, NSTextFieldDelegate {
     }
 
     private func rebuildBattleDeckStrip() {
-        battleDeckAvgLabel.stringValue = "\(deck.count)张 · 均费 \(averageCostString())"
+        battleDeckAvgLabel.stringValue = "均费 \(averageCostString())"
         populateFourColumnDeckGrid(
             into: battleDeckGrid,
             cards: deck,
             rows: 2,
-            markInspected: false
+            markInspected: false,
+            showCheckBadge: false
         ) { [weak self] tappedId in
             guard let self else { return }
             self.inspectedCard = tappedId
@@ -1553,7 +2456,8 @@ final class LobbyOverlayView: NSView, NSTextFieldDelegate {
             into: deckActiveGrid,
             cards: deck,
             rows: 2,
-            markInspected: true
+            markInspected: true,
+            showCheckBadge: true
         ) { [weak self] tappedId in
             self?.handleDeckTileTap(tappedId)
         }
@@ -1585,7 +2489,8 @@ final class LobbyOverlayView: NSView, NSTextFieldDelegate {
                         image: assets.cardImage(for: cid),
                         selected: deck.contains(cid),
                         inspected: inspectedCard == cid,
-                        compact: true
+                        compact: true,
+                        showCheckBadge: true
                     )
                     tile.onTap = { [weak self] tappedId in
                         self?.handleDeckTileTap(tappedId)
@@ -1593,7 +2498,6 @@ final class LobbyOverlayView: NSView, NSTextFieldDelegate {
                     deckTileViews[cid] = tile
                     row.addArrangedSubview(tile)
                 } else {
-                    // Transparent spacer keeps last-row cards aligned to exact 1/4 width
                     let spacer = NSView()
                     row.addArrangedSubview(spacer)
                 }
@@ -1629,8 +2533,8 @@ final class LobbyOverlayView: NSView, NSTextFieldDelegate {
 
     private func updateDeckStates() {
         let avg = averageCostString()
-        deckHeaderLabel.stringValue = "10 选 8 编组 · 已选 \(deck.count)/8 · 均费 \(avg)"
-        tabDeckBtn.setButtonTitle(deck.count == 8 ? "🃏 卡组" : "🃏 卡组(\(deck.count))")
+        deckHeaderLabel.stringValue = "出战卡组 · \(deck.count)/8 · 均费 \(avg)"
+        tabDeckBtn.setTitle(deck.count == 8 ? "卡组" : "卡组(\(deck.count))")
 
         rebuildActiveDeckPreview()
 
@@ -1652,38 +2556,24 @@ final class LobbyOverlayView: NSView, NSTextFieldDelegate {
         inspTipLabel.stringValue = card.counterTip
     }
 
-    private func updateInfiniteButton() {
-        if infiniteElixirEnabled {
-            infiniteToggleBtn.setButtonTitle("∞ 圣水：开")
-            infiniteToggleBtn.updatePalette(
-                bgColor: NSColor(hex: 0x9333EA),
-                borderColor: NSColor(hex: 0xF5D0FE, alpha: 0.7)
-            )
-        } else {
-            infiniteToggleBtn.setButtonTitle("∞ 圣水：关")
-            infiniteToggleBtn.updatePalette(
-                bgColor: NSColor(hex: 0x1E293B),
-                borderColor: NSColor(white: 1.0, alpha: 0.16)
-            )
-        }
-    }
-
     private func updateDifficultyButtons() {
-        let inactiveBg = NSColor(hex: 0x1E293B)
-        let inactiveBorder = NSColor(white: 1.0, alpha: 0.14)
+        let inactiveBg = NSColor(hex: 0x1C2742)
+        let inactiveBorder = NSColor(white: 1.0, alpha: 0.12)
 
         diffEasyBtn.updatePalette(
             bgColor: botDifficulty == .easy ? NSColor(hex: 0x059669) : inactiveBg,
-            borderColor: botDifficulty == .easy ? NSColor(hex: 0x6EE7B7, alpha: 0.8) : inactiveBorder
+            borderColor: botDifficulty == .easy ? NSColor(hex: 0x6EE7B7, alpha: 0.85) : inactiveBorder
         )
         diffNormalBtn.updatePalette(
             bgColor: botDifficulty == .normal ? NSColor(hex: 0x2563EB) : inactiveBg,
-            borderColor: botDifficulty == .normal ? NSColor(hex: 0x93C5FD, alpha: 0.8) : inactiveBorder
+            borderColor: botDifficulty == .normal ? NSColor(hex: 0x93C5FD, alpha: 0.85) : inactiveBorder
         )
         diffHardBtn.updatePalette(
             bgColor: botDifficulty == .hard ? NSColor(hex: 0xDC2626) : inactiveBg,
-            borderColor: botDifficulty == .hard ? NSColor(hex: 0xFCA5A5, alpha: 0.8) : inactiveBorder
+            borderColor: botDifficulty == .hard ? NSColor(hex: 0xFCA5A5, alpha: 0.85) : inactiveBorder
         )
+
+        battleCTA.setTagText("人机 · \(botDifficulty.displayName)")
     }
 
     private func switchTab(_ idx: Int) {
@@ -1693,12 +2583,10 @@ final class LobbyOverlayView: NSView, NSTextFieldDelegate {
         encyPane.isHidden = (idx != 2)
         replaysPane.isHidden = (idx != 3)
 
-        let activeBg = NSColor(hex: 0x2563EB)
-        let inactiveBg = NSColor(hex: 0x1E293B)
-        tabBattleBtn.updatePalette(bgColor: idx == 0 ? activeBg : inactiveBg)
-        tabDeckBtn.updatePalette(bgColor: idx == 1 ? activeBg : inactiveBg)
-        tabEncyBtn.updatePalette(bgColor: idx == 2 ? activeBg : inactiveBg)
-        tabReplaysBtn.updatePalette(bgColor: idx == 3 ? activeBg : inactiveBg)
+        tabBattleBtn.setSelected(idx == 0)
+        tabDeckBtn.setSelected(idx == 1)
+        tabEncyBtn.setSelected(idx == 2)
+        tabReplaysBtn.setSelected(idx == 3)
 
         if idx == 3 {
             delegate?.lobbyDidRequestRefreshReplays()
@@ -1708,18 +2596,9 @@ final class LobbyOverlayView: NSView, NSTextFieldDelegate {
     // MARK: - Actions & NSTextFieldDelegate
 
     private func wireActions() {
-        connectButton.target = self
-        connectButton.action = #selector(onReconnect)
-        sandboxButton.target = self
-        sandboxButton.action = #selector(onToggleSandbox)
-        replayIntroButton.target = self
-        replayIntroButton.action = #selector(onReplayIntro)
-        graphicsButton.target = self
-        graphicsButton.action = #selector(onOpenGraphics)
-        muteButton.target = self
-        muteButton.action = #selector(onToggleMute)
-        infiniteToggleBtn.target = self
-        infiniteToggleBtn.action = #selector(onToggleInfinite)
+        gearButton.target = self
+        gearButton.action = #selector(onOpenSettings)
+
         diffEasyBtn.target = self
         diffEasyBtn.action = #selector(onDifficultyEasy)
         diffNormalBtn.target = self
@@ -1727,43 +2606,17 @@ final class LobbyOverlayView: NSView, NSTextFieldDelegate {
         diffHardBtn.target = self
         diffHardBtn.action = #selector(onDifficultyHard)
 
-        tabBattleBtn.target = self
-        tabBattleBtn.action = #selector(onTabBattle)
-        tabDeckBtn.target = self
-        tabDeckBtn.action = #selector(onTabDeck)
-        tabEncyBtn.target = self
-        tabEncyBtn.action = #selector(onTabEncy)
-        tabReplaysBtn.target = self
-        tabReplaysBtn.action = #selector(onTabReplays)
+        tabBattleBtn.onTap = { [weak self] in self?.switchTab(0) }
+        tabDeckBtn.onTap = { [weak self] in self?.switchTab(1) }
+        tabEncyBtn.onTap = { [weak self] in self?.switchTab(2) }
+        tabReplaysBtn.onTap = { [weak self] in self?.switchTab(3) }
 
         refreshReplaysBtn.target = self
         refreshReplaysBtn.action = #selector(onRefreshReplays)
     }
 
-    @objc private func onReconnect() {
-        let addr = currentServerAddress()
-        ClientStorage.saveServerAddress(addr)
-        delegate?.lobbyDidRequestReconnect(serverAddress: addr)
-    }
-
-    @objc private func onToggleMute() {
-        delegate?.lobbyDidToggleMute()
-    }
-
-    @objc private func onToggleSandbox() {
-        delegate?.lobbyDidToggleSandboxPreview()
-    }
-
-    @objc private func onReplayIntro() {
-        delegate?.lobbyDidRequestReplayIntro()
-    }
-
-    @objc private func onOpenGraphics() {
+    @objc private func onOpenSettings() {
         delegate?.lobbyDidRequestOpenGraphicsSettings()
-    }
-
-    @objc private func onToggleInfinite() {
-        delegate?.lobbyDidToggleInfiniteElixir()
     }
 
     @objc private func onDifficultyEasy() {
@@ -1784,14 +2637,6 @@ final class LobbyOverlayView: NSView, NSTextFieldDelegate {
         delegate?.lobbyDidSelectBotDifficulty(.hard)
     }
 
-    @objc private func onStartBot() {
-        delegate?.lobbyDidRequestStartBot()
-    }
-
-    @objc private func onQuickMatch() {
-        delegate?.lobbyDidRequestQuickMatch()
-    }
-
     @objc private func onCreateRoom() {
         delegate?.lobbyDidRequestCreateRoom()
     }
@@ -1805,10 +2650,6 @@ final class LobbyOverlayView: NSView, NSTextFieldDelegate {
         delegate?.lobbyDidRequestJoinRoom(code: code)
     }
 
-    @objc private func onTabBattle() { switchTab(0) }
-    @objc private func onTabDeck() { switchTab(1) }
-    @objc private func onTabEncy() { switchTab(2) }
-    @objc private func onTabReplays() { switchTab(3) }
     @objc private func onOpenDeckTab() { switchTab(1) }
     @objc private func onRefreshReplays() { delegate?.lobbyDidRequestRefreshReplays() }
 
@@ -1830,15 +2671,9 @@ final class LobbyOverlayView: NSView, NSTextFieldDelegate {
     }
 
     func control(_ control: NSControl, textView: NSTextView, doCommandBy commandSelector: Selector) -> Bool {
-        if commandSelector == #selector(NSResponder.insertNewline(_:)) {
-            if control === serverField {
-                onReconnect()
-                return true
-            }
-            if control === roomCodeField {
-                onJoinRoom()
-                return true
-            }
+        if commandSelector == #selector(NSResponder.insertNewline(_:)), control === roomCodeField {
+            onJoinRoom()
+            return true
         }
         return false
     }

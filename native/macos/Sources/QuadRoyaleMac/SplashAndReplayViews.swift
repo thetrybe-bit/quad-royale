@@ -1311,14 +1311,18 @@ final class ReplayControlBarView: NSView {
     @objc private func onExit() { delegate?.replayBarDidRequestExit() }
 }
 
-// MARK: - Graphics Quality Settings Modal Popup (Triggered from Lobby Header "⚙ 画质")
+// MARK: - Unified Settings & Graphics Modal Popup (Triggered from Lobby "⚙" or Online Pill)
 
 @MainActor
-final class GraphicsSettingsModalView: NSView {
+final class GraphicsSettingsModalView: NSView, NSTextFieldDelegate {
     var onSettingsChanged: ((GraphicsQualitySettings) -> Void)?
+    var onReconnectServer: ((String) -> Void)?
+    var onToggleInfiniteElixir: (() -> Void)?
+    var onEnterSandboxPreview: (() -> Void)?
     var onClose: (() -> Void)?
 
     private var settings: GraphicsQualitySettings
+    private var infiniteElixirEnabled: Bool = false
     private let modalCard = NSView()
     private let closeBtn: StyledActionButton
 
@@ -1341,8 +1345,20 @@ final class GraphicsSettingsModalView: NSView {
     private let particlesFullBtn: StyledActionButton
     private let particlesReducedBtn: StyledActionButton
 
-    init(initialSettings: GraphicsQualitySettings) {
+    // Server & Debug controls (tucked cleanly inside Settings modal to keep Lobby pure Clash Royale)
+    private let serverField = NSTextField()
+    private let reconnectBtn: StyledActionButton
+    private let lanInfoLabel = NSTextField(labelWithString: "服务端状态：等待连接...")
+    private let infiniteToggleBtn: StyledActionButton
+    private let sandboxPreviewBtn: StyledActionButton
+
+    init(
+        initialSettings: GraphicsQualitySettings,
+        initialServer: String = "127.0.0.1:3000",
+        initialInfinite: Bool = false
+    ) {
         self.settings = initialSettings
+        self.infiniteElixirEnabled = initialInfinite
         let optBg = NSColor(hex: 0x1E293B)
         self.closeBtn = StyledActionButton(title: "完成", bgColor: NSColor(hex: 0x2563EB), fontSize: 12.5, cornerRadius: 8.0)
 
@@ -1365,13 +1381,19 @@ final class GraphicsSettingsModalView: NSView {
         self.particlesFullBtn = StyledActionButton(title: "完整 (180)", bgColor: optBg, fontSize: 11.0, cornerRadius: 7.0)
         self.particlesReducedBtn = StyledActionButton(title: "精简 (60)", bgColor: optBg, fontSize: 11.0, cornerRadius: 7.0)
 
+        self.reconnectBtn = StyledActionButton(title: "重连", bgColor: NSColor(hex: 0x2563EB), fontSize: 11.5, cornerRadius: 7.0)
+        self.infiniteToggleBtn = StyledActionButton(title: "∞ 无限圣水：关", bgColor: optBg, fontSize: 11.5, cornerRadius: 7.0)
+        self.sandboxPreviewBtn = StyledActionButton(title: "🌐 3D 沙盒预览", bgColor: NSColor(hex: 0x0F766E), fontSize: 11.5, cornerRadius: 7.0)
+
         super.init(frame: .zero)
         wantsLayer = true
-        layer?.backgroundColor = NSColor(hex: 0x050812, alpha: 0.72).cgColor
+        layer?.backgroundColor = NSColor(hex: 0x050812, alpha: 0.76).cgColor
         isHidden = true
+        serverField.stringValue = initialServer
         setupViews()
         wireActions()
         refreshButtonHighlights()
+        updateInfiniteButton()
     }
 
     @available(*, unavailable)
@@ -1379,22 +1401,53 @@ final class GraphicsSettingsModalView: NSView {
         fatalError("init(coder:) has not been implemented")
     }
 
+    func dismiss() {
+        if window?.firstResponder is NSTextView {
+            window?.makeFirstResponder(nil)
+        }
+        isHidden = true
+    }
+
     override func mouseDown(with event: NSEvent) {
         let local = convert(event.locationInWindow, from: nil)
         if !modalCard.frame.contains(local) {
-            isHidden = true
+            dismiss()
             onClose?()
         }
     }
 
-    func present(with current: GraphicsQualitySettings) {
+    func present(with current: GraphicsQualitySettings, serverAddress: String? = nil, infiniteElixir: Bool? = nil) {
         self.settings = current
+        if let addr = serverAddress, !addr.isEmpty {
+            serverField.stringValue = addr
+        }
+        if let inf = infiniteElixir {
+            infiniteElixirEnabled = inf
+            updateInfiniteButton()
+        }
         refreshButtonHighlights()
         isHidden = false
     }
 
+    func setInfiniteElixir(_ enabled: Bool) {
+        infiniteElixirEnabled = enabled
+        updateInfiniteButton()
+    }
+
+    func updateServerInfo(_ info: ServerInfoResponse?) {
+        guard let info else {
+            let addr = serverField.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
+            lanInfoLabel.stringValue = "服务端未就绪（请确认 Node 服务端已在 \(addr.isEmpty ? "127.0.0.1:3000" : addr) 启动）"
+            return
+        }
+        let lanText = (info.lanUrls?.first).map { "局域网 \($0)" } ?? "端口 \(info.port)"
+        let onlineCount = info.onlinePlayers ?? 0
+        let roomsCount = info.activeRooms ?? 0
+        lanInfoLabel.stringValue = "服务端就绪 · \(lanText) · 在线 \(onlineCount) 人 · 房间 \(roomsCount)"
+    }
+
     func applyGlassBlur(_ enabled: Bool) {
-        modalCard.layer?.backgroundColor = NSColor(hex: 0x0E1525, alpha: enabled ? 0.94 : 0.99).cgColor
+        modalCard.layer?.backgroundColor = NSColor(hex: 0x0E1525, alpha: enabled ? 0.95 : 0.99).cgColor
     }
 
     private func setupViews() {
@@ -1406,9 +1459,9 @@ final class GraphicsSettingsModalView: NSView {
         modalCard.layer?.borderColor = NSColor(white: 1.0, alpha: 0.16).cgColor
         addSubview(modalCard)
 
-        let titleLbl = NSTextField(labelWithString: "⚙️ 设置与画质")
+        let titleLbl = NSTextField(labelWithString: "⚙️ 设置、联机与画质")
         titleLbl.translatesAutoresizingMaskIntoConstraints = false
-        titleLbl.font = NSFont.systemFont(ofSize: 16.0, weight: .heavy)
+        titleLbl.font = GameFont.display(size: 16.5, fallbackWeight: .heavy)
         titleLbl.textColor = .white
         modalCard.addSubview(titleLbl)
 
@@ -1416,10 +1469,10 @@ final class GraphicsSettingsModalView: NSView {
         modalCard.addSubview(closeBtn)
 
         let subtitleLbl = NSTextField(
-            wrappingLabelWithString: "画质完全由玩家自主控制：默认「高 (100% 原画无损)」且永不后台自动降画质，调整即刻生效并永久保存。"
+            wrappingLabelWithString: "画质由玩家自主控制（默认高·100% 原画无损，永不自动降质）；服务器联机与调试项均在此管理。"
         )
         subtitleLbl.translatesAutoresizingMaskIntoConstraints = false
-        subtitleLbl.font = NSFont.systemFont(ofSize: 11.0, weight: .medium)
+        subtitleLbl.font = NSFont.systemFont(ofSize: 10.5, weight: .medium)
         subtitleLbl.textColor = NSColor(hex: 0x93C5FD)
         modalCard.addSubview(subtitleLbl)
 
@@ -1440,6 +1493,56 @@ final class GraphicsSettingsModalView: NSView {
         stack.alignment = .leading
         stack.spacing = 8
         docView.addSubview(stack)
+
+        // Section 1: Server & Debug card (top for quick reconnect when clicking offline pill)
+        let serverCard = NSView()
+        serverCard.translatesAutoresizingMaskIntoConstraints = false
+        serverCard.wantsLayer = true
+        serverCard.layer?.backgroundColor = NSColor(hex: 0x141E33, alpha: 0.96).cgColor
+        serverCard.layer?.cornerRadius = 10.0
+        serverCard.layer?.borderWidth = 1.0
+        serverCard.layer?.borderColor = NSColor(hex: 0x38BDF8, alpha: 0.25).cgColor
+
+        let srvTitle = NSTextField(labelWithString: "服务器联机地址")
+        srvTitle.translatesAutoresizingMaskIntoConstraints = false
+        srvTitle.font = NSFont.systemFont(ofSize: 12.0, weight: .bold)
+        srvTitle.textColor = .white
+        serverCard.addSubview(srvTitle)
+
+        serverField.translatesAutoresizingMaskIntoConstraints = false
+        serverField.placeholderString = "127.0.0.1:3000"
+        serverField.font = NSFont.monospacedSystemFont(ofSize: 11.5, weight: .medium)
+        serverField.isEditable = true
+        serverField.isBezeled = true
+        serverField.bezelStyle = .roundedBezel
+        serverField.delegate = self
+        serverCard.addSubview(serverField)
+
+        reconnectBtn.translatesAutoresizingMaskIntoConstraints = false
+        serverCard.addSubview(reconnectBtn)
+
+        lanInfoLabel.translatesAutoresizingMaskIntoConstraints = false
+        lanInfoLabel.font = NSFont.systemFont(ofSize: 10.0, weight: .regular)
+        lanInfoLabel.textColor = NSColor(hex: 0x94A3B8)
+        lanInfoLabel.lineBreakMode = .byTruncatingTail
+        lanInfoLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        serverCard.addSubview(lanInfoLabel)
+
+        NSLayoutConstraint.activate([
+            serverCard.heightAnchor.constraint(equalToConstant: 86),
+            srvTitle.topAnchor.constraint(equalTo: serverCard.topAnchor, constant: 8),
+            srvTitle.leadingAnchor.constraint(equalTo: serverCard.leadingAnchor, constant: 10),
+            reconnectBtn.topAnchor.constraint(equalTo: srvTitle.bottomAnchor, constant: 6),
+            reconnectBtn.trailingAnchor.constraint(equalTo: serverCard.trailingAnchor, constant: -10),
+            reconnectBtn.widthAnchor.constraint(equalToConstant: 56),
+            reconnectBtn.heightAnchor.constraint(equalToConstant: 26),
+            serverField.centerYAnchor.constraint(equalTo: reconnectBtn.centerYAnchor),
+            serverField.leadingAnchor.constraint(equalTo: serverCard.leadingAnchor, constant: 10),
+            serverField.trailingAnchor.constraint(equalTo: reconnectBtn.leadingAnchor, constant: -6),
+            lanInfoLabel.bottomAnchor.constraint(equalTo: serverCard.bottomAnchor, constant: -7),
+            lanInfoLabel.leadingAnchor.constraint(equalTo: serverCard.leadingAnchor, constant: 10),
+            lanInfoLabel.trailingAnchor.constraint(equalTo: serverCard.trailingAnchor, constant: -10)
+        ])
 
         func makeRow(title: String, sub: String, buttons: [StyledActionButton]) -> NSView {
             let box = NSView()
@@ -1489,6 +1592,8 @@ final class GraphicsSettingsModalView: NSView {
         }
 
         let rows: [NSView] = [
+            serverCard,
+            makeRow(title: "对战调试与沙盒", sub: "人机无限圣水默认关闭", buttons: [infiniteToggleBtn, sandboxPreviewBtn]),
             makeRow(title: "画质预设", sub: "Metal 渲染与 UI 档位", buttons: [presetUltraBtn, presetHighBtn, presetMediumBtn, presetLowBtn, presetCustomBtn]),
             makeRow(title: "实时阴影", sub: "方向光阴影分辨率 (默认 2048²)", buttons: [shadowHighBtn, shadowMediumBtn, shadowOffBtn]),
             makeRow(title: "抗锯齿 (MSAA)", sub: "硬件多重采样边缘平滑", buttons: [aaOnBtn, aaOffBtn]),
@@ -1506,12 +1611,12 @@ final class GraphicsSettingsModalView: NSView {
             modalCard.centerYAnchor.constraint(equalTo: centerYAnchor),
             modalCard.leadingAnchor.constraint(greaterThanOrEqualTo: leadingAnchor, constant: 12),
             modalCard.trailingAnchor.constraint(lessThanOrEqualTo: trailingAnchor, constant: -12),
-            modalCard.topAnchor.constraint(greaterThanOrEqualTo: topAnchor, constant: 20),
-            modalCard.bottomAnchor.constraint(lessThanOrEqualTo: bottomAnchor, constant: -20),
+            modalCard.topAnchor.constraint(greaterThanOrEqualTo: topAnchor, constant: 18),
+            modalCard.bottomAnchor.constraint(lessThanOrEqualTo: bottomAnchor, constant: -18),
             modalCard.widthAnchor.constraint(lessThanOrEqualToConstant: 440),
             modalCard.widthAnchor.constraint(equalTo: widthAnchor, constant: -24).withSplashPriority(.defaultHigh),
-            modalCard.heightAnchor.constraint(lessThanOrEqualToConstant: 580),
-            modalCard.heightAnchor.constraint(equalTo: heightAnchor, constant: -48).withSplashPriority(.defaultHigh),
+            modalCard.heightAnchor.constraint(lessThanOrEqualToConstant: 620),
+            modalCard.heightAnchor.constraint(equalTo: heightAnchor, constant: -40).withSplashPriority(.defaultHigh),
 
             titleLbl.topAnchor.constraint(equalTo: modalCard.topAnchor, constant: 14),
             titleLbl.leadingAnchor.constraint(equalTo: modalCard.leadingAnchor, constant: 16),
@@ -1540,6 +1645,10 @@ final class GraphicsSettingsModalView: NSView {
 
     private func wireActions() {
         closeBtn.target = self; closeBtn.action = #selector(onCloseTapped)
+        reconnectBtn.target = self; reconnectBtn.action = #selector(onReconnectTapped)
+        infiniteToggleBtn.target = self; infiniteToggleBtn.action = #selector(onInfiniteTapped)
+        sandboxPreviewBtn.target = self; sandboxPreviewBtn.action = #selector(onSandboxTapped)
+
         presetUltraBtn.target = self; presetUltraBtn.action = #selector(onPresetUltra)
         presetHighBtn.target = self; presetHighBtn.action = #selector(onPresetHigh)
         presetMediumBtn.target = self; presetMediumBtn.action = #selector(onPresetMedium)
@@ -1558,6 +1667,22 @@ final class GraphicsSettingsModalView: NSView {
         glassOffBtn.target = self; glassOffBtn.action = #selector(onGlassOff)
         particlesFullBtn.target = self; particlesFullBtn.action = #selector(onParticlesFull)
         particlesReducedBtn.target = self; particlesReducedBtn.action = #selector(onParticlesReduced)
+    }
+
+    private func updateInfiniteButton() {
+        if infiniteElixirEnabled {
+            infiniteToggleBtn.setButtonTitle("∞ 无限圣水：开")
+            infiniteToggleBtn.updatePalette(
+                bgColor: NSColor(hex: 0x9333EA),
+                borderColor: NSColor(hex: 0xF5D0FE, alpha: 0.78)
+            )
+        } else {
+            infiniteToggleBtn.setButtonTitle("∞ 无限圣水：关")
+            infiniteToggleBtn.updatePalette(
+                bgColor: NSColor(hex: 0x1E293B),
+                borderColor: NSColor(white: 1.0, alpha: 0.14)
+            )
+        }
     }
 
     private func refreshButtonHighlights() {
@@ -1603,8 +1728,25 @@ final class GraphicsSettingsModalView: NSView {
     }
 
     @objc private func onCloseTapped() {
-        isHidden = true
+        dismiss()
         onClose?()
+    }
+
+    @objc private func onReconnectTapped() {
+        let trimmed = serverField.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
+        let addr = trimmed.isEmpty ? "127.0.0.1:3000" : trimmed
+        serverField.stringValue = addr
+        ClientStorage.saveServerAddress(addr)
+        onReconnectServer?(addr)
+    }
+
+    @objc private func onInfiniteTapped() {
+        onToggleInfiniteElixir?()
+    }
+
+    @objc private func onSandboxTapped() {
+        dismiss()
+        onEnterSandboxPreview?()
     }
 
     @objc private func onPresetUltra() { emitUpdate(.forPreset(.ultra)) }
@@ -1649,6 +1791,14 @@ final class GraphicsSettingsModalView: NSView {
     }
     @objc private func onParticlesReduced() {
         var next = settings; next.preset = .custom; next.particleDensity = .reduced; emitUpdate(next)
+    }
+
+    func control(_ control: NSControl, textView: NSTextView, doCommandBy commandSelector: Selector) -> Bool {
+        if commandSelector == #selector(NSResponder.insertNewline(_:)), control === serverField {
+            onReconnectTapped()
+            return true
+        }
+        return false
     }
 }
 

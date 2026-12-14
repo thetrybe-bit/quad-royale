@@ -36,14 +36,14 @@ LRESULT CALLBACK wndProcThunk(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam)
 
 GameStateSnapshot makeSmokeBattleSnapshot() {
   GameStateSnapshot s = makeLobbyShowcaseSnapshot();
-  s.timeRemaining = 9.2f;  // Exercise CR last-10s countdown!
-  s.doubleElixir = true;
+  s.timeRemaining = 178.0f;  // 02:58 for 1:1 visual parity check against stageA_battle_cr.png
+  s.doubleElixir = false;
   s.elixir = 3.4f;  // Exercise CR elixir pour curtain on 4-cost emp_pulse!
-  s.crowns[0] = 1;
+  s.crowns[0] = 0;
   s.crowns[1] = 0;
-  s.towers[0].awake = true;
-  s.towers[0].hp = 2980.0f;
-  s.towers[1].hp = 1420.0f;
+  s.towers[0].awake = false;
+  s.towers[0].hp = 3400.0f;
+  s.towers[1].hp = 1850.0f;
   s.towers[1].attackAnim = 0.16f;
   s.towers[1].hasTarget = true;
   s.towers[1].targetX = 4.0f;
@@ -758,6 +758,7 @@ void App::triggerAction(const HitRect& hit) {
       break;
     case UiAction::CloseSettings:
       ui_.settingsModalOpen = false;
+      ui_.focusedField = FocusField::None;
       break;
     case UiAction::SetGfxPreset:
       ui_.graphics = makeGraphicsPreset(hit.param);
@@ -1406,18 +1407,23 @@ int App::runSmokeTest(const LaunchOptions& opts, std::string& outLog) {
 
   int artCnt = uiD2d_.loadedArtCount();
   bool splashArtOk = uiD2d_.hasSplashArt();
+  bool arenaArtOk = uiD2d_.hasArenaBannerArt();
+  bool fontOk = uiD2d_.hasCustomDisplayFont();
   log << "  wic_png_art: " << artCnt << " textures loaded, loading_splash_jpg="
-      << (splashArtOk ? "PASS" : "FAIL") << " (" << ((artCnt >= 14 && splashArtOk) ? "PASS" : "FAIL") << ")\n";
-  if (artCnt < 10 || !splashArtOk) ok = false;
+      << (splashArtOk ? "PASS" : "FAIL")
+      << ", arena_campus_png=" << (arenaArtOk ? "PASS" : "FAIL")
+      << ", zcool_kuaile_woff2=" << (fontOk ? "PASS" : "FALLBACK")
+      << " (" << ((artCnt >= 14 && splashArtOk && arenaArtOk) ? "PASS" : "FAIL") << ")\n";
+  if (artCnt < 10 || !splashArtOk || !arenaArtOk) ok = false;
 
   // 8. Render requested frame (splash logo / splash loading / replay / battle / lobby) & verify GPU Instanced Batching!
   liveSnap_ = makeSmokeBattleSnapshot();
   hasLiveSnap_ = true;
-  ui_.wsConnected = opts.smokeBattleView || opts.smokeReplayView;
+  ui_.wsConnected = true;
   ui_.matchMode = "bot";
-  ui_.selectedSlot = 0;
-  ui_.preview = {opts.smokeBattleView, "emp_pulse", 5.4f, 12.6f};
-  ui_.countdownPop = 0.65f;
+  ui_.selectedSlot = -1;
+  ui_.preview = {false, "", 0.0f, 0.0f};
+  ui_.countdownPop = 0.0f;
 
   if (opts.splashStage == "logo") {
     ui_.screen = ScreenMode::Splash;

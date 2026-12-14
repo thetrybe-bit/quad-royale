@@ -124,7 +124,7 @@ float sampleShadow(float4 shadowPos, float ndotl) {
   if (uv.x < 0.001f || uv.x > 0.999f || uv.y < 0.001f || uv.y > 0.999f || proj.z > 1.0f || proj.z < 0.0f) {
     return 1.0f;
   }
-  float bias = max(0.0007f, 0.0024f * (1.0f - ndotl));
+  float bias = max(0.0004f, 0.0014f * (1.0f - ndotl));
   float texel = gFogEndAndShadow.y;
   float sum = 0.0f;
   [unroll]
@@ -165,58 +165,58 @@ float4 MainPS(VSOut input) : SV_TARGET {
     float2 d = (input.uv - float2(0.5f, 0.5f)) * 2.0f;
     float r2 = dot(d, d);
     float falloff = exp(-r2 * 3.4f) * smoothstep(1.0f, 0.45f, sqrt(r2));
-    return float4(0.03f, 0.05f, 0.08f, alpha * falloff);
+    return float4(0.02f, 0.03f, 0.05f, alpha * falloff);
   }
 
   float3 N = normalize(input.worldNormal);
 
   if (surfMode == 1) {
-    // Checkerboard campus meadow turf + subtle micro-normal variation
+    // Rich saturated Clash Royale checkerboard campus turf (deep emerald-clover matching stageA_battle_cr.png)
     float2 tile = floor(input.worldPos.xz + float2(9.0f, 16.0f));
     float chk = fmod(abs(tile.x + tile.y), 2.0f);
-    float3 gA = float3(0.165f, 0.425f, 0.095f);
-    float3 gB = float3(0.118f, 0.320f, 0.068f);
+    float3 gA = float3(0.088f, 0.310f, 0.036f);
+    float3 gB = float3(0.058f, 0.228f, 0.025f);
     float h = hash21(floor(input.worldPos.xz * 8.0f));
-    float grain = (h - 0.5f) * 0.028f;
-    albedo = lerp(gA, gB, chk) + grain;
-    N = normalize(N + float3((h - 0.5f) * 0.09f, 0.0f, (hash21(floor(input.worldPos.xz * 8.0f) + 19.0f) - 0.5f) * 0.09f));
+    float grain = (h - 0.5f) * 0.016f;
+    albedo = max(float3(0.01f, 0.04f, 0.005f), lerp(gA, gB, chk) + grain);
+    N = normalize(N + float3((h - 0.5f) * 0.07f, 0.0f, (hash21(floor(input.worldPos.xz * 8.0f) + 19.0f) - 0.5f) * 0.07f));
   } else if (surfMode == 2) {
-    // Staggered limestone cobblestone walkway + beveled mortar micro-normals
+    // Warm cream limestone cobblestones with crisp dark recessed mortar seams (true linear space!)
     float2 p = input.worldPos.xz * 2.1f;
     float row = floor(p.y);
     float2 cell = float2(p.x + fmod(abs(row), 2.0f) * 0.5f, p.y);
     float2 f = frac(cell);
-    float bevelX = smoothstep(0.05f, 0.14f, f.x) * smoothstep(0.05f, 0.14f, 1.0f - f.x);
-    float bevelY = smoothstep(0.06f, 0.16f, f.y) * smoothstep(0.06f, 0.16f, 1.0f - f.y);
+    float bevelX = smoothstep(0.04f, 0.13f, f.x) * smoothstep(0.04f, 0.13f, 1.0f - f.x);
+    float bevelY = smoothstep(0.05f, 0.14f, f.y) * smoothstep(0.05f, 0.14f, 1.0f - f.y);
     float mortar = bevelX * bevelY;
     float h = hash21(floor(cell));
-    float3 stone = lerp(float3(0.76f, 0.71f, 0.58f), float3(0.89f, 0.84f, 0.72f), h);
-    float3 grout = float3(0.40f, 0.36f, 0.29f);
+    float3 stone = lerp(float3(0.48f, 0.42f, 0.31f), float3(0.64f, 0.57f, 0.43f), h);
+    float3 grout = float3(0.18f, 0.15f, 0.11f);
     albedo = lerp(grout, stone, mortar);
-    N = normalize(N + float3((f.x - 0.5f) * (1.0f - bevelX) * 0.35f, 0.0f, (f.y - 0.5f) * (1.0f - bevelY) * 0.35f));
+    N = normalize(N + float3((f.x - 0.5f) * (1.0f - bevelX) * 0.32f, 0.0f, (f.y - 0.5f) * (1.0f - bevelY) * 0.32f));
   } else if (surfMode == 3) {
-    // Flowing alpine river water + animated wave normal perturbation
+    // Deep saturated turquoise river water + subtle foam crests
     float2 wp = input.worldPos.xz;
     float wave1 = sin(wp.x * 2.2f - timeSec * 2.4f + sin(wp.y * 3.1f) * 0.6f);
     float wave2 = cos(wp.x * 3.8f - timeSec * 3.3f - wp.y * 4.2f);
-    float crest = smoothstep(0.62f, 0.96f, 0.5f + 0.28f * wave1 + 0.22f * wave2);
+    float crest = smoothstep(0.68f, 0.96f, 0.5f + 0.28f * wave1 + 0.22f * wave2);
     float bankDist = abs(wp.y);
-    float3 deepCol = float3(0.025f, 0.26f, 0.38f);
-    float3 shallowCol = float3(0.055f, 0.44f, 0.56f);
+    float3 deepCol = float3(0.014f, 0.195f, 0.285f);
+    float3 shallowCol = float3(0.030f, 0.325f, 0.435f);
     albedo = lerp(deepCol, shallowCol, saturate(bankDist * 0.85f));
-    albedo = lerp(albedo, float3(0.78f, 0.96f, 1.0f), crest * 0.40f);
-    N = normalize(N + float3(wave1 * 0.08f, 0.0f, wave2 * 0.08f));
-    roughness = 0.18f;
-    metallic = 0.10f;
+    albedo = lerp(albedo, float3(0.62f, 0.86f, 0.94f), crest * 0.20f);
+    N = normalize(N + float3(wave1 * 0.06f, 0.0f, wave2 * 0.06f));
+    roughness = 0.36f;
+    metallic = 0.04f;
   } else if (surfMode == 4) {
-    // Arched cedar wood bridge planks + seam bevel normal
+    // Rich warm cedar-mahogany arched bridge planks (#b66b30 / #9c5522 in linear)
     float2 wp = input.worldPos.xz;
     float plank = frac(wp.y * 4.2f);
     float seam = smoothstep(0.03f, 0.11f, plank) * smoothstep(0.03f, 0.11f, 1.0f - plank);
-    float grain = sin(wp.x * 16.0f + sin(wp.y * 5.0f) * 2.0f) * 0.035f;
-    float tint = hash21(float2(floor(wp.y * 4.2f), 3.0f)) * 0.09f;
-    float3 wood = float3(0.44f, 0.18f, 0.045f) + tint + grain;
-    albedo = wood * lerp(0.54f, 1.0f, seam);
+    float grain = sin(wp.x * 16.0f + sin(wp.y * 5.0f) * 2.0f) * 0.020f;
+    float tint = hash21(float2(floor(wp.y * 4.2f), 3.0f)) * 0.055f;
+    float3 wood = float3(0.32f, 0.100f, 0.020f) + tint + grain;
+    albedo = max(float3(0.04f, 0.012f, 0.004f), wood * lerp(0.42f, 1.0f, seam));
     N = normalize(N + float3(0.0f, 0.0f, (plank - 0.5f) * (1.0f - seam) * 0.28f));
   }
 
@@ -232,32 +232,34 @@ float4 MainPS(VSOut input) : SV_TARGET {
   float ndotl = saturate(dot(N, L));
   float shadow = sampleShadow(input.shadowPos, ndotl);
 
+  // Energy-conserving Three.js PBR (1/PI diffuse BRDF) -> rich saturation & crisp dark shadows!
+  const float kInvPi = 0.318309886f;
   float hemiT = N.y * 0.5f + 0.5f;
-  float3 ambient = lerp(gGroundColor.rgb, gSkyColor.rgb, hemiT) * 0.58f * albedo;
+  float3 ambient = lerp(gGroundColor.rgb, gSkyColor.rgb, hemiT) * (0.64f * kInvPi) * albedo;
 
   float specPow = lerp(128.0f, 8.0f, saturate(roughness));
-  float specStr = lerp(0.04f, 0.85f, metallic) + (1.0f - roughness) * 0.28f;
+  float specStr = lerp(0.03f, 0.72f, metallic) + (1.0f - roughness) * 0.16f;
   float spec = pow(saturate(dot(N, H)), specPow) * specStr;
-  float3 diffColor = albedo * (1.0f - metallic * 0.65f);
+  float3 diffColor = albedo * (1.0f - metallic * 0.72f);
   float3 specColor = lerp(float3(1.0f, 1.0f, 1.0f), albedo, metallic);
-  float3 sunLight = (diffColor * ndotl + specColor * spec * ndotl) * gSunColor.rgb * gSunDirAndIntensity.w * shadow;
+  float3 sunLight = (diffColor * kInvPi * ndotl + specColor * spec * ndotl) * gSunColor.rgb * gSunDirAndIntensity.w * shadow;
 
   float3 R = normalize(gRimDir.xyz);
   float rimNdotL = saturate(dot(N, R));
-  float3 rimLight = diffColor * rimNdotL * gRimColor.rgb * 0.32f;
+  float3 rimLight = (diffColor * kInvPi) * rimNdotL * gRimColor.rgb * 0.32f;
 
   float3 color = ambient + sunLight + rimLight + input.emissiveRough.rgb;
 
   // Zero-cost crisp hit flash white overlay
   if (hitFlash > 0.001f) {
-    color = lerp(color, float3(1.45f, 1.45f, 1.45f), hitFlash * 0.62f);
+    color = lerp(color, float3(1.35f, 1.35f, 1.35f), hitFlash * 0.62f);
   }
 
   float dist = length(gCamPosAndTime.xyz - input.worldPos);
   float fogT = saturate((dist - gFogColorAndStart.w) / max(1.0f, gFogEndAndShadow.x - gFogColorAndStart.w));
-  color = lerp(color, gFogColorAndStart.rgb, fogT * 0.65f);
+  color = lerp(color, gFogColorAndStart.rgb, fogT * 0.55f);
 
-  color = linearToSrgb(acesToneMap(color * 1.04f));
+  color = linearToSrgb(acesToneMap(color * 1.03f));
   return float4(color, alpha);
 }
 
@@ -674,7 +676,7 @@ bool Renderer3D::createShadowResources(uint32_t size) {
   XMVECTOR target = XMVectorSet(0.0f, 0.0f, 0.0f, 1.0f);
   XMVECTOR up = XMVectorSet(0.0f, 1.0f, 0.0f, 0.0f);
   XMMATRIX lView = XMMatrixLookAtRH(sunEye, target, up);
-  XMMATRIX lProj = XMMatrixOrthographicRH(38.0f, 48.0f, 4.0f, 95.0f);
+  XMMATRIX lProj = XMMatrixOrthographicRH(35.0f, 43.0f, 4.0f, 92.0f);
   XMStoreFloat4x4(&lightViewProjMat_, XMMatrixMultiply(lView, lProj));
   return true;
 }
@@ -2310,20 +2312,22 @@ void Renderer3D::renderScene(
       XMStoreFloat4x4(&fb->viewProj, XMMatrixTranspose(XMLoadFloat4x4(&viewProjMat_)));
       XMStoreFloat4x4(&fb->lightViewProj, XMMatrixTranspose(XMLoadFloat4x4(&lightViewProjMat_)));
       fb->camPosAndTime = {camPos_.x, camPos_.y, camPos_.z, timeSec};
-      fb->sunDirAndIntensity = {18.0f, 28.0f, 15.0f, 1.55f};
+      fb->sunDirAndIntensity = {18.0f, 28.0f, 15.0f, 2.25f};
       XMFLOAT3 sunC = srgbHexToLinear(0xffecc9);
       XMFLOAT3 skyC = srgbHexToLinear(0xfff5dc);
       XMFLOAT3 grdC = srgbHexToLinear(0x264136);
       XMFLOAT3 rimC = srgbHexToLinear(0x7db3e8);
-      XMFLOAT3 fogC = srgbHexToLinear(0xcde4f5);
+      XMFLOAT3 fogC = srgbHexToLinear(0xbcdaf0);
       fb->sunColor = {sunC.x, sunC.y, sunC.z, 1.0f};
       fb->skyColor = {skyC.x, skyC.y, skyC.z, 1.0f};
       fb->groundColor = {grdC.x, grdC.y, grdC.z, 1.0f};
       fb->rimDir = {-14.0f, 12.0f, -16.0f, 0.0f};
       fb->rimColor = {rimC.x, rimC.y, rimC.z, 1.0f};
-      fb->fogColorAndRange = {fogC.x, fogC.y, fogC.z, 68.0f};
+      // Push fog well beyond the portrait camera distance so zero milky haze ever coats the arena!
+      float camDist = std::sqrt(camPos_.y * camPos_.y + camPos_.z * camPos_.z);
+      fb->fogColorAndRange = {fogC.x, fogC.y, fogC.z, camDist + 46.0f};
       fb->fogEndAndShadow = {
-          132.0f,
+          camDist + 135.0f,
           activeShadowSize_ > 0 ? (1.0f / static_cast<float>(activeShadowSize_)) : 0.0f,
           activeShadowSize_ > 0 ? 1.0f : 0.0f,
           0.0f,

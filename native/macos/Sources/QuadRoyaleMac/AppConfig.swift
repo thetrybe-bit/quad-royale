@@ -1,4 +1,5 @@
 import AppKit
+import CoreText
 import Foundation
 
 // MARK: - Launch Configuration & Asset Discovery
@@ -436,6 +437,18 @@ final class AssetRepository {
         return fallback
     }
 
+    func arenaCampusImage() -> NSImage? {
+        let key = "art:arena-campus"
+        if let cached = imageCache[key] {
+            return cached
+        }
+        guard let root = publicRoot else { return nil }
+        let url = root.appendingPathComponent("art/arena-campus.png")
+        guard let img = NSImage(contentsOf: url) else { return nil }
+        imageCache[key] = img
+        return img
+    }
+
     func loadingSplashImage() -> NSImage? {
         let key = "splash:loading"
         if let cached = imageCache[key] {
@@ -452,6 +465,7 @@ final class AssetRepository {
         for cid in GameConstants.allCardIds {
             _ = cardImage(for: cid)
         }
+        _ = arenaCampusImage()
         _ = loadingSplashImage()
     }
 
@@ -473,6 +487,53 @@ final class AssetRepository {
             str.draw(at: NSPoint(x: (bgRect.width - strSize.width) * 0.5, y: (bgRect.height - strSize.height) * 0.5))
             return true
         }
+    }
+}
+
+// MARK: - Offline ZCOOL KuaiLe Display Font Loader (Zero External Deps via CoreText)
+
+@MainActor
+enum GameFont {
+    private static var zcoolDescriptor: CTFontDescriptor?
+    private static var loadedOnce: Bool = false
+
+    static func registerFromAssets(publicRoot: URL?) {
+        guard !loadedOnce else { return }
+        loadedOnce = true
+        guard let root = publicRoot else { return }
+        // Probe uncompressed SFNT (.ttf/.otf) first for macOS 13 CoreText native support, then .woff2;
+        // if CoreText cannot unpack a compressed WOFF2 container, GameFont.display falls back to SF Rounded.
+        let candidates = [
+            "fonts/zcool-kuaile.ttf",
+            "fonts/zcool-kuaile.otf",
+            "fonts/zcool-kuaile.woff2"
+        ]
+        for rel in candidates {
+            let fontURL = root.appendingPathComponent(rel)
+            guard let data = try? Data(contentsOf: fontURL) else { continue }
+            if let descs = CTFontManagerCreateFontDescriptorsFromData(data as CFData) as? [CTFontDescriptor],
+               let first = descs.first {
+                zcoolDescriptor = first
+                return
+            }
+        }
+    }
+
+    /// Playful rounded display font (offline ZCOOL KuaiLe if available, else macOS SF Rounded)
+    static func display(size: CGFloat, fallbackWeight: NSFont.Weight = .heavy) -> NSFont {
+        if let desc = zcoolDescriptor {
+            return CTFontCreateWithFontDescriptor(desc, size, nil) as NSFont
+        }
+        return rounded(size: size, weight: fallbackWeight)
+    }
+
+    static func rounded(size: CGFloat, weight: NSFont.Weight = .bold) -> NSFont {
+        let base = NSFont.systemFont(ofSize: size, weight: weight)
+        if let roundedDesc = base.fontDescriptor.withDesign(.rounded),
+           let f = NSFont(descriptor: roundedDesc, size: size) {
+            return f
+        }
+        return base
     }
 }
 

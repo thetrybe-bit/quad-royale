@@ -2,7 +2,7 @@
 
 #include <windows.h>
 #include <d2d1_1.h>
-#include <dwrite.h>
+#include <dwrite_3.h>
 #include <wincodec.h>
 #include <dxgi.h>
 #include <wrl/client.h>
@@ -199,6 +199,8 @@ class UiD2D {
   int stepProgressiveArtLoad(int maxPerFrame = 2);
   bool allArtReady() const { return pendingArtQueue_.empty(); }
   bool hasSplashArt() const { return hasSplashArt_; }
+  bool hasArenaBannerArt() const { return hasArenaBannerArt_; }
+  bool hasCustomDisplayFont() const { return customFontLoaded_; }
   int loadedArtCount() const { return uniqueArtCount_; }
   int totalArtExpected() const { return totalArtExpected_; }
 
@@ -221,13 +223,23 @@ class UiD2D {
 
   void queueAllArt(const std::filesystem::path& assetsDir);
   bool loadImageBitmap(const std::filesystem::path& path, const std::string& key, const std::string& aliasKey = {}, bool countTowardsDeckArt = true);
+  bool loadCustomWoff2Font(const std::filesystem::path& woff2Path);
   ID2D1Bitmap1* getArt(const std::string& key) const;
 
   void addHit(const D2D1_RECT_F& r, UiAction action, std::string param = {}, int index = -1);
   D2D1_COLOR_F colorFromHex(uint32_t hex, float alpha = 1.0f) const;
   void fillRoundRect(const D2D1_RECT_F& r, float radius, D2D1_COLOR_F fill, D2D1_COLOR_F border = D2D1::ColorF(0, 0, 0, 0), float strokeW = 1.0f);
   void drawText(const std::string& utf8, const D2D1_RECT_F& r, IDWriteTextFormat* fmt, D2D1_COLOR_F col, DWRITE_TEXT_ALIGNMENT align = DWRITE_TEXT_ALIGNMENT_LEADING);
+  void drawTextShadowed(const std::string& utf8, const D2D1_RECT_F& r, IDWriteTextFormat* fmt, D2D1_COLOR_F col, D2D1_COLOR_F shadowCol, DWRITE_TEXT_ALIGNMENT align = DWRITE_TEXT_ALIGNMENT_CENTER, float dy = 2.0f);
   void drawGlassPill(float cx, float cy, const std::string& text, D2D1_COLOR_F textCol, D2D1_COLOR_F bg, D2D1_COLOR_F border, float fontSize = 11.0f, float height = 18.0f);
+  void drawElixirDropBadge(float cx, float cy, float size, const std::string& label, bool active = true);
+  void drawElixirOrb(float cx, float cy, float radius, const std::string& label, bool infinite);
+  void drawCrossedSwordsIcon(float cx, float cy, float size, bool colored);
+  void drawTrophyIcon(float cx, float cy, float size);
+  void drawGearIcon(float cx, float cy, float radius, D2D1_COLOR_F col);
+  void drawSpeakerIcon(float cx, float cy, float size, bool muted, D2D1_COLOR_F col);
+  void drawNavIcon(int tabIndex, float cx, float cy, float size);
+  void drawOuterPhoneRim(float W, float H);
   void drawHpBar(float cx, float y, float w, float h, float hp, float trailHp, float maxHp, bool isMine, bool showNumber);
   void drawDeployClock(float cx, float cy, float radius, float progressRemaining);
   void drawWifiDisconnectIcon(float cx, float cy, float timeSec);
@@ -264,13 +276,25 @@ class UiD2D {
   Microsoft::WRL::ComPtr<IDWriteTextFormat> fmtBigNum_;
   Microsoft::WRL::ComPtr<IDWriteTextFormat> fmtGiantCountdown_;
   Microsoft::WRL::ComPtr<IDWriteTextFormat> fmtSplashChar_;
+  Microsoft::WRL::ComPtr<IDWriteTextFormat> fmtHeroTitle_;
+  Microsoft::WRL::ComPtr<IDWriteTextFormat> fmtCtaTitle_;
+  Microsoft::WRL::ComPtr<IDWriteTextFormat> fmtDisplayNum_;
+  Microsoft::WRL::ComPtr<IDWriteTextFormat> fmtDisplayCost_;
+  Microsoft::WRL::ComPtr<IDWriteTextFormat> fmtDisplayHp_;
   Microsoft::WRL::ComPtr<ID2D1Bitmap1> emblemMaskBmp_;
+
+  std::vector<uint8_t> customFontTtfBytes_;
+  Microsoft::WRL::ComPtr<IDWriteInMemoryFontFileLoader> memFontLoader_;
+  Microsoft::WRL::ComPtr<IDWriteFontCollection1> customFontCollection_;
+  std::wstring customFontFamily_ = L"Microsoft YaHei UI";
+  bool customFontLoaded_ = false;
 
   std::unordered_map<std::string, Microsoft::WRL::ComPtr<ID2D1Bitmap1>> artCache_;
   std::deque<PendingArtItem> pendingArtQueue_;
   int uniqueArtCount_ = 0;
   int totalArtExpected_ = 14;
   bool hasSplashArt_ = false;
+  bool hasArenaBannerArt_ = false;
   std::vector<HitRect> hitRects_;
 };
 
