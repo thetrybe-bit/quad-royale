@@ -22,33 +22,53 @@
       <main id="game-shell">
         <header id="hud-top" class="hidden">
           <div class="hud-left">
-            <button id="mute-btn" class="icon-btn" type="button" title="音效开关" aria-label="音效开关">
-              <svg class="ui-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-                <polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5" fill="currentColor" fill-opacity="0.18"/>
-                <path d="M15.5 8.5a5 5 0 0 1 0 7"/>
-                <path d="M18.5 5.5a9 9 0 0 1 0 13"/>
-              </svg>
-            </button>
-            <button id="btn-match-infinite" class="icon-btn pill-mini hidden" type="button" title="切换无限圣水" aria-label="切换无限圣水">∞</button>
-            <button id="leave-btn" class="icon-btn" type="button" title="退出对局" aria-label="退出对局">
-              <svg class="ui-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-                <path d="M18 6 6 18M6 6l12 12"/>
-              </svg>
-            </button>
-          </div>
-          <div class="hud-center">
-            <div class="score-pill">
-              <span class="crown-dot blue"></span>
-              <span id="my-crowns" class="crown-num blue">0</span>
-              <span class="score-sep">:</span>
-              <span id="enemy-crowns" class="crown-num red">0</span>
-              <span class="crown-dot red"></span>
+            <div class="hud-opponent-plate">
+              <span class="hud-opp-crest" aria-hidden="true">
+                <svg viewBox="0 0 24 26" fill="none">
+                  <path d="M12 1.5 21 5v7.5c0 5.4-3.7 9.8-9 12-5.3-2.2-9-6.6-9-12V5l9-3.5Z" fill="#DC2646" stroke="#FFE48F" stroke-width="2" stroke-linejoin="round"/>
+                  <path d="M12 6.5 14.2 11l4.8.7-3.5 3.3.8 4.8L12 17.5 7.7 19.8l.8-4.8-3.5-3.3 4.8-.7L12 6.5Z" fill="#FFE066"/>
+                </svg>
+              </span>
+              <div class="hud-opp-meta">
+                <span id="hud-opponent-name" class="hud-opp-name">校园 AI · 普通</span>
+                <span class="hud-opp-sub">摩登都市校园</span>
+              </div>
             </div>
-            <div id="phase-pill" class="phase-pill">常规</div>
+            <div class="hud-mini-actions">
+              <button id="mute-btn" class="icon-btn" type="button" title="音效开关" aria-label="音效开关">
+                <svg class="ui-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                  <polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5" fill="currentColor" fill-opacity="0.18"/>
+                  <path d="M15.5 8.5a5 5 0 0 1 0 7"/>
+                  <path d="M18.5 5.5a9 9 0 0 1 0 13"/>
+                </svg>
+              </button>
+              <button id="btn-match-infinite" class="icon-btn pill-mini hidden" type="button" title="切换无限圣水" aria-label="切换无限圣水">∞</button>
+              <button id="btn-match-settings" class="icon-btn" type="button" title="设置与托盘样式" aria-label="设置与托盘样式">
+                <svg class="ui-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                  <circle cx="12" cy="12" r="3"/>
+                  <path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09a1.65 1.65 0 0 0-1-1.51 1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09a1.65 1.65 0 0 0 1.51-1 1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33h.08a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51h.08a1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82v.08a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1Z"/>
+                </svg>
+              </button>
+              <button id="leave-btn" class="icon-btn" type="button" title="退出对局" aria-label="退出对局">
+                <svg class="ui-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                  <path d="M18 6 6 18M6 6l12 12"/>
+                </svg>
+              </button>
+            </div>
           </div>
+
           <div class="hud-right">
-            <span class="arena-label">摩登都市校园</span>
-            <span id="match-timer" class="timer-pill">03:00</span>
+            <div id="cr-timer-card" class="cr-timer-card">
+              <span id="timer-caption" class="timer-caption">剩余时间:</span>
+              <span id="match-timer" class="timer-pill">03:00</span>
+            </div>
+            <div id="phase-pill" class="phase-pill cr-double-badge hidden" aria-label="双倍圣水">
+              <svg class="cr-double-drop" viewBox="0 0 28 34" aria-hidden="true">
+                <path d="M14 1.8C14 1.8 2.8 14.2 2.8 21.8a11.2 11.2 0 0 0 22.4 0C25.2 14.2 14 1.8 14 1.8Z" fill="url(#elixir-drop-grad)" stroke="#3D055E" stroke-width="2.4" stroke-linejoin="round"/>
+                <path d="M9.6 17.6c-1.1 1.9-1.2 4.4-.1 6.2" stroke="rgba(255,255,255,0.8)" stroke-width="2.1" stroke-linecap="round" fill="none"/>
+              </svg>
+              <span class="cr-double-text">×2</span>
+            </div>
           </div>
         </header>
 
@@ -57,6 +77,47 @@
           <canvas id="hud-canvas"></canvas>
 
           <div id="overtime-frame" class="overtime-frame hidden" aria-hidden="true"></div>
+          <div id="river-crown-dock" class="river-crown-dock hidden" aria-label="双方皇冠比分">
+            <div class="river-crown-pill enemy" title="敌方皇冠">
+              <svg class="river-crown-ico" viewBox="0 0 32 24" fill="none" aria-hidden="true">
+                <path d="M3 19h26l-2.2-12-6.2 5.4L16 4l-4.6 8.4L5.2 7 3 19Z" fill="#FF4B5C" stroke="#4D0610" stroke-width="2" stroke-linejoin="round"/>
+                <rect x="4" y="20" width="24" height="2.6" rx="1.3" fill="#E11D48"/>
+              </svg>
+              <span id="enemy-crowns" class="crown-num red">0</span>
+            </div>
+            <div class="river-crown-pill mine" title="我方皇冠">
+              <svg class="river-crown-ico" viewBox="0 0 32 24" fill="none" aria-hidden="true">
+                <path d="M3 19h26l-2.2-12-6.2 5.4L16 4l-4.6 8.4L5.2 7 3 19Z" fill="#38BDF8" stroke="#082F49" stroke-width="2" stroke-linejoin="round"/>
+                <rect x="4" y="20" width="24" height="2.6" rx="1.3" fill="#2563EB"/>
+              </svg>
+              <span id="my-crowns" class="crown-num blue">0</span>
+            </div>
+          </div>
+
+          <div id="arena-crown-banner" class="arena-crown-banner hidden" aria-hidden="true">
+            <div id="arena-crown-name" class="arena-crown-name">校园战术家</div>
+            <div id="arena-crown-row" class="arena-crown-row">
+              <div class="arena-crown-pip" data-pip-idx="0">
+                <svg viewBox="0 0 64 48" fill="none">
+                  <path d="M6 38h52l-4.5-24-12.5 11L32 8l-9 17L10.5 14 6 38Z" fill="currentColor" stroke="#5A2A00" stroke-width="2.6" stroke-linejoin="round"/>
+                  <rect x="8" y="39.5" width="48" height="5.2" rx="2.4" fill="var(--crown-band, #22D3EE)"/>
+                </svg>
+              </div>
+              <div class="arena-crown-pip" data-pip-idx="1">
+                <svg viewBox="0 0 64 48" fill="none">
+                  <path d="M6 38h52l-4.5-24-12.5 11L32 8l-9 17L10.5 14 6 38Z" fill="currentColor" stroke="#5A2A00" stroke-width="2.6" stroke-linejoin="round"/>
+                  <rect x="8" y="39.5" width="48" height="5.2" rx="2.4" fill="var(--crown-band, #22D3EE)"/>
+                </svg>
+              </div>
+              <div class="arena-crown-pip" data-pip-idx="2">
+                <svg viewBox="0 0 64 48" fill="none">
+                  <path d="M6 38h52l-4.5-24-12.5 11L32 8l-9 17L10.5 14 6 38Z" fill="currentColor" stroke="#5A2A00" stroke-width="2.6" stroke-linejoin="round"/>
+                  <rect x="8" y="39.5" width="48" height="5.2" rx="2.4" fill="var(--crown-band, #22D3EE)"/>
+                </svg>
+              </div>
+            </div>
+          </div>
+
           <div id="final-countdown" class="final-countdown hidden" aria-hidden="true"></div>
           <div id="disconnect-wifi" class="disconnect-wifi hidden" role="status" aria-live="polite">
             <svg class="wifi-ico" viewBox="0 0 28 24" fill="none" aria-hidden="true">
@@ -69,6 +130,26 @@
             <span id="disconnect-wifi-text">连接中断 · 重连中</span>
           </div>
           <div id="crown-flight-layer" class="crown-flight-layer" aria-hidden="true"></div>
+          <div id="match-vs-banner" class="match-vs-banner hidden" aria-hidden="true">
+            <div class="vs-arena-intro">
+              <div class="vs-arena-swords">⚔</div>
+              <div class="vs-arena-main">摩登都市校园</div>
+              <div class="vs-arena-tier">一阶竞技场</div>
+            </div>
+            <div class="vs-ribbons-stage">
+              <div class="vs-side vs-red">
+                <span class="vs-side-badge red">对手</span>
+                <span id="vs-red-name" class="vs-side-name">校园 AI · 普通</span>
+              </div>
+              <div class="vs-center-emblem">
+                <div class="vs-shield">VS</div>
+              </div>
+              <div class="vs-side vs-blue">
+                <span id="vs-blue-name" class="vs-side-name">校园战术家</span>
+                <span id="vs-blue-trophies" class="vs-side-trophy">🏆 0</span>
+              </div>
+            </div>
+          </div>
 
           <div id="preview-controls" class="preview-controls hidden">
             <button id="btn-preview-fire" class="btn-capsule primary" type="button">演示攻击</button>
@@ -85,25 +166,39 @@
           </div>
         </div>
 
-        <footer id="hud-bottom" class="hidden">
-          <div class="hud-bottom-inner">
-            <div class="elixir-row">
-              <div id="elixir-drop-badge" class="elixir-badge" aria-label="当前圣水">
-                <span id="elixir-num">5</span>
-              </div>
-              <div class="elixir-track" aria-hidden="true">
-                <div id="elixir-bar-fill"></div>
-                <div class="elixir-ticks">
-                  <i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i>
-                </div>
-              </div>
+        <footer id="hud-bottom" class="hidden" data-tray-theme="wood">
+          <div class="hud-bottom-inner cr-tray">
+            <div class="cr-next-col">
               <div id="next-card-box" class="next-card-box" title="下一张手牌">
-                <span class="next-label">下一张</span>
-                <img id="next-card-img" alt="下一张卡牌" />
+                <span class="next-label">下一张:</span>
+                <div class="next-card-thumb">
+                  <img id="next-card-img" alt="下一张卡牌" />
+                </div>
                 <span id="next-card-name"></span>
               </div>
             </div>
-            <div id="hand-slots" class="hand-slots"></div>
+            <div class="cr-tray-main">
+              <div id="hand-slots" class="hand-slots"></div>
+              <div id="elixir-row" class="elixir-row">
+                <div id="elixir-drop-badge" class="elixir-badge" aria-label="当前圣水">
+                  <svg class="elixir-drop-svg" viewBox="0 0 28 34" aria-hidden="true">
+                    <path d="M14 1.8C14 1.8 2.8 14.2 2.8 21.8a11.2 11.2 0 0 0 22.4 0C25.2 14.2 14 1.8 14 1.8Z" fill="url(#elixir-drop-grad)" stroke="#3D055E" stroke-width="2.2" stroke-linejoin="round"/>
+                    <path d="M9.6 17.6c-1.1 1.9-1.2 4.4-.1 6.2" stroke="rgba(255,255,255,0.82)" stroke-width="2.2" stroke-linecap="round" fill="none"/>
+                  </svg>
+                  <span id="elixir-num" class="elixir-num">5</span>
+                </div>
+                <div class="elixir-bar-col">
+                  <div id="elixir-track" class="elixir-track" aria-hidden="true">
+                    <div id="elixir-bar-fill"></div>
+                    <div id="elixir-ticks" class="elixir-ticks">
+                      <i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i>
+                    </div>
+                    <span id="elixir-full-text" class="elixir-full-text hidden">圣水已满!</span>
+                  </div>
+                  <span id="elixir-max-tag" class="elixir-max-tag">最大: 10</span>
+                </div>
+              </div>
+            </div>
           </div>
         </footer>
 
@@ -385,12 +480,107 @@
           </div>
         </section>
 
-        <section id="result-overlay" class="overlay modal-sheet hidden">
-          <div class="modal-card">
-            <div id="result-badge" class="result-badge">对局结束</div>
-            <h2 id="result-title">对局结束</h2>
+        <section id="result-overlay" class="overlay cr-result-overlay hidden">
+          <div id="result-confetti" class="result-confetti" aria-hidden="true"></div>
+          <div class="cr-result-stage">
+            <div class="cr-result-header">
+              <div id="result-badge" class="result-badge">对局结束</div>
+              <h2 id="result-title" class="cr-result-subtitle">对局结束</h2>
+            </div>
+
+            <div class="cr-ribbon-stack">
+              <div class="cr-ribbon-group enemy">
+                <div id="result-enemy-crown-slots" class="cr-cushions-row" aria-label="敌方获得皇冠">
+                  <div class="cr-cushion-slot red" data-enemy-crown-idx="0">
+                    <div class="velvet-cushion red" aria-hidden="true"></div>
+                    <svg class="result-crown-svg enemy-crown-svg" viewBox="0 0 64 48" fill="none" aria-hidden="true">
+                      <path d="M6 34h52l-4.5-22-12.5 10L32 6l-9 16L10.5 12 6 34Z" fill="#FFD23F" stroke="#5E2B00" stroke-width="2.4" stroke-linejoin="round"/>
+                      <path d="M8 34h48v7.5a3 3 0 0 1-3 3H11a3 3 0 0 1-3-3V34Z" fill="#E11D48" stroke="#5E0B1A" stroke-width="2.2" stroke-linejoin="round"/>
+                      <polygon points="32,35.5 36,38.5 32,41.5 28,38.5" fill="#FF9EB0"/>
+                    </svg>
+                  </div>
+                  <div class="cr-cushion-slot red center" data-enemy-crown-idx="1">
+                    <div class="velvet-cushion red" aria-hidden="true"></div>
+                    <svg class="result-crown-svg enemy-crown-svg" viewBox="0 0 64 48" fill="none" aria-hidden="true">
+                      <path d="M6 34h52l-4.5-22-12.5 10L32 6l-9 16L10.5 12 6 34Z" fill="#FFD23F" stroke="#5E2B00" stroke-width="2.4" stroke-linejoin="round"/>
+                      <path d="M8 34h48v7.5a3 3 0 0 1-3 3H11a3 3 0 0 1-3-3V34Z" fill="#E11D48" stroke="#5E0B1A" stroke-width="2.2" stroke-linejoin="round"/>
+                      <polygon points="32,35.5 36,38.5 32,41.5 28,38.5" fill="#FF9EB0"/>
+                    </svg>
+                  </div>
+                  <div class="cr-cushion-slot red" data-enemy-crown-idx="2">
+                    <div class="velvet-cushion red" aria-hidden="true"></div>
+                    <svg class="result-crown-svg enemy-crown-svg" viewBox="0 0 64 48" fill="none" aria-hidden="true">
+                      <path d="M6 34h52l-4.5-22-12.5 10L32 6l-9 16L10.5 12 6 34Z" fill="#FFD23F" stroke="#5E2B00" stroke-width="2.4" stroke-linejoin="round"/>
+                      <path d="M8 34h48v7.5a3 3 0 0 1-3 3H11a3 3 0 0 1-3-3V34Z" fill="#E11D48" stroke="#5E0B1A" stroke-width="2.2" stroke-linejoin="round"/>
+                      <polygon points="32,35.5 36,38.5 32,41.5 28,38.5" fill="#FF9EB0"/>
+                    </svg>
+                  </div>
+                </div>
+                <div class="cr-swallowtail-ribbon red">
+                  <div class="cr-ribbon-crest red" aria-hidden="true">
+                    <svg viewBox="0 0 24 26" fill="none">
+                      <path d="M12 1.5 21 5v7.5c0 5.4-3.7 9.8-9 12-5.3-2.2-9-6.6-9-12V5l9-3.5Z" fill="#B91C3C" stroke="#FFE48F" stroke-width="2" stroke-linejoin="round"/>
+                      <path d="M12 6.5 14.2 11l4.8.7-3.5 3.3.8 4.8L12 17.5 7.7 19.8l.8-4.8-3.5-3.3 4.8-.7L12 6.5Z" fill="#FFE066"/>
+                    </svg>
+                  </div>
+                  <div class="cr-ribbon-info">
+                    <span id="result-enemy-name" class="cr-ribbon-name">校园 AI · 普通</span>
+                    <span class="cr-ribbon-sub">摩登都市校园</span>
+                  </div>
+                </div>
+              </div>
+
+              <div class="cr-result-vs" aria-hidden="true">VS</div>
+
+              <div class="cr-ribbon-group player">
+                <div id="result-crown-slots" class="cr-cushions-row" aria-label="我方获得皇冠">
+                  <div class="result-crown-slot cr-cushion-slot blue" data-crown-idx="0">
+                    <div class="velvet-cushion blue" aria-hidden="true"></div>
+                    <span class="crown-starburst" aria-hidden="true"></span>
+                    <svg class="result-crown-svg player-crown-svg" viewBox="0 0 64 48" fill="none" aria-hidden="true">
+                      <path d="M6 34h52l-4.5-22-12.5 10L32 6l-9 16L10.5 12 6 34Z" fill="#FFD23F" stroke="#5E2B00" stroke-width="2.4" stroke-linejoin="round"/>
+                      <path d="M8 34h48v7.5a3 3 0 0 1-3 3H11a3 3 0 0 1-3-3V34Z" fill="#1DC4F5" stroke="#083B5E" stroke-width="2.2" stroke-linejoin="round"/>
+                      <polygon points="32,35.2 36.4,38.5 32,41.8 27.6,38.5" fill="#FFE566" stroke="#7A3800" stroke-width="1"/>
+                    </svg>
+                  </div>
+                  <div class="result-crown-slot cr-cushion-slot blue center" data-crown-idx="1">
+                    <div class="velvet-cushion blue" aria-hidden="true"></div>
+                    <span class="crown-starburst" aria-hidden="true"></span>
+                    <svg class="result-crown-svg player-crown-svg" viewBox="0 0 64 48" fill="none" aria-hidden="true">
+                      <path d="M6 34h52l-4.5-22-12.5 10L32 6l-9 16L10.5 12 6 34Z" fill="#FFD23F" stroke="#5E2B00" stroke-width="2.4" stroke-linejoin="round"/>
+                      <path d="M8 34h48v7.5a3 3 0 0 1-3 3H11a3 3 0 0 1-3-3V34Z" fill="#1DC4F5" stroke="#083B5E" stroke-width="2.2" stroke-linejoin="round"/>
+                      <polygon points="32,35.2 36.4,38.5 32,41.8 27.6,38.5" fill="#FFE566" stroke="#7A3800" stroke-width="1"/>
+                    </svg>
+                  </div>
+                  <div class="result-crown-slot cr-cushion-slot blue" data-crown-idx="2">
+                    <div class="velvet-cushion blue" aria-hidden="true"></div>
+                    <span class="crown-starburst" aria-hidden="true"></span>
+                    <svg class="result-crown-svg player-crown-svg" viewBox="0 0 64 48" fill="none" aria-hidden="true">
+                      <path d="M6 34h52l-4.5-22-12.5 10L32 6l-9 16L10.5 12 6 34Z" fill="#FFD23F" stroke="#5E2B00" stroke-width="2.4" stroke-linejoin="round"/>
+                      <path d="M8 34h48v7.5a3 3 0 0 1-3 3H11a3 3 0 0 1-3-3V34Z" fill="#1DC4F5" stroke="#083B5E" stroke-width="2.2" stroke-linejoin="round"/>
+                      <polygon points="32,35.2 36.4,38.5 32,41.8 27.6,38.5" fill="#FFE566" stroke="#7A3800" stroke-width="1"/>
+                    </svg>
+                  </div>
+                </div>
+                <div class="cr-swallowtail-ribbon blue">
+                  <div class="cr-ribbon-crest blue" aria-hidden="true">
+                    <svg viewBox="0 0 24 26" fill="none">
+                      <path d="M12 1.5 21 5v7.5c0 5.4-3.7 9.8-9 12-5.3-2.2-9-6.6-9-12V5l9-3.5Z" fill="#1D4ED8" stroke="#E0F2FE" stroke-width="2" stroke-linejoin="round"/>
+                      <path d="M12 6.5 14.2 11l4.8.7-3.5 3.3.8 4.8L12 17.5 7.7 19.8l.8-4.8-3.5-3.3 4.8-.7L12 6.5Z" fill="#FFE066"/>
+                    </svg>
+                  </div>
+                  <div class="cr-ribbon-info">
+                    <span class="cr-ribbon-name">校园战术家</span>
+                    <span class="cr-ribbon-sub">摩登都市校园</span>
+                  </div>
+                  <div id="result-trophy-delta" class="result-trophy-delta hidden" aria-live="polite"></div>
+                </div>
+              </div>
+            </div>
+
             <div id="result-crowns" class="result-crowns">0 : 0</div>
-            <div class="result-actions">
+
+            <div class="result-actions cr-result-actions">
               <button id="btn-rematch" class="btn-battle-cta compact" type="button">
                 <span class="btn-cta-clip" aria-hidden="true">
                   <span class="btn-cta-gloss"></span>
@@ -400,7 +590,7 @@
                   <span class="btn-cta-title">再来一局</span>
                 </span>
               </button>
-              <button id="btn-back-lobby" class="btn-capsule wide" type="button">返回大厅</button>
+              <button id="btn-back-lobby" class="btn-cr-ok" type="button">确定</button>
             </div>
           </div>
         </section>
@@ -492,6 +682,17 @@
                 >
                   <span class="game-switch-thumb" aria-hidden="true"></span>
                 </button>
+              </div>
+
+              <div class="dev-row gfx-row">
+                <div class="dev-row-main">
+                  <span class="dev-row-title">底栏托盘样式</span>
+                </div>
+                <div class="gfx-seg-group" role="radiogroup" aria-label="底栏托盘样式">
+                  <button class="gfx-seg-btn active" data-tray-theme="wood" type="button" role="radio" aria-checked="true">经典橡木</button>
+                  <button class="gfx-seg-btn" data-tray-theme="royal" type="button" role="radio" aria-checked="false">皇家钴蓝</button>
+                  <button class="gfx-seg-btn" data-tray-theme="obsidian" type="button" role="radio" aria-checked="false">曜石金边</button>
+                </div>
               </div>
             </div>
 

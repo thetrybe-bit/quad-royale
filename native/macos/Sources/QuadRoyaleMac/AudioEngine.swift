@@ -102,6 +102,16 @@ final class AudioEngine {
 
     // Pre-synthesized PCM buffers for zero-latency procedural SFX & Splash Intro
     private var bufDeploy: AVAudioPCMBuffer?
+    private var bufDeployHeavy: AVAudioPCMBuffer?
+    private var bufDeploySpell: AVAudioPCMBuffer?
+    private var bufCardCycle: AVAudioPCMBuffer?
+    private var bufElixirFull: AVAudioPCMBuffer?
+    private var bufMatchStartHorn: AVAudioPCMBuffer?
+    private var bufDoubleElixirGong: AVAudioPCMBuffer?
+    private var bufKingWake: AVAudioPCMBuffer?
+    private var bufTowerCollapsePrincess: AVAudioPCMBuffer?
+    private var bufTowerCollapseKing: AVAudioPCMBuffer?
+    private var bufCrownStamps: [AVAudioPCMBuffer] = []
     private var bufTrapPop: AVAudioPCMBuffer?
     private var bufEmpBlast: AVAudioPCMBuffer?
     private var bufSummon: AVAudioPCMBuffer?
@@ -112,6 +122,7 @@ final class AudioEngine {
     private var bufTowerFire: AVAudioPCMBuffer?
     private var bufTowerHit: AVAudioPCMBuffer?
     private var bufCountdownTick: AVAudioPCMBuffer?
+    private var bufCardReady: AVAudioPCMBuffer?
     private var bufSplashFanfare: AVAudioPCMBuffer?
     private var bufSplashBarkFallback: AVAudioPCMBuffer?
 
@@ -349,8 +360,55 @@ final class AudioEngine {
 
     // MARK: - Game SFX
 
-    func playDeploy() {
+    func playDeploy(cardId: CardId? = nil) {
+        if let cid = cardId {
+            switch cid {
+            case .peJuggernaut, .discoZombie, .buyiKennel:
+                playSynthBuffer(bufDeployHeavy, volume: 0.62, pan: 0.0, cooldownKey: "deploy_heavy", cooldownMs: 45)
+                return
+            case .empPulse, .hiddenSpikes:
+                playSynthBuffer(bufDeploySpell, volume: 0.48, pan: 0.0, cooldownKey: "deploy_spell", cooldownMs: 45)
+                return
+            default:
+                break
+            }
+        }
         playSynthBuffer(bufDeploy, volume: 0.45, pan: 0.0, cooldownKey: "deploy", cooldownMs: 40)
+    }
+
+    func playMatchStartHorn() {
+        playSynthBuffer(bufMatchStartHorn, volume: 0.64, pan: 0.0, cooldownKey: "match_horn", cooldownMs: 400)
+    }
+
+    func playCardCycle() {
+        playSynthBuffer(bufCardCycle, volume: 0.34, pan: 0.0, cooldownKey: "card_cycle", cooldownMs: 55)
+    }
+
+    func playCardReady() {
+        playSynthBuffer(bufCardReady, volume: 0.30, pan: 0.0, cooldownKey: "card_ready", cooldownMs: 90)
+    }
+
+    func playElixirFull() {
+        playSynthBuffer(bufElixirFull, volume: 0.36, pan: 0.0, cooldownKey: "elixir_full", cooldownMs: 2200)
+    }
+
+    func playDoubleElixirGong() {
+        playSynthBuffer(bufDoubleElixirGong, volume: 0.68, pan: 0.0, cooldownKey: "double_gong", cooldownMs: 800)
+    }
+
+    func playKingWake() {
+        playSynthBuffer(bufKingWake, volume: 0.66, pan: 0.0, cooldownKey: "king_wake", cooldownMs: 400)
+    }
+
+    func playTowerCollapse(isKing: Bool) {
+        let buf = isKing ? bufTowerCollapseKing : bufTowerCollapsePrincess
+        playSynthBuffer(buf, volume: isKing ? 0.78 : 0.66, pan: 0.0, cooldownKey: isKing ? "collapse_king" : "collapse_princess", cooldownMs: 120)
+    }
+
+    func playCrownStamp(index: Int) {
+        guard !bufCrownStamps.isEmpty else { return }
+        let idx = max(0, min(bufCrownStamps.count - 1, index))
+        playSynthBuffer(bufCrownStamps[idx], volume: 0.66, pan: 0.0, cooldownKey: "crown_stamp_\(idx)", cooldownMs: 60)
     }
 
     func playTrapPop() {
@@ -374,7 +432,7 @@ final class AudioEngine {
     }
 
     func playCountdownTick() {
-        playSynthBuffer(bufCountdownTick, volume: 0.42, pan: 0.0, cooldownKey: "countdown_tick", cooldownMs: 250)
+        playSynthBuffer(bufCountdownTick, volume: 0.54, pan: 0.0, cooldownKey: "countdown_tick", cooldownMs: 250)
     }
 
     func playEnd(win: Bool) {
@@ -589,6 +647,167 @@ final class AudioEngine {
             let body = sin(2.0 * .pi * freq * t) * 0.65
             let sparkle = sin(2.0 * .pi * (freq * 1.5) * t) * 0.25
             return Float((body + sparkle) * env * 0.7)
+        }
+
+        bufDeployHeavy = synthesize(duration: 0.28) { t, _ in
+            let env = exp(-t * 11.5) * min(1.0, t / 0.006)
+            let subF = 118.0 * exp(-t * 6.0) + 38.0
+            let sub = sin(2.0 * .pi * subF * t) * 0.85
+            let thud = Double.random(in: -1.0...1.0) * 0.35 * exp(-t * 28.0)
+            let ring = sin(2.0 * .pi * 220.0 * t) * 0.22 * exp(-t * 18.0)
+            return Float(tanh((sub + thud + ring) * 1.35) * env * 0.82)
+        }
+
+        bufDeploySpell = synthesize(duration: 0.22) { t, dur in
+            let p = t / dur
+            let env = exp(-t * 14.0) * min(1.0, t / 0.006)
+            let sweep = 680.0 + 540.0 * p
+            let s = sin(2.0 * .pi * sweep * t) * 0.55 + sin(2.0 * .pi * (sweep * 1.5) * t) * 0.3
+            return Float(s * env * 0.68)
+        }
+
+        bufCardCycle = synthesize(duration: 0.11) { t, dur in
+            let p = t / dur
+            let env = sin(p * .pi) * exp(-t * 10.0)
+            let swoosh = Double.random(in: -1.0...1.0) * 0.32 * exp(-t * 24.0)
+            let tick = sin(2.0 * .pi * (560.0 + 380.0 * p) * t) * 0.58
+            return Float((swoosh + tick) * env * 0.6)
+        }
+
+        bufElixirFull = synthesize(duration: 0.24) { t, _ in
+            let env = exp(-t * 14.0) * min(1.0, t / 0.006)
+            let bell = sin(2.0 * .pi * 880.0 * t) * 0.55 + sin(2.0 * .pi * 1318.51 * t) * 0.42
+            return Float(bell * env * 0.55)
+        }
+
+        bufCardReady = synthesize(duration: 0.14) { t, _ in
+            let env1 = exp(-t * 28.0) * min(1.0, t / 0.004)
+            let n1 = sin(2.0 * .pi * 1046.5 * t) * 0.46 * env1
+            var n2 = 0.0
+            if t > 0.032 {
+                let dt2 = t - 0.032
+                let env2 = exp(-dt2 * 22.0) * min(1.0, dt2 / 0.004)
+                n2 = (sin(2.0 * .pi * 1567.98 * dt2) + 0.35 * sin(2.0 * .pi * 2093.0 * dt2)) * 0.42 * env2
+            }
+            return Float((n1 + n2) * 0.72)
+        }
+
+        bufMatchStartHorn = synthesize(duration: 0.78) { t, _ in
+            var mix = 0.0
+            // Opening timpani double punch (matching Clash Royale battle fanfare)
+            let drumHits: [(Double, Double, Double)] = [(0.00, 130.0, 0.58), (0.15, 112.0, 0.52)]
+            for (ds, df, dg) in drumHits {
+                let dd = t - ds
+                if dd >= 0 && dd < 0.22 {
+                    let dEnv = exp(-dd * 18.0) * min(1.0, dd / 0.005)
+                    let f = df * exp(-dd * 4.5) + 38.0
+                    mix += sin(2.0 * .pi * f * dd) * dEnv * dg
+                }
+            }
+            // Ascending royal brass triad (D4 -> F#4 -> A4 + D5 resolving chord)
+            let notes: [(start: Double, dur: Double, f: Double, g: Double)] = [
+                (0.02, 0.18, 293.66, 0.34),
+                (0.14, 0.18, 369.99, 0.34),
+                (0.24, 0.52, 440.00, 0.34),
+                (0.24, 0.52, 587.33, 0.36)
+            ]
+            for n in notes {
+                let dt = t - n.start
+                if dt >= 0 && dt < n.dur {
+                    let env = min(1.0, dt / 0.022) * exp(-dt * 3.8)
+                    let brass = sin(2.0 * .pi * n.f * dt)
+                        + 0.52 * sin(4.0 * .pi * n.f * dt)
+                        + 0.26 * sin(6.0 * .pi * n.f * dt)
+                    mix += brass * env * n.g
+                }
+            }
+            return Float(tanh(mix * 1.15) * 0.82)
+        }
+
+        bufDoubleElixirGong = synthesize(duration: 0.96) { t, _ in
+            let attack = min(1.0, t / 0.008)
+            let partials: [(Double, Double, Double)] = [
+                (130.81, 0.52, 2.2),
+                (196.00, 0.36, 2.8),
+                (349.23, 0.24, 4.0),
+                (587.33, 0.18, 5.5),
+                (830.61, 0.12, 7.2)
+            ]
+            var s = 0.0
+            for (f, amp, decay) in partials {
+                s += sin(2.0 * .pi * f * t) * amp * exp(-t * decay)
+            }
+            let strike = Double.random(in: -1.0...1.0) * 0.28 * exp(-t * 36.0)
+            return Float(tanh((s + strike) * 1.25) * attack * 0.76)
+        }
+
+        bufKingWake = synthesize(duration: 0.52) { t, _ in
+            var mix = 0.0
+            // Mechanical turret lift ratchet (0..0.16s)
+            if t < 0.16 {
+                let rEnv = exp(-t * 14.0)
+                mix += sin(2.0 * .pi * (180.0 + 320.0 * t) * t) * rEnv * 0.45
+            }
+            // Commanding brass alert chord (F4 + C5 + F5)
+            let dt = t - 0.08
+            if dt >= 0 {
+                let env = min(1.0, dt / 0.02) * exp(-dt * 4.8)
+                let wakeFreqs: [Double] = [349.23, 523.25, 698.46]
+                for f in wakeFreqs {
+                    mix += (sin(2.0 * .pi * f * dt) + 0.35 * sin(4.0 * .pi * f * dt)) * env * 0.28
+                }
+            }
+            return Float(tanh(mix * 1.15) * 0.78)
+        }
+
+        bufTowerCollapsePrincess = synthesize(duration: 0.74) { t, _ in
+            let env = exp(-t * 3.6) * min(1.0, t / 0.006)
+            let fBoom = 108.0 * exp(-t * 3.8) + 30.0
+            let boom = sin(2.0 * .pi * fBoom * t) * exp(-t * 5.0) * 0.86
+            let rubble = Double.random(in: -1.0...1.0) * 0.48 * exp(-t * 6.8)
+            var horn = 0.0
+            if t > 0.06 {
+                let dt = t - 0.06
+                let hEnv = min(1.0, dt / 0.02) * exp(-dt * 4.2)
+                horn = (sin(2.0 * .pi * 523.25 * dt) + 0.4 * sin(4.0 * .pi * 523.25 * dt) + sin(2.0 * .pi * 659.25 * dt)) * 0.24 * hEnv
+            }
+            return Float(tanh((boom + rubble + horn) * 1.25) * env * 0.84)
+        }
+
+        bufTowerCollapseKing = synthesize(duration: 1.04) { t, _ in
+            let env = exp(-t * 2.4) * min(1.0, t / 0.006)
+            let f1 = 88.0 * exp(-t * 3.0) + 26.0
+            let boom1 = sin(2.0 * .pi * f1 * t) * exp(-t * 3.6) * 0.90
+            var boom2 = 0.0
+            if t > 0.12 {
+                let dt2 = t - 0.12
+                let f2 = 72.0 * exp(-dt2 * 4.0) + 22.0
+                boom2 = sin(2.0 * .pi * f2 * dt2) * exp(-dt2 * 4.2) * 0.72
+            }
+            let rubble = Double.random(in: -1.0...1.0) * 0.52 * exp(-t * 4.6)
+            var fanfare = 0.0
+            if t > 0.08 {
+                let dt3 = t - 0.08
+                let fEnv = min(1.0, dt3 / 0.025) * exp(-dt3 * 2.8)
+                let triad = sin(2.0 * .pi * 523.25 * dt3)
+                    + sin(2.0 * .pi * 659.25 * dt3)
+                    + sin(2.0 * .pi * 783.99 * dt3)
+                    + 0.45 * sin(2.0 * .pi * 1046.5 * dt3)
+                fanfare = triad * 0.22 * fEnv
+            }
+            return Float(tanh((boom1 + boom2 + rubble + fanfare) * 1.28) * env * 0.90)
+        }
+
+        let stampBaseFreqs: [Double] = [523.25, 659.25, 783.99]
+        bufCrownStamps = stampBaseFreqs.compactMap { baseFreq in
+            synthesize(duration: 0.34) { t, _ in
+                let env = exp(-t * 9.0) * min(1.0, t / 0.004)
+                let impact = sin(2.0 * .pi * (140.0 * exp(-t * 10.0) + 45.0) * t) * exp(-t * 16.0) * 0.72
+                let clang = sin(2.0 * .pi * baseFreq * t) * 0.45
+                    + sin(2.0 * .pi * (baseFreq * 1.5) * t) * 0.28
+                    + sin(2.0 * .pi * (baseFreq * 2.0) * t) * 0.18
+                return Float(tanh((impact + clang) * 1.2) * env * 0.78)
+            }
         }
 
         bufTrapPop = synthesize(duration: 0.22) { t, _ in

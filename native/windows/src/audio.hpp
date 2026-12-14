@@ -14,6 +14,20 @@ namespace qr {
 enum class SfxId : size_t {
   UiClick = 0,
   Deploy,
+  DeployHeavy,
+  DeployLight,
+  DeploySpell,
+  CardCycle,
+  CardReady,
+  ElixirFull,
+  MatchStartHorn,
+  DoubleElixirGong,
+  KingWake,
+  TowerDestroyPrincess,
+  TowerDestroyKing,
+  CrownStamp1,
+  CrownStamp2,
+  CrownStamp3,
   Hit,
   Emp,
   TowerFire,
@@ -49,6 +63,8 @@ class AudioEngine {
   // pan: -1.0 (far left) .. 0.0 (center) .. +1.0 (far right)
   void playSfx(SfxId id, float pan = 0.0f);
   void playSfxAtWorldX(SfxId id, float worldX);
+  void playDeploySfxForCard(const std::string& cardId, float worldX);
+  void playCrownStamp(int crownIndex);
   void playSplashFanfare();
   void playSplashBark();
   void stopSplashIntro();

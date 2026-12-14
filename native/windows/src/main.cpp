@@ -44,6 +44,8 @@ qr::LaunchOptions parseArgs() {
       opts.smokeBattleView = true;
     } else if (arg == L"--replay-view") {
       opts.smokeReplayView = true;
+    } else if (arg == L"--result-view") {
+      opts.smokeResultView = true;
     } else if (arg == L"--splash-stage" && i + 1 < argc) {
       opts.splashStage = qr::wideToUtf8(argv[++i]);
     }

@@ -11,6 +11,7 @@ import type {
   ProjectileSnapshot,
   Side,
   TowerRole,
+  TowerSnapshot,
   VfxEvent
 } from '../../shared/types.js';
 import {
@@ -60,6 +61,13 @@ const MAX_UNIT_INSTANCES = 140;
 const MAX_SPELL_TARGETS = 48;
 const MAX_DYING_UNITS = 40;
 const UNIT_DEATH_DURATION = 0.25;
+const MATCH_SWOOP_DURATION = 0.9;
+const TOWER_IMPACT_JOLT_DURATION = 0.08;
+const MAX_BLAST_FLASHES = 6;
+const MAX_FLYING_CROWNS = 4;
+const FLYING_CROWN_DURATION = 1.48;
+const MAX_DEPLOY_FLOATS = 12;
+const DEPLOY_FLOAT_DURATION = 0.95;
 
 function parseHexColor(color: string | undefined, fallback: number): number {
   if (!color || color[0] !== '#') return fallback;
@@ -81,6 +89,107 @@ function createGridLinesGeometry(
   for (let z = zMin; z <= zMax; z += 1) {
     verts.push(xMin, y, z, xMax, y, z);
   }
+  const geo = new THREE.BufferGeometry();
+  geo.setAttribute('position', new THREE.Float32BufferAttribute(verts, 3));
+  return geo;
+}
+
+/**
+ * Merges non-overlapping axis-aligned rectangles [x0, z0, x1, z1] into a single seamless planar mesh.
+ */
+function createRectListGeometry(
+  rects: ReadonlyArray<readonly [number, number, number, number]>,
+  y: number
+): THREE.BufferGeometry {
+  const verts: number[] = [];
+  for (let i = 0; i < rects.length; i++) {
+    const [x0, z0, x1, z1] = rects[i];
+    verts.push(
+      x0, y, z0,
+      x1, y, z0,
+      x1, y, z1,
+      x0, y, z0,
+      x1, y, z1,
+      x0, y, z1
+    );
+  }
+  const geo = new THREE.BufferGeometry();
+  geo.setAttribute('position', new THREE.Float32BufferAttribute(verts, 3));
+  return geo;
+}
+
+/**
+ * Builds an exact zero-overlap mitered inner-frame ribbon along a clockwise axis-aligned polygon
+ * in (x, z), subdividing edges so the bright crimson border drapes cleanly over arched timber bridges.
+ */
+function createDrapedPerimeterRibbonGeometry(
+  pts: ReadonlyArray<readonly [number, number]>,
+  width: number,
+  baseY: number
+): THREE.BufferGeometry {
+  const n = pts.length;
+  const normals: [number, number][] = [];
+  for (let i = 0; i < n; i++) {
+    const a = pts[i];
+    const b = pts[(i + 1) % n];
+    const dx = Math.sign(b[0] - a[0]);
+    const dz = Math.sign(b[1] - a[1]);
+    // Clockwise in (x right, z down) -> inward normal is (-dz, dx)
+    normals.push([-dz, dx]);
+  }
+  const inner: [number, number][] = [];
+  for (let i = 0; i < n; i++) {
+    const prevN = normals[(i - 1 + n) % n];
+    const currN = normals[i];
+    inner.push([
+      pts[i][0] + width * (prevN[0] + currN[0]),
+      pts[i][1] + width * (prevN[1] + currN[1])
+    ]);
+  }
+
+  const verts: number[] = [];
+  const sampleY = (x: number, z: number): number =>
+    Math.max(baseY, getTerrainHeight(x + 9, z + 16) + 0.052);
+
+  for (let i = 0; i < n; i++) {
+    const next = (i + 1) % n;
+    const oA = pts[i];
+    const oB = pts[next];
+    const iA = inner[i];
+    const iB = inner[next];
+    const edgeLen = Math.hypot(oB[0] - oA[0], oB[1] - oA[1]);
+    const steps = Math.max(1, Math.ceil(edgeLen / 0.55));
+
+    for (let s = 0; s < steps; s++) {
+      const t0 = s / steps;
+      const t1 = (s + 1) / steps;
+
+      const ox0 = oA[0] + (oB[0] - oA[0]) * t0;
+      const oz0 = oA[1] + (oB[1] - oA[1]) * t0;
+      const ox1 = oA[0] + (oB[0] - oA[0]) * t1;
+      const oz1 = oA[1] + (oB[1] - oA[1]) * t1;
+
+      const ix0 = iA[0] + (iB[0] - iA[0]) * t0;
+      const iz0 = iA[1] + (iB[1] - iA[1]) * t0;
+      const ix1 = iA[0] + (iB[0] - iA[0]) * t1;
+      const iz1 = iA[1] + (iB[1] - iA[1]) * t1;
+
+      const oy0 = sampleY(ox0, oz0);
+      const oy1 = sampleY(ox1, oz1);
+      const iy0 = sampleY(ix0, iz0);
+      const iy1 = sampleY(ix1, iz1);
+
+      verts.push(
+        ox0, oy0, oz0,
+        ox1, oy1, oz1,
+        ix1, iy1, iz1,
+        ox0, oy0, oz0,
+        ix1, iy1, iz1,
+        ix0, iy0, iz0
+      );
+    }
+  }
+
   const geo = new THREE.BufferGeometry();
   geo.setAttribute('position', new THREE.Float32BufferAttribute(verts, 3));
   return geo;
@@ -137,6 +246,71 @@ interface ProjectileEntry {
   visX: number;
   visY: number;
   visProgress: number;
+}
+
+interface LocalCallout {
+  x: number;
+  y: number;
+  text: string;
+  color: string;
+  ttl: number;
+  maxTtl: number;
+}
+
+interface DeployFloatCallout {
+  x: number;
+  y: number;
+  elevation: number;
+  name: string;
+  cost: number;
+  age: number;
+  maxAge: number;
+}
+
+interface RecentTowerCollapse {
+  x: number;
+  y: number;
+  ttl: number;
+}
+
+interface BlastFlash3D {
+  mesh: THREE.Mesh;
+  mat: THREE.MeshBasicMaterial;
+  active: boolean;
+  startScale: number;
+  endScale: number;
+  baseOpacity: number;
+  life: number;
+  maxLife: number;
+}
+
+interface FlyingCrown3D {
+  group: THREE.Group;
+  gemMat: THREE.MeshStandardMaterial;
+  active: boolean;
+  startX: number;
+  startY: number;
+  startZ: number;
+  driftX: number;
+  driftZ: number;
+  apexHeight: number;
+  baseScale: number;
+  age: number;
+  maxAge: number;
+  sparkTimer: number;
+}
+
+interface PendingTowerCascade {
+  towerId: string;
+  x: number;
+  y: number;
+  isEnemyTower: boolean;
+  delay: number;
+}
+
+interface CrimsonMaskVariant {
+  fill: THREE.Mesh;
+  border: THREE.Mesh;
 }
 
 export class ArenaRenderer3D {
@@ -199,6 +373,11 @@ export class ArenaRenderer3D {
   private vfxPool: VfxEffect3D[] = [];
   private vfxRingGeo: THREE.RingGeometry;
   private vfxSlashGeo: THREE.PlaneGeometry;
+  private blastFlashGeo: THREE.SphereGeometry;
+  private blastFlashPool: BlastFlash3D[] = [];
+  private crownGoldMat: THREE.MeshStandardMaterial;
+  private crownBrightMat: THREE.MeshStandardMaterial;
+  private flyingCrownPool: FlyingCrown3D[] = [];
   private seenVfxIds = new Set<string>();
 
   // Reusable per-frame scratch containers to prevent GC churn
@@ -215,17 +394,18 @@ export class ArenaRenderer3D {
   private tmpColor = new THREE.Color();
   private tmpHudPt = { sx: 0, sy: 0 };
 
-  // Cached 2D HUD HP bar gradients (rendered in translated bar-local coordinates)
+  // Cached 2D HUD HP bar & elixir droplet gradients (rendered in translated local coordinates)
   private hpGradTowerMine: CanvasGradient;
   private hpGradTowerEnemy: CanvasGradient;
   private hpGradUnitMine: CanvasGradient;
   private hpGradUnitEnemy: CanvasGradient;
+  private elixirDropGrad: CanvasGradient;
 
   // 3D Deploy Overlay Groups & Owned Resources
   private maskGroup = new THREE.Group();
-  private maskMainMesh: THREE.Mesh;
-  private maskLeftPocket: THREE.Mesh;
-  private maskRightPocket: THREE.Mesh;
+  private crimsonFillMat: THREE.MeshBasicMaterial;
+  private crimsonBorderMat: THREE.MeshBasicMaterial;
+  private crimsonMaskVariants: CrimsonMaskVariant[] = [];
   private deployGridGroup = new THREE.Group();
   private gridOwnHalf: THREE.LineSegments;
   private gridLeftPocket: THREE.LineSegments;
@@ -249,7 +429,20 @@ export class ArenaRenderer3D {
   private orbitTarget = new THREE.Vector3(-2.5, 1.0, 5.5);
 
   private shakeTimer = 0;
+  private shakeDuration = 0.25;
   private shakeIntensity = 0;
+  private impactJoltTimer = 0;
+  private impactJoltMag = 0;
+  private matchSwoopTimer = 0;
+  private localCallouts: LocalCallout[] = [];
+  private deployFloats: DeployFloatCallout[] = [];
+  private deployGroupScratch = new Map<
+    CardId,
+    { sumX: number; sumY: number; sumElev: number; count: number }
+  >();
+  private recentlyCollapsedTowers: RecentTowerCollapse[] = [];
+  private pendingCascades: PendingTowerCascade[] = [];
+  private latestSnapVfx: readonly VfxEvent[] = [];
   private lastFrameMs = 0;
 
   private readonly onContextLost = (e: Event): void => {
@@ -264,6 +457,95 @@ export class ArenaRenderer3D {
 
   private readonly handleTowerSmoke = (smokePos: THREE.Vector3): void => {
     this.spawnParticleBurst(smokePos, 1, PALETTE.slate, 0.35, 1.2, 0.8, -0.5);
+  };
+
+  private readonly handleUnitDropImpact = (rig: VoxelUnitRig): void => {
+    const gy = rig.groundY;
+    const isHeavy = rig.isHeavy;
+    // Soft Clash Royale landing dust ring from existing InstancedMesh particle pool
+    this.spawnDustRing(
+      rig.visX,
+      rig.visY,
+      gy,
+      isHeavy ? 14 : 8,
+      Math.max(0.28, rig.radius * 0.55),
+      isHeavy ? 2.9 : 2.0,
+      isHeavy ? 0.22 : 0.16,
+      isHeavy ? 0.46 : 0.36,
+      PALETTE.stoneTrim,
+      PALETTE.paverC
+    );
+    this.spawnVfxEffect(
+      'ring',
+      rig.visX,
+      rig.visY,
+      gy + 0.06,
+      PALETTE.stoneTrim,
+      Math.max(0.25, rig.radius * 0.48),
+      Math.max(0.9, rig.radius * (isHeavy ? 2.25 : 1.7)),
+      isHeavy ? 0.36 : 0.28,
+      isHeavy ? 0.72 : 0.54
+    );
+    if (isHeavy) {
+      // Heavy unit/building drop micro-shake (peak camera offset 0.16)
+      this.triggerShake(2.0, 0.16);
+      this.spawnVfxEffect(
+        'ring',
+        rig.visX,
+        rig.visY,
+        gy + 0.08,
+        PALETTE.paverC,
+        Math.max(0.2, rig.radius * 0.35),
+        Math.max(1.2, rig.radius * 1.6),
+        0.24,
+        0.65
+      );
+    }
+  };
+
+  private readonly handleKingTowerWake = (tower: TowerSnapshot): void => {
+    const gy = getTerrainHeight(tower.x, tower.y);
+    // Golden spark ring burst + dual expanding golden shockwaves around King Tower base
+    this.spawnSparkRing(
+      tower.x,
+      tower.y,
+      gy,
+      24,
+      1.45,
+      4.4,
+      0.24,
+      0.68,
+      PALETTE.gold,
+      PALETTE.warmLamp
+    );
+    this.spawnVfxEffect('ring', tower.x, tower.y, gy + 0.12, PALETTE.gold, 0.85, 3.6, 0.56, 0.92);
+    this.spawnVfxEffect('ring', tower.x, tower.y, gy + 0.16, 0xfef08a, 0.55, 2.65, 0.38, 0.86);
+    this.triggerShake(2.4, 0.2);
+
+    // Guarantee '国王塔苏醒!' floating callout (deduplicate against server snapshot callout)
+    let hasServerCallout = false;
+    for (let i = 0; i < this.latestSnapVfx.length; i++) {
+      const v = this.latestSnapVfx[i];
+      if (
+        v.kind === 'callout' &&
+        v.text &&
+        v.text.includes('苏醒') &&
+        Math.hypot(v.x - tower.x, v.y - tower.y) < 3.5
+      ) {
+        hasServerCallout = true;
+        break;
+      }
+    }
+    if (!hasServerCallout) {
+      this.localCallouts.push({
+        x: tower.x,
+        y: tower.y - 1.1,
+        text: '国王塔苏醒!',
+        color: '#fde047',
+        ttl: 1.5,
+        maxTtl: 1.5
+      });
+    }
   };
 
   constructor(
@@ -282,10 +564,14 @@ export class ArenaRenderer3D {
     this.maxActiveParticles =
       this.graphicsSettings.particleDensity === 'reduced' ? REDUCED_PARTICLES : MAX_PARTICLES;
 
-    this.hpGradTowerMine = this.createHpGradient(ctx, 11, true);
-    this.hpGradTowerEnemy = this.createHpGradient(ctx, 11, false);
-    this.hpGradUnitMine = this.createHpGradient(ctx, 4.5, true);
-    this.hpGradUnitEnemy = this.createHpGradient(ctx, 4.5, false);
+    this.hpGradTowerMine = this.createHpGradient(ctx, 7, true);
+    this.hpGradTowerEnemy = this.createHpGradient(ctx, 7, false);
+    this.hpGradUnitMine = this.createHpGradient(ctx, 4, true);
+    this.hpGradUnitEnemy = this.createHpGradient(ctx, 4, false);
+    this.elixirDropGrad = ctx.createLinearGradient(0, -10.5, 0, 8.5);
+    this.elixirDropGrad.addColorStop(0, '#ff98fb');
+    this.elixirDropGrad.addColorStop(0.45, '#e836ea');
+    this.elixirDropGrad.addColorStop(1, '#8e119e');
 
     this.renderer = new THREE.WebGLRenderer({
       canvas: glCanvas,
@@ -311,6 +597,52 @@ export class ArenaRenderer3D {
     this.vfxRingGeo.rotateX(-Math.PI / 2);
     this.vfxSlashGeo = new THREE.PlaneGeometry(1.15, 0.24);
     this.vfxSlashGeo.rotateX(-Math.PI / 2);
+    this.blastFlashGeo = new THREE.SphereGeometry(1, 16, 12);
+
+    // Pre-allocate additive white-orange blast flash spheres for tower collapse impact
+    for (let i = 0; i < MAX_BLAST_FLASHES; i++) {
+      const mat = new THREE.MeshBasicMaterial({
+        color: 0xfffbeb,
+        transparent: true,
+        opacity: 0.9,
+        depthWrite: false,
+        blending: THREE.AdditiveBlending
+      });
+      const mesh = new THREE.Mesh(this.blastFlashGeo, mat);
+      mesh.castShadow = false;
+      mesh.receiveShadow = false;
+      mesh.visible = false;
+      this.scene.add(mesh);
+      this.blastFlashPool.push({
+        mesh,
+        mat,
+        active: false,
+        startScale: 0.5,
+        endScale: 3.5,
+        baseOpacity: 0.9,
+        life: 0,
+        maxLife: 0.25
+      });
+    }
+
+    // Shared radiant gold materials for giant 3D spinning tower-destruction crowns
+    this.crownGoldMat = new THREE.MeshStandardMaterial({
+      color: 0xfacc15,
+      emissive: 0xd97706,
+      emissiveIntensity: 0.45,
+      roughness: 0.24,
+      metalness: 0.58
+    });
+    this.crownBrightMat = new THREE.MeshStandardMaterial({
+      color: 0xfef08a,
+      emissive: 0xf59e0b,
+      emissiveIntensity: 0.58,
+      roughness: 0.16,
+      metalness: 0.68
+    });
+    for (let i = 0; i < MAX_FLYING_CROWNS; i++) {
+      this.flyingCrownPool.push(this.createFlyingCrownSlot());
+    }
 
     // Initialize 1-Draw-Call InstancedMesh particle system
     this.particleMat = new THREE.MeshStandardMaterial({
@@ -459,39 +791,104 @@ export class ArenaRenderer3D {
     this.scene.add(this.campusMap.group);
     preloadAllCustomModels();
 
-    // Build 3D Deploy Mask planes (main red mask covers enemy half + river + bank buffer)
-    const maskMainGeo = new THREE.PlaneGeometry(18, 17.2);
-    const maskMat = new THREE.MeshBasicMaterial({
-      color: 0xff453a,
+    // Build 4 seamless Clash Royale Crimson Spawn-Restriction Overlays (exact pocket cutouts + draped #FF3B4E border)
+    const X0 = -8.92;
+    const X1 = 8.92;
+    const XM = 0;
+    const Z_TOP = -15.85;
+    const Z_POCKET = -7.0;
+    const Z_RIVER = 1.2;
+
+    this.crimsonFillMat = new THREE.MeshBasicMaterial({
+      color: 0xe12436,
       transparent: true,
-      opacity: 0.22,
+      opacity: 0.28,
       side: THREE.DoubleSide,
       depthWrite: false
     });
-    this.maskMainMesh = new THREE.Mesh(maskMainGeo, maskMat);
-    this.maskMainMesh.rotation.x = -Math.PI / 2;
-    this.maskMainMesh.position.y = 0.072;
-
-    const pocketGeo = new THREE.PlaneGeometry(8.3, 5.8);
-    const pocketMat = new THREE.MeshBasicMaterial({
-      color: 0x30d158,
+    this.crimsonBorderMat = new THREE.MeshBasicMaterial({
+      color: 0xff3b4e,
       transparent: true,
-      opacity: 0.34,
+      opacity: 0.94,
       side: THREE.DoubleSide,
       depthWrite: false
     });
-    this.maskLeftPocket = new THREE.Mesh(pocketGeo, pocketMat);
-    this.maskLeftPocket.rotation.x = -Math.PI / 2;
-    this.maskLeftPocket.position.y = 0.082;
+    this.ownedOverlayMats.push(this.crimsonFillMat, this.crimsonBorderMat);
 
-    this.maskRightPocket = new THREE.Mesh(pocketGeo, pocketMat);
-    this.maskRightPocket.rotation.x = -Math.PI / 2;
-    this.maskRightPocket.position.y = 0.082;
+    const variantSpecs: Array<{
+      rects: ReadonlyArray<readonly [number, number, number, number]>;
+      outline: ReadonlyArray<readonly [number, number]>;
+    }> = [
+      // State 0: neither enemy princess tower down (full enemy half + river)
+      {
+        rects: [[X0, Z_TOP, X1, Z_RIVER]],
+        outline: [
+          [X0, Z_TOP],
+          [X1, Z_TOP],
+          [X1, Z_RIVER],
+          [X0, Z_RIVER]
+        ]
+      },
+      // State 1: left enemy princess down (left pocket carved out -> L-shape)
+      {
+        rects: [
+          [X0, Z_TOP, X1, Z_POCKET],
+          [XM, Z_POCKET, X1, Z_RIVER]
+        ],
+        outline: [
+          [X0, Z_TOP],
+          [X1, Z_TOP],
+          [X1, Z_RIVER],
+          [XM, Z_RIVER],
+          [XM, Z_POCKET],
+          [X0, Z_POCKET]
+        ]
+      },
+      // State 2: right enemy princess down (right pocket carved out -> mirrored L-shape)
+      {
+        rects: [
+          [X0, Z_TOP, X1, Z_POCKET],
+          [X0, Z_POCKET, XM, Z_RIVER]
+        ],
+        outline: [
+          [X0, Z_TOP],
+          [X1, Z_TOP],
+          [X1, Z_POCKET],
+          [XM, Z_POCKET],
+          [XM, Z_RIVER],
+          [X0, Z_RIVER]
+        ]
+      },
+      // State 3: both enemy princess towers down (only back strip forbidden)
+      {
+        rects: [[X0, Z_TOP, X1, Z_POCKET]],
+        outline: [
+          [X0, Z_TOP],
+          [X1, Z_TOP],
+          [X1, Z_POCKET],
+          [X0, Z_POCKET]
+        ]
+      }
+    ];
 
-    this.ownedOverlayGeos.push(maskMainGeo, pocketGeo);
-    this.ownedOverlayMats.push(maskMat, pocketMat);
+    for (const spec of variantSpecs) {
+      const fillGeo = createRectListGeometry(spec.rects, 0.082);
+      const borderGeo = createDrapedPerimeterRibbonGeometry(spec.outline, 0.24, 0.102);
+      this.ownedOverlayGeos.push(fillGeo, borderGeo);
 
-    this.maskGroup.add(this.maskMainMesh, this.maskLeftPocket, this.maskRightPocket);
+      const fill = new THREE.Mesh(fillGeo, this.crimsonFillMat);
+      fill.castShadow = false;
+      fill.receiveShadow = false;
+      fill.visible = false;
+
+      const border = new THREE.Mesh(borderGeo, this.crimsonBorderMat);
+      border.castShadow = false;
+      border.receiveShadow = false;
+      border.visible = false;
+
+      this.maskGroup.add(fill, border);
+      this.crimsonMaskVariants.push({ fill, border });
+    }
     this.maskGroup.visible = false;
     this.scene.add(this.maskGroup);
 
@@ -603,13 +1000,91 @@ export class ArenaRenderer3D {
   ): CanvasGradient {
     const grad = ctx.createLinearGradient(0, 0, 0, height);
     if (isMine) {
-      grad.addColorStop(0, '#3b8ef3');
-      grad.addColorStop(1, '#1a62d6');
+      grad.addColorStop(0, '#47b8ff');
+      grad.addColorStop(0.55, '#269bff');
+      grad.addColorStop(1, '#106ce6');
     } else {
-      grad.addColorStop(0, '#eb4446');
-      grad.addColorStop(1, '#b91c24');
+      grad.addColorStop(0, '#ff5c78');
+      grad.addColorStop(0.55, '#eb3858');
+      grad.addColorStop(1, '#be1937');
     }
     return grad;
+  }
+
+  private createFlyingCrownSlot(): FlyingCrown3D {
+    const group = new THREE.Group();
+    const gemMat = new THREE.MeshStandardMaterial({
+      color: 0x269bff,
+      emissive: 0x1d4ed8,
+      emissiveIntensity: 0.48,
+      roughness: 0.25,
+      metalness: 0.2
+    });
+
+    const addPart = (
+      x: number,
+      y: number,
+      z: number,
+      sx: number,
+      sy: number,
+      sz: number,
+      mat: THREE.Material
+    ): void => {
+      const m = new THREE.Mesh(this.particleGeo, mat);
+      m.position.set(x, y, z);
+      m.scale.set(sx, sy, sz);
+      m.castShadow = false;
+      m.receiveShadow = false;
+      group.add(m);
+    };
+
+    // Thick beveled royal golden band (hollowed crown silhouette with inner velvet dome)
+    addPart(0, 0.14, 0.44, 1.24, 0.34, 0.2, this.crownGoldMat);
+    addPart(0, 0.14, -0.44, 1.24, 0.34, 0.2, this.crownGoldMat);
+    addPart(-0.54, 0.14, 0, 0.2, 0.34, 0.96, this.crownGoldMat);
+    addPart(0.54, 0.14, 0, 0.2, 0.34, 0.96, this.crownGoldMat);
+    addPart(0, -0.02, 0, 1.32, 0.12, 1.12, this.crownBrightMat);
+
+    // Plush royal team-colored inner cushion + front/back crown band jewels
+    addPart(0, 0.34, 0, 0.88, 0.36, 0.72, gemMat);
+    addPart(0, 0.56, 0, 0.58, 0.18, 0.46, gemMat);
+    addPart(0, 0.16, 0.56, 0.32, 0.2, 0.1, gemMat);
+    addPart(0, 0.16, -0.56, 0.32, 0.2, 0.1, gemMat);
+
+    // 4 corner spires + 2 tall front/back center royal spires with glistening golden pearls
+    const spires: [number, number, number, number][] = [
+      [-0.54, 0.46, 0.44, 0.22],
+      [0.54, 0.46, 0.44, 0.22],
+      [-0.54, 0.46, -0.44, 0.22],
+      [0.54, 0.46, -0.44, 0.22],
+      [0, 0.58, 0.46, 0.28],
+      [0, 0.58, -0.46, 0.28]
+    ];
+    for (const [sx, sy, sz, sw] of spires) {
+      const h = sx === 0 ? 0.56 : 0.42;
+      addPart(sx, sy, sz, sw, h, 0.2, this.crownGoldMat);
+      addPart(sx, sy + h * 0.5 + 0.08, sz, sw * 0.85, 0.18, 0.22, this.crownBrightMat);
+    }
+    // Royal top cross-orb accent
+    addPart(0, 0.76, 0, 0.22, 0.22, 0.22, this.crownBrightMat);
+
+    group.visible = false;
+    this.scene.add(group);
+    return {
+      group,
+      gemMat,
+      active: false,
+      startX: 0,
+      startY: 0,
+      startZ: 0,
+      driftX: 0,
+      driftZ: 0,
+      apexHeight: 10.0,
+      baseScale: 1.35,
+      age: 0,
+      maxAge: FLYING_CROWN_DURATION,
+      sparkTimer: 0
+    };
   }
 
   private setupLights(): void {
@@ -731,9 +1206,51 @@ export class ArenaRenderer3D {
     return { x: this.tmpHudPt.sx, y: this.tmpHudPt.sy };
   }
 
+  /**
+   * Clash Royale floating deploy callout ("Card Name" + magenta "-N" elixir droplet).
+   * Automatically triggered via centroid grouping on newly deployed units/buildings/traps/spells,
+   * and optionally callable directly without affecting existing signatures.
+   */
+  public triggerDeployFloat(
+    worldX: number,
+    worldY: number,
+    name: string,
+    cost: number,
+    elevation?: number
+  ): void {
+    // Deduplicate identical card callouts within 0.22s & 2.2 units to prevent double popups
+    for (let i = 0; i < this.deployFloats.length; i++) {
+      const f = this.deployFloats[i];
+      if (f.name === name && f.age < 0.22 && Math.hypot(f.x - worldX, f.y - worldY) < 2.2) {
+        return;
+      }
+    }
+    if (this.deployFloats.length >= MAX_DEPLOY_FLOATS) {
+      this.deployFloats.shift();
+    }
+    this.deployFloats.push({
+      x: worldX,
+      y: worldY,
+      elevation: elevation ?? getTerrainHeight(worldX, worldY) + 1.5,
+      name,
+      cost,
+      age: 0,
+      maxAge: DEPLOY_FLOAT_DURATION
+    });
+  }
+
+  /**
+   * Clash Royale opening camera pull-down swoop (0.9s easeOutCubic, non-blocking).
+   * Called by client-ui on MATCH_STARTED && !resumed.
+   */
+  public triggerMatchStartSwoop(): void {
+    this.matchSwoopTimer = MATCH_SWOOP_DURATION;
+  }
+
   public setPreviewOrbit(enabled: boolean): void {
     this.previewOrbit = enabled;
     if (enabled) {
+      this.matchSwoopTimer = 0;
       this.resetPreviewCamera();
     } else {
       this.updateCamera(0);
@@ -787,6 +1304,14 @@ export class ArenaRenderer3D {
       fx.active = false;
       fx.mesh.visible = false;
     }
+    for (const bf of this.blastFlashPool) {
+      bf.active = false;
+      bf.mesh.visible = false;
+    }
+    for (const cr of this.flyingCrownPool) {
+      cr.active = false;
+      cr.group.visible = false;
+    }
 
     this.unitAoInstanced.count = 0;
     this.unitTeamRingInstanced.count = 0;
@@ -801,8 +1326,17 @@ export class ArenaRenderer3D {
     this.trapRigs.clear();
     this.projMeshes.clear();
     this.seenVfxIds.clear();
+    this.localCallouts.length = 0;
+    this.deployFloats.length = 0;
+    this.deployGroupScratch.clear();
+    this.recentlyCollapsedTowers.length = 0;
+    this.pendingCascades.length = 0;
+    this.latestSnapVfx = [];
     this.shakeTimer = 0;
+    this.shakeDuration = 0.25;
     this.shakeIntensity = 0;
+    this.impactJoltTimer = 0;
+    this.impactJoltMag = 0;
   }
 
   /**
@@ -820,6 +1354,7 @@ export class ArenaRenderer3D {
     }
 
     this.resetMatchState();
+    this.matchSwoopTimer = 0;
 
     this.scene.remove(this.campusMap.group);
     this.campusMap.dispose();
@@ -863,6 +1398,21 @@ export class ArenaRenderer3D {
     this.vfxRingGeo.dispose();
     this.vfxSlashGeo.dispose();
 
+    for (const bf of this.blastFlashPool) {
+      this.scene.remove(bf.mesh);
+      bf.mat.dispose();
+    }
+    this.blastFlashPool.length = 0;
+    this.blastFlashGeo.dispose();
+
+    for (const cr of this.flyingCrownPool) {
+      this.scene.remove(cr.group);
+      cr.gemMat.dispose();
+    }
+    this.flyingCrownPool.length = 0;
+    this.crownGoldMat.dispose();
+    this.crownBrightMat.dispose();
+
     this.scene.remove(this.maskGroup);
     this.scene.remove(this.deployGridGroup);
     this.scene.remove(this.previewGroup);
@@ -888,8 +1438,19 @@ export class ArenaRenderer3D {
   }
 
   public triggerShake(intensity: number, duration = 0.25): void {
-    this.shakeIntensity = Math.max(this.shakeIntensity, intensity);
-    this.shakeTimer = Math.max(this.shakeTimer, duration);
+    const safeDur = Math.max(0.05, duration);
+    if (intensity >= this.shakeIntensity || this.shakeTimer <= 0) {
+      this.shakeIntensity = intensity;
+      this.shakeDuration = safeDur;
+      this.shakeTimer = Math.max(this.shakeTimer, safeDur);
+    } else {
+      this.shakeTimer = Math.max(this.shakeTimer, safeDur * 0.5);
+    }
+  }
+
+  private triggerImpactJolt(mag: number): void {
+    this.impactJoltMag = Math.max(this.impactJoltMag, mag);
+    this.impactJoltTimer = TOWER_IMPACT_JOLT_DURATION;
   }
 
   public resize(): void {
@@ -955,16 +1516,42 @@ export class ArenaRenderer3D {
       // Pull camera cleanly on narrow/portrait aspect ratios so both bottom deployable corners stay in frame
       const aspectFactor =
         this.camera.aspect < 0.7 ? 0.7 / Math.max(0.28, this.camera.aspect) : 1;
-      this.camera.position.set(0, 52.0 * aspectFactor, 38.8 * sign * aspectFactor);
-      this.camera.lookAt(0, 0, 0.45 * sign);
+      let camY = 52.0 * aspectFactor;
+      let camZ = 38.8 * sign * aspectFactor;
+      let lookZ = 0.45 * sign;
+
+      if (this.matchSwoopTimer > 0) {
+        this.matchSwoopTimer = Math.max(0, this.matchSwoopTimer - dt);
+        const progress = 1 - this.matchSwoopTimer / MATCH_SWOOP_DURATION;
+        // easeOutCubic pull-down from elevated overview into combat portrait framing
+        const remain = (1 - progress) * (1 - progress) * (1 - progress);
+        camY += 13.5 * aspectFactor * remain;
+        camZ += 8.2 * sign * aspectFactor * remain;
+        lookZ -= 2.4 * sign * remain;
+      }
+
+      this.camera.position.set(0, camY, camZ);
+      this.camera.lookAt(0, 0, lookZ);
     }
 
     if (this.shakeTimer > 0) {
       this.shakeTimer = Math.max(0, this.shakeTimer - dt);
-      const mag = this.shakeIntensity * 0.08 * (this.shakeTimer / 0.25);
-      this.camera.position.x += (Math.random() - 0.5) * mag;
-      this.camera.position.y += (Math.random() - 0.5) * mag;
+      const ratio = this.shakeTimer / Math.max(0.05, this.shakeDuration);
+      const peak = this.shakeIntensity * 0.08 * ratio;
+      this.camera.position.x += (Math.random() * 2 - 1) * peak;
+      this.camera.position.y += (Math.random() * 2 - 1) * peak;
       if (this.shakeTimer === 0) this.shakeIntensity = 0;
+    }
+
+    // 80ms crisp impact jolt on tower destruction (punch-in then elastic rebound)
+    if (this.impactJoltTimer > 0) {
+      this.impactJoltTimer = Math.max(0, this.impactJoltTimer - dt);
+      const joltPhase = 1 - this.impactJoltTimer / TOWER_IMPACT_JOLT_DURATION;
+      const punch = Math.sin(joltPhase * Math.PI);
+      const sign = this.mySide === 0 ? 1 : -1;
+      this.camera.position.y -= punch * this.impactJoltMag;
+      this.camera.position.z -= punch * this.impactJoltMag * 0.72 * sign;
+      if (this.impactJoltTimer === 0) this.impactJoltMag = 0;
     }
   }
 
@@ -992,7 +1579,7 @@ export class ArenaRenderer3D {
       this.syncTraps(snap);
       this.syncProjectiles(snap, dt, timeSec);
       this.processVfxParticles(snap);
-      this.updateDeployMask(snap, selectedCard ?? preview?.cardId ?? null);
+      this.updateDeployMask(snap, selectedCard ?? preview?.cardId ?? null, timeSec);
       this.updateDeployPreview3D(snap, preview, timeSec);
     } else {
       this.maskGroup.visible = false;
@@ -1006,6 +1593,9 @@ export class ArenaRenderer3D {
     this.updateUnitOverlayInstances(timeSec);
     this.updateParticles(dt);
     this.updateVfxEffects(dt);
+    this.updateBlastFlashes(dt);
+    this.updateFlyingCrowns(dt);
+    this.updateLocalTimers(dt);
     this.updateCamera(dt);
 
     if (!this.contextLost) {
@@ -1014,9 +1604,81 @@ export class ArenaRenderer3D {
     this.drawHudOverlay(snap, preview, timeSec);
   }
 
+  private triggerTowerCollapsePresentation(
+    wx: number,
+    wy: number,
+    isKing: boolean,
+    isEnemyTower: boolean
+  ): void {
+    const gy = getTerrainHeight(wx, wy);
+    worldToThreeInto(wx, wy, gy + 0.95, this.tmpPos);
+    this.triggerShake(isKing ? 8.5 : 5.25, isKing ? 0.55 : 0.38);
+    this.triggerImpactJolt(isKing ? 0.75 : 0.45);
+
+    // Bright white-orange radial impact flash dome (cr_gameplay_3crown.mp4 00:55 / 01:11)
+    this.spawnBlastFlash(wx, wy, gy + 1.35, 0xfffbeb, 0.55, isKing ? 4.4 : 3.2, 0.22, 0.95);
+    this.spawnBlastFlash(wx, wy, gy + 1.2, 0xff8c1a, 0.75, isKing ? 5.6 : 4.1, 0.34, 0.78);
+
+    // Launch giant spinning 3D golden crown high above the ruins
+    this.spawnFlyingCrown(wx, wy, gy + 2.0, isKing, isEnemyTower);
+
+    // Tiered gold sparks + stone rubble + rising dark smoke + dual shockwave rings
+    this.spawnParticleBurst(
+      this.tmpPos,
+      isKing ? 30 : 20,
+      PALETTE.gold,
+      isKing ? 0.38 : 0.32,
+      isKing ? 6.8 : 5.6,
+      isKing ? 1.05 : 0.9,
+      8.8
+    );
+    this.spawnParticleBurst(
+      this.tmpPos,
+      isKing ? 22 : 16,
+      PALETTE.stoneWall,
+      isKing ? 0.42 : 0.36,
+      isKing ? 6.0 : 5.0,
+      isKing ? 1.0 : 0.88,
+      10.5
+    );
+    this.spawnParticleBurst(
+      this.tmpPos,
+      isKing ? 16 : 11,
+      PALETTE.slate,
+      isKing ? 0.48 : 0.42,
+      isKing ? 2.8 : 2.3,
+      isKing ? 1.15 : 0.98,
+      -1.4
+    );
+    this.spawnVfxEffect(
+      'ring',
+      wx,
+      wy,
+      gy + 0.14,
+      PALETTE.gold,
+      0.55,
+      isKing ? 4.6 : 3.4,
+      isKing ? 0.65 : 0.52,
+      0.95
+    );
+    this.spawnVfxEffect(
+      'ring',
+      wx,
+      wy,
+      gy + 0.18,
+      0xf97316,
+      0.35,
+      isKing ? 3.6 : 2.7,
+      isKing ? 0.52 : 0.42,
+      0.88
+    );
+    this.recentlyCollapsedTowers.push({ x: wx, y: wy, ttl: 0.35 });
+  }
+
   private syncTowers(snap: GameStateSnapshot, dt: number, timeSec: number): void {
     const active = this.activeTowerIds;
     active.clear();
+    this.latestSnapVfx = snap.vfx;
     for (const t of snap.towers) {
       active.add(t.id);
       this.towerCoords.set(t.id, { x: t.x, y: t.y, role: t.role });
@@ -1028,15 +1690,32 @@ export class ArenaRenderer3D {
       }
       if (!rig.wasDestroyed && t.destroyed) {
         rig.wasDestroyed = true;
-        // Enhanced tower collapse burst (stone + sparks + rising dark smoke)
-        const gy = getTerrainHeight(t.x, t.y);
-        worldToThreeInto(t.x, t.y, gy + 0.9, this.tmpPos);
-        this.triggerShake(7.0, 0.38);
-        this.spawnParticleBurst(this.tmpPos, 14, PALETTE.stoneWall, 0.36, 5.2, 0.9);
-        this.spawnParticleBurst(this.tmpPos, 10, PALETTE.slate, 0.42, 2.2, 1.0, -1.2);
-        this.spawnVfxEffect('ring', t.x, t.y, gy + 0.14, 0xf97316, 0.4, 3.0, 0.48, 0.85);
+        const isKing = t.role === 'king';
+        const isEnemyTower = t.owner !== snap.mySide;
+        this.triggerTowerCollapsePresentation(t.x, t.y, isKing, isEnemyTower);
+
+        // When King Tower falls, cascade-collapse any surviving Princess Towers on the same side (3-crown spectacle!)
+        if (isKing) {
+          let cascadeIdx = 0;
+          for (const other of snap.towers) {
+            if (other.owner !== t.owner || other.role === 'king' || other.destroyed) continue;
+            const otherRig = this.towerRigs.get(other.id);
+            if (otherRig?.visualCollapsed) continue;
+            const alreadyQueued = this.pendingCascades.some((c) => c.towerId === other.id);
+            if (!alreadyQueued) {
+              this.pendingCascades.push({
+                towerId: other.id,
+                x: other.x,
+                y: other.y,
+                isEnemyTower,
+                delay: 0.11 + cascadeIdx * 0.08
+              });
+              cascadeIdx++;
+            }
+          }
+        }
       }
-      rig.update(t, dt, timeSec, this.handleTowerSmoke);
+      rig.update(t, dt, timeSec, this.handleTowerSmoke, this.handleKingTowerWake);
     }
     for (const [id, rig] of this.towerRigs.entries()) {
       if (!active.has(id)) {
@@ -1050,6 +1729,7 @@ export class ArenaRenderer3D {
   private syncUnits(snap: GameStateSnapshot, dt: number, timeSec: number): void {
     const active = this.activeUnitIds;
     active.clear();
+    this.deployGroupScratch.clear();
     for (const u of snap.units) {
       active.add(u.id);
       let rig = this.unitRigs.get(u.id);
@@ -1057,8 +1737,38 @@ export class ArenaRenderer3D {
         rig = new VoxelUnitRig(u, u.owner === snap.mySide);
         this.unitRigs.set(u.id, rig);
         this.scene.add(rig.group);
+
+        // Merge same-frame newly deployed playable units by cardId at centroid (excludes summoned tokens & resumed units)
+        if (u.owner === snap.mySide && u.deployTimer > 0 && u.kind in CARD_DEFS) {
+          const cardId = u.kind as CardId;
+          const elev = u.layer === 'air' ? 2.8 : getTerrainHeight(u.x, u.y) + 1.55;
+          const grp = this.deployGroupScratch.get(cardId);
+          if (grp) {
+            grp.sumX += u.x;
+            grp.sumY += u.y;
+            grp.sumElev += elev;
+            grp.count++;
+          } else {
+            this.deployGroupScratch.set(cardId, { sumX: u.x, sumY: u.y, sumElev: elev, count: 1 });
+          }
+        }
       }
-      rig.update(u, dt, timeSec);
+      rig.update(u, dt, timeSec, this.handleUnitDropImpact);
+    }
+    if (this.deployGroupScratch.size > 0) {
+      for (const [cardId, grp] of this.deployGroupScratch.entries()) {
+        const card = CARD_DEFS[cardId];
+        if (card) {
+          this.triggerDeployFloat(
+            grp.sumX / grp.count,
+            grp.sumY / grp.count,
+            card.name,
+            card.cost,
+            grp.sumElev / grp.count
+          );
+        }
+      }
+      this.deployGroupScratch.clear();
     }
     for (const [id, rig] of this.unitRigs.entries()) {
       if (!active.has(id)) {
@@ -1122,7 +1832,7 @@ export class ArenaRenderer3D {
       const wx = rig.visX - 9;
       const wz = rig.visY - 16;
       const gy = rig.groundY;
-      const scaleFactor = isDying ? rig.deathScale : rig.deployScale;
+      const scaleFactor = isDying ? rig.deathScale : rig.shadowScale;
 
       if (aoCount < MAX_UNIT_INSTANCES) {
         const aoR = rig.radius * 1.35 * scaleFactor;
@@ -1134,7 +1844,7 @@ export class ArenaRenderer3D {
       }
 
       if (!isDying && ringCount < MAX_UNIT_INSTANCES) {
-        const r = rig.radius * scaleFactor;
+        const r = rig.radius * rig.shadowScale;
         dummy.position.set(wx, gy + (rig.isAir ? 0.022 : 0.02), wz);
         dummy.rotation.set(0, 0, 0);
         dummy.scale.set(r, 1, r);
@@ -1201,6 +1911,19 @@ export class ArenaRenderer3D {
         rig = new VoxelTrapRig(tr, tr.owner === snap.mySide);
         this.trapRigs.set(tr.id, rig);
         this.scene.add(rig.group);
+
+        if (tr.owner === snap.mySide && tr.armTimer > 0) {
+          const card = CARD_DEFS[tr.cardId];
+          if (card) {
+            this.triggerDeployFloat(
+              tr.x,
+              tr.y,
+              card.name,
+              card.cost,
+              getTerrainHeight(tr.x, tr.y) + 1.05
+            );
+          }
+        }
       }
       rig.update(tr, tr.owner === snap.mySide);
     }
@@ -1225,6 +1948,18 @@ export class ArenaRenderer3D {
         entry = this.createProjectileGroup(p, p.owner === snap.mySide);
         this.projMeshes.set(p.id, entry);
         this.scene.add(entry.group);
+
+        // Spell cast float ("电磁脉冲弹 / -4") right at the player's target drop point
+        if (p.style === 'emp_pulse' && p.owner === snap.mySide && p.progress < 0.35) {
+          const card = CARD_DEFS.emp_pulse;
+          this.triggerDeployFloat(
+            p.targetX,
+            p.targetY,
+            card.name,
+            card.cost,
+            getTerrainHeight(p.targetX, p.targetY) + 1.15
+          );
+        }
       } else {
         const jump = Math.hypot(p.x - entry.visX, p.y - entry.visY);
         if (jump > 5.0) {
@@ -1440,6 +2175,172 @@ export class ArenaRenderer3D {
     }
   }
 
+  private spawnBlastFlash(
+    wx: number,
+    wy: number,
+    elevation: number,
+    color: number,
+    startScale: number,
+    endScale: number,
+    duration: number,
+    opacity: number
+  ): void {
+    let slot: BlastFlash3D | null = null;
+    let oldest: BlastFlash3D | null = null;
+    for (let i = 0; i < this.blastFlashPool.length; i++) {
+      const bf = this.blastFlashPool[i];
+      if (!bf.active) {
+        slot = bf;
+        break;
+      }
+      if (!oldest || bf.life < oldest.life) {
+        oldest = bf;
+      }
+    }
+    slot = slot ?? oldest;
+    if (!slot) return;
+    slot.active = true;
+    slot.startScale = startScale;
+    slot.endScale = endScale;
+    slot.baseOpacity = opacity;
+    slot.life = duration;
+    slot.maxLife = duration;
+    slot.mat.color.setHex(color);
+    slot.mat.opacity = opacity;
+    slot.mesh.position.set(wx - 9, elevation, wy - 16);
+    slot.mesh.scale.set(startScale, startScale * 0.72, startScale);
+    slot.mesh.visible = true;
+  }
+
+  private updateBlastFlashes(dt: number): void {
+    for (let i = 0; i < this.blastFlashPool.length; i++) {
+      const bf = this.blastFlashPool[i];
+      if (!bf.active) continue;
+      bf.life -= dt;
+      if (bf.life <= 0) {
+        bf.active = false;
+        bf.mesh.visible = false;
+        continue;
+      }
+      const t = 1 - bf.life / Math.max(0.01, bf.maxLife);
+      const easeOut = 1 - (1 - t) * (1 - t) * (1 - t);
+      const s = bf.startScale + (bf.endScale - bf.startScale) * easeOut;
+      bf.mesh.scale.set(s, s * 0.72, s);
+      // Fast brilliant impact punch, crisp fade-out
+      bf.mat.opacity = bf.baseOpacity * Math.pow(1 - t, 1.45);
+    }
+  }
+
+  private spawnFlyingCrown(
+    wx: number,
+    wy: number,
+    elevation: number,
+    isKing: boolean,
+    isEnemyTower: boolean
+  ): void {
+    let slot: FlyingCrown3D | null = null;
+    let oldest: FlyingCrown3D | null = null;
+    for (let i = 0; i < this.flyingCrownPool.length; i++) {
+      const cr = this.flyingCrownPool[i];
+      if (!cr.active) {
+        slot = cr;
+        break;
+      }
+      if (!oldest || cr.age > oldest.age) {
+        oldest = cr;
+      }
+    }
+    slot = slot ?? oldest;
+    if (!slot) return;
+
+    const sx = wx - 9;
+    const sz = wy - 16;
+    slot.active = true;
+    slot.startX = sx;
+    slot.startY = elevation;
+    slot.startZ = sz;
+    // Drift slightly toward arena center so the giant spinning crown stays prominently framed on all aspect ratios
+    slot.driftX = -sx * 0.16;
+    slot.driftZ = -sz * 0.22;
+    slot.apexHeight = isKing ? 4.8 : 4.2;
+    slot.baseScale = isKing ? 1.65 : 1.4;
+    slot.age = 0;
+    slot.maxAge = FLYING_CROWN_DURATION;
+    slot.sparkTimer = 0.03;
+
+    // Scoring team royal jewel color (sapphire blue when player takes enemy tower, crimson when enemy takes ours)
+    slot.gemMat.color.setHex(isEnemyTower ? 0x269bff : 0xeb3858);
+    slot.gemMat.emissive.setHex(isEnemyTower ? 0x1d4ed8 : 0xbe123c);
+    slot.group.position.set(sx, elevation, sz);
+    slot.group.rotation.set(0.32, 0, 0);
+    slot.group.scale.setScalar(slot.baseScale * 0.4);
+    slot.group.visible = true;
+  }
+
+  private updateFlyingCrowns(dt: number): void {
+    const sign = this.mySide === 0 ? 1 : -1;
+    for (let i = 0; i < this.flyingCrownPool.length; i++) {
+      const cr = this.flyingCrownPool[i];
+      if (!cr.active) continue;
+      cr.age += dt;
+      if (cr.age >= cr.maxAge) {
+        cr.active = false;
+        cr.group.visible = false;
+        continue;
+      }
+
+      const u = cr.age / cr.maxAge;
+      let lift = 0;
+      let scaleMult = 1.0;
+
+      if (u < 0.36) {
+        // Explosive launch upward + pop-in overshoot
+        const p = u / 0.36;
+        const easeOut = 1 - Math.pow(1 - p, 3);
+        lift = cr.apexHeight * easeOut;
+        scaleMult = p < 0.5 ? 0.42 + (p / 0.5) * 1.02 : 1.44 - ((p - 0.5) / 0.5) * 0.22;
+      } else if (u < 0.72) {
+        // Proud heroic apex hang with gentle celebratory bob
+        const p = (u - 0.36) / 0.36;
+        lift = cr.apexHeight + Math.sin(p * Math.PI * 2) * 0.32;
+        scaleMult = 1.22 + Math.sin(p * Math.PI) * 0.08;
+      } else {
+        // Swift celebratory soar-away & dissolve burst
+        const p = (u - 0.72) / 0.28;
+        const easeIn = p * p;
+        lift = cr.apexHeight + easeIn * 2.4;
+        scaleMult = Math.max(0.02, 1.22 * (1 - easeIn));
+      }
+
+      const driftFrac = Math.min(1, u * 1.35);
+      cr.group.position.set(
+        cr.startX + cr.driftX * driftFrac,
+        cr.startY + lift,
+        cr.startZ + cr.driftZ * driftFrac
+      );
+      cr.group.scale.setScalar(cr.baseScale * scaleMult);
+      cr.group.rotation.y += dt * (u < 0.4 ? 10.5 : 5.4);
+      cr.group.rotation.x = 0.34 * sign;
+      cr.group.rotation.z = Math.sin(cr.age * 10.5) * 0.22 * (1 - u * 0.65);
+
+      // Sparkling golden trail particles during ascent & apex
+      cr.sparkTimer -= dt;
+      if (cr.sparkTimer <= 0 && u < 0.85) {
+        cr.sparkTimer = 0.065;
+        this.tmpPos.copy(cr.group.position);
+        this.spawnParticleBurst(
+          this.tmpPos,
+          2,
+          Math.random() < 0.5 ? PALETTE.gold : PALETTE.warmLamp,
+          0.22,
+          1.8,
+          0.42,
+          3.2
+        );
+      }
+    }
+  }
+
   private spawnParticleBurst(
     origin: THREE.Vector3,
     count: number,
@@ -1476,6 +2377,139 @@ export class ArenaRenderer3D {
     }
   }
 
+  private spawnDustRing(
+    wx: number,
+    wy: number,
+    gy: number,
+    count: number,
+    radius: number,
+    speed: number,
+    size: number,
+    life: number,
+    colorA: number,
+    colorB: number
+  ): void {
+    const scaledCount =
+      this.graphicsSettings.particleDensity === 'reduced'
+        ? Math.max(3, Math.ceil(count * 0.5))
+        : count;
+    const baseX = wx - 9;
+    const baseZ = wy - 16;
+    for (let i = 0; i < scaledCount; i++) {
+      const slot = this.acquireParticleSlot(i % 2 === 0 ? colorA : colorB);
+      if (!slot) break;
+      const angle = (i / scaledCount) * Math.PI * 2 + (Math.random() - 0.5) * 0.35;
+      const cos = Math.cos(angle);
+      const sin = Math.sin(angle);
+      const spd = speed * (0.72 + Math.random() * 0.45);
+      slot.active = true;
+      slot.baseSize = size * (0.8 + Math.random() * 0.4);
+      slot.x = baseX + cos * radius;
+      slot.y = gy + 0.14;
+      slot.z = baseZ + sin * radius;
+      slot.rx = Math.random() * Math.PI;
+      slot.ry = Math.random() * Math.PI;
+      slot.vx = cos * spd;
+      slot.vy = 0.45 + Math.random() * 0.85;
+      slot.vz = sin * spd;
+      slot.gravity = 5.2;
+      slot.life = life * (0.82 + Math.random() * 0.32);
+      slot.maxLife = slot.life;
+      slot.vRot = (Math.random() - 0.5) * 7;
+    }
+  }
+
+  private spawnSparkRing(
+    wx: number,
+    wy: number,
+    gy: number,
+    count: number,
+    radius: number,
+    speed: number,
+    size: number,
+    life: number,
+    colorA: number,
+    colorB: number
+  ): void {
+    const scaledCount =
+      this.graphicsSettings.particleDensity === 'reduced'
+        ? Math.max(6, Math.ceil(count * 0.5))
+        : count;
+    const baseX = wx - 9;
+    const baseZ = wy - 16;
+    for (let i = 0; i < scaledCount; i++) {
+      const slot = this.acquireParticleSlot(i % 2 === 0 ? colorA : colorB);
+      if (!slot) break;
+      const angle = (i / scaledCount) * Math.PI * 2 + (Math.random() - 0.5) * 0.22;
+      const cos = Math.cos(angle);
+      const sin = Math.sin(angle);
+      const spd = speed * (0.75 + Math.random() * 0.5);
+      slot.active = true;
+      slot.baseSize = size * (0.85 + Math.random() * 0.45);
+      slot.x = baseX + cos * radius;
+      slot.y = gy + 0.45 + Math.random() * 0.35;
+      slot.z = baseZ + sin * radius;
+      slot.rx = Math.random() * Math.PI;
+      slot.ry = Math.random() * Math.PI;
+      slot.vx = cos * spd;
+      slot.vy = 2.6 + Math.random() * 2.8;
+      slot.vz = sin * spd;
+      slot.gravity = 6.5;
+      slot.life = life * (0.8 + Math.random() * 0.35);
+      slot.maxLife = slot.life;
+      slot.vRot = (Math.random() - 0.5) * 12;
+    }
+  }
+
+  private updateLocalTimers(dt: number): void {
+    let cw = 0;
+    for (let i = 0; i < this.localCallouts.length; i++) {
+      const c = this.localCallouts[i];
+      c.ttl -= dt;
+      if (c.ttl > 0) {
+        this.localCallouts[cw++] = c;
+      }
+    }
+    this.localCallouts.length = cw;
+
+    let dfw = 0;
+    for (let i = 0; i < this.deployFloats.length; i++) {
+      const f = this.deployFloats[i];
+      f.age += dt;
+      if (f.age < f.maxAge) {
+        this.deployFloats[dfw++] = f;
+      }
+    }
+    this.deployFloats.length = dfw;
+
+    let tw = 0;
+    for (let i = 0; i < this.recentlyCollapsedTowers.length; i++) {
+      const r = this.recentlyCollapsedTowers[i];
+      r.ttl -= dt;
+      if (r.ttl > 0) {
+        this.recentlyCollapsedTowers[tw++] = r;
+      }
+    }
+    this.recentlyCollapsedTowers.length = tw;
+
+    // Trigger delayed King-kill cascade explosions on surviving Princess Towers
+    let pw = 0;
+    for (let i = 0; i < this.pendingCascades.length; i++) {
+      const c = this.pendingCascades[i];
+      c.delay -= dt;
+      if (c.delay <= 0) {
+        const rig = this.towerRigs.get(c.towerId);
+        if (rig && !rig.visualCollapsed) {
+          rig.forceVisualCollapse();
+          this.triggerTowerCollapsePresentation(c.x, c.y, false, c.isEnemyTower);
+        }
+      } else {
+        this.pendingCascades[pw++] = c;
+      }
+    }
+    this.pendingCascades.length = pw;
+  }
+
   private processVfxParticles(snap: GameStateSnapshot): void {
     const active = this.activeVfxIds;
     active.clear();
@@ -1488,10 +2522,44 @@ export class ArenaRenderer3D {
       worldToThreeInto(v.x, v.y, groundY + 0.55, this.tmpPos);
 
       if (v.kind === 'crown_explosion') {
-        this.triggerShake(7.0, 0.38);
-        this.spawnParticleBurst(this.tmpPos, 20, PALETTE.gold, 0.34, 5.8, 0.92);
-        this.spawnParticleBurst(this.tmpPos, 14, PALETTE.stoneWall, 0.35, 4.6, 0.85);
-        this.spawnVfxEffect('ring', v.x, v.y, groundY + 0.09, PALETTE.gold, 0.6, v.radius ?? 3.1, 0.58, 0.92);
+        let handledByTowerCollapse = false;
+        for (let i = 0; i < this.recentlyCollapsedTowers.length; i++) {
+          const rec = this.recentlyCollapsedTowers[i];
+          if (Math.hypot(rec.x - v.x, rec.y - v.y) < 2.5) {
+            handledByTowerCollapse = true;
+            break;
+          }
+        }
+        if (handledByTowerCollapse) {
+          // syncTowers already played the tiered Princess/King collapse shake, jolt & rubble burst
+          this.spawnVfxEffect(
+            'ring',
+            v.x,
+            v.y,
+            groundY + 0.24,
+            0xfef08a,
+            0.45,
+            (v.radius ?? 3.1) * 0.9,
+            0.42,
+            0.84
+          );
+        } else {
+          this.triggerShake(5.25, 0.38);
+          this.triggerImpactJolt(0.45);
+          this.spawnParticleBurst(this.tmpPos, 20, PALETTE.gold, 0.34, 5.8, 0.92);
+          this.spawnParticleBurst(this.tmpPos, 14, PALETTE.stoneWall, 0.35, 4.6, 0.85);
+          this.spawnVfxEffect(
+            'ring',
+            v.x,
+            v.y,
+            groundY + 0.09,
+            PALETTE.gold,
+            0.6,
+            v.radius ?? 3.1,
+            0.58,
+            0.92
+          );
+        }
       } else if (v.kind === 'emp_blast') {
         const radius = v.radius ?? 3.2;
         const empColor = parseHexColor(v.color, PALETTE.purpleEmp);
@@ -1571,7 +2639,11 @@ export class ArenaRenderer3D {
     }
   }
 
-  private updateDeployMask(snap: GameStateSnapshot, selectedCard: CardId | null): void {
+  private updateDeployMask(
+    snap: GameStateSnapshot,
+    selectedCard: CardId | null,
+    timeSec: number
+  ): void {
     if (!selectedCard) {
       this.maskGroup.visible = false;
       this.deployGridGroup.visible = false;
@@ -1597,6 +2669,7 @@ export class ArenaRenderer3D {
     }
 
     this.maskGroup.visible = true;
+    this.maskGroup.scale.z = zFlip;
     const enemySide: Side = snap.mySide === 0 ? 1 : 0;
     let leftDown = false;
     let rightDown = false;
@@ -1606,15 +2679,18 @@ export class ArenaRenderer3D {
       else if (t.x > ARENA_WIDTH / 2) rightDown = true;
     }
 
-    // Red forbidden zone covers enemy half + river + bank buffer (wy in [0, 17.2] or [14.8, 32])
-    this.maskMainMesh.position.z = snap.mySide === 0 ? -7.4 : 7.4;
-    const pocketZ = snap.mySide === 0 ? -4.1 : 4.1;
-    this.maskLeftPocket.visible = leftDown;
-    this.maskLeftPocket.position.set(-4.15, 0.082, pocketZ);
-    this.maskRightPocket.visible = rightDown;
-    this.maskRightPocket.position.set(4.15, 0.082, pocketZ);
+    // Activate the exact Clash Royale crimson forbidden-zone cutout polygon (0..3)
+    const variantIdx = (leftDown ? 1 : 0) | (rightDown ? 2 : 0);
+    for (let i = 0; i < this.crimsonMaskVariants.length; i++) {
+      const active = i === variantIdx;
+      this.crimsonMaskVariants[i].fill.visible = active;
+      this.crimsonMaskVariants[i].border.visible = active;
+    }
+    // Crisp Clash Royale breathing crimson membrane + luminous #FF3B4E perimeter frame
+    this.crimsonFillMat.opacity = 0.275 + Math.sin(timeSec * 4.5) * 0.025;
+    this.crimsonBorderMat.opacity = 0.91 + Math.sin(timeSec * 6.0) * 0.07;
 
-    // 1x1 chessboard snap grid exclusively over legal deployable tiles
+    // 1x1 chessboard snap grid exclusively over legal deployable tiles (including unlocked pockets)
     this.gridFullArena.visible = false;
     this.gridOwnHalf.visible = true;
     this.gridOwnHalf.scale.z = zFlip;
@@ -1821,38 +2897,40 @@ export class ArenaRenderer3D {
     if (!snap) return;
 
     for (const tower of snap.towers) {
-      if (tower.destroyed) continue;
-
       const rig = this.towerRigs.get(tower.id);
+      if (tower.destroyed || rig?.visualCollapsed) continue;
+
       const isMine = tower.owner === snap.mySide;
       if (
         !this.projectToHud(
           tower.x,
           tower.y,
-          (tower.role === 'king' ? 3.62 : 3.55) * TOWER_VISUAL_SCALE + 0.12
+          (tower.role === 'king' ? 3.62 : 3.55) * TOWER_VISUAL_SCALE + 0.14
         )
       ) {
         continue;
       }
       const sx = this.tmpHudPt.sx;
       const sy = this.tmpHudPt.sy;
+      const isKing = tower.role === 'king';
 
       this.drawHpBar(
         ctx,
         sx,
-        sy - 4,
-        tower.role === 'king' ? 58 : 50,
-        11,
+        sy - 1,
+        isKing ? 58 : 50,
+        isKing ? 7 : 6.5,
         tower.hp,
-        rig ? rig.trailHp : tower.hp,
+        rig ? rig.drainHp : tower.hp,
         tower.maxHp,
         isMine,
-        true
+        true,
+        isKing
       );
 
-      if (tower.role === 'king' && !tower.awake) {
-        const zY = sy - 2 + Math.sin(timeSec * 3) * 2;
-        this.drawGlassPill(ctx, sx + 34, zY, 'Zzz', {
+      if (isKing && !tower.awake) {
+        const zY = sy + 2 + Math.sin(timeSec * 3) * 2;
+        this.drawGlassPill(ctx, sx + 40, zY, 'Zzz', {
           fontSize: 8.5,
           height: 13,
           padX: 5,
@@ -1895,9 +2973,9 @@ export class ArenaRenderer3D {
         sx,
         sy,
         28,
-        4.5,
+        4,
         u.hp,
-        rig ? rig.trailHp : u.hp,
+        rig ? rig.drainHp : u.hp,
         u.maxHp,
         isMine,
         false
@@ -2018,6 +3096,91 @@ export class ArenaRenderer3D {
         this.drawCallout(ctx, v);
       }
     }
+    for (let i = 0; i < this.localCallouts.length; i++) {
+      this.drawCallout(ctx, this.localCallouts[i]);
+    }
+    for (let i = 0; i < this.deployFloats.length; i++) {
+      this.drawDeployFloat(ctx, this.deployFloats[i]);
+    }
+  }
+
+  /**
+   * Clash Royale floating deploy callout: bold black-outlined white card name + glowing magenta
+   * elixir teardrop "-N" floating smoothly upward 28px and fading out over 0.95s (zero black box).
+   */
+  private drawDeployFloat(ctx: CanvasRenderingContext2D, f: DeployFloatCallout): void {
+    if (!this.projectToHud(f.x, f.y, f.elevation)) return;
+    const progress = Math.max(0, Math.min(1, f.age / Math.max(0.05, f.maxAge)));
+    const popScale =
+      progress < 0.14
+        ? 0.58 + (progress / 0.14) * 0.56
+        : progress < 0.26
+          ? 1.14 - ((progress - 0.14) / 0.12) * 0.14
+          : 1.0;
+    const riseY = Math.pow(progress, 0.72) * 28;
+    const alpha = progress < 0.62 ? 1.0 : Math.max(0, 1 - (progress - 0.62) / 0.38);
+
+    ctx.save();
+    ctx.globalAlpha = alpha;
+    ctx.translate(this.tmpHudPt.sx, this.tmpHudPt.sy - riseY);
+    ctx.scale(popScale, popScale);
+
+    // 1. Frameless Supercell bold black-outlined white Card Name (e.g. "野狗")
+    ctx.font = `800 13px ${HUD_FONT}`;
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.lineJoin = 'round';
+    ctx.miterLimit = 2;
+
+    // Subtle crisp vertical drop shadow + heavy dark outline
+    ctx.lineWidth = 3.6;
+    ctx.strokeStyle = 'rgba(10, 12, 18, 0.96)';
+    ctx.strokeText(f.name, 0, -9.5);
+    ctx.fillStyle = '#ffffff';
+    ctx.fillText(f.name, 0, -9.5);
+
+    // 2. Radiant magenta elixir teardrop icon + bold "-N" right beneath card name
+    ctx.save();
+    ctx.translate(0, 9.5);
+
+    // Soft magenta glow halo behind droplet
+    ctx.fillStyle = 'rgba(236, 58, 232, 0.32)';
+    ctx.beginPath();
+    ctx.arc(0, 0.5, 11.5, 0, Math.PI * 2);
+    ctx.fill();
+
+    // Classic Clash Royale teardrop silhouette
+    ctx.beginPath();
+    ctx.moveTo(0, -10.5);
+    ctx.bezierCurveTo(3.4, -5.2, 7.6, -1.6, 7.6, 2.6);
+    ctx.arc(0, 2.6, 7.6, 0, Math.PI, false);
+    ctx.bezierCurveTo(-7.6, -1.6, -3.4, -5.2, 0, -10.5);
+    ctx.closePath();
+
+    ctx.lineWidth = 2.6;
+    ctx.strokeStyle = 'rgba(14, 10, 22, 0.96)';
+    ctx.stroke();
+
+    ctx.fillStyle = this.elixirDropGrad;
+    ctx.fill();
+
+    // Crisp specular shine highlight on upper-left cheek of droplet
+    ctx.fillStyle = 'rgba(255, 255, 255, 0.62)';
+    ctx.beginPath();
+    ctx.ellipse(-2.6, -1.4, 1.45, 2.45, -0.35, 0, Math.PI * 2);
+    ctx.fill();
+
+    // Bold outlined "-N" elixir deduction text centered across the glowing droplet
+    const costText = `-${f.cost}`;
+    ctx.font = `800 11.5px ${HUD_FONT}`;
+    ctx.lineWidth = 2.9;
+    ctx.strokeStyle = 'rgba(10, 12, 18, 0.96)';
+    ctx.strokeText(costText, 0, 2.2);
+    ctx.fillStyle = '#ffffff';
+    ctx.fillText(costText, 0, 2.2);
+
+    ctx.restore();
+    ctx.restore();
   }
 
   private drawDeployClock(
@@ -2027,49 +3190,87 @@ export class ArenaRenderer3D {
     progress: number,
     isMine: boolean
   ): void {
-    const r = 9;
+    const r = 9.5;
     const startAngle = -Math.PI / 2;
     const endAngle = startAngle + progress * Math.PI * 2;
 
     ctx.save();
-    // Dark recessed circular clock dial
-    ctx.fillStyle = 'rgba(12, 16, 26, 0.88)';
+    // Soft glowing team-colored outer aura (cr_ref_action.png / cr_ref_battle_hud.png)
+    ctx.fillStyle = isMine ? 'rgba(38, 155, 255, 0.30)' : 'rgba(235, 56, 88, 0.30)';
     ctx.beginPath();
-    ctx.arc(cx, cy, r + 1.4, 0, Math.PI * 2);
+    ctx.arc(cx, cy, r + 4.2, 0, Math.PI * 2);
     ctx.fill();
 
-    // Glowing sweeping team-colored sector
-    ctx.fillStyle = isMine ? '#38bdf8' : '#fb7185';
+    // Miniature golden stopwatch crown/button nub at 12 o'clock
+    ctx.fillStyle = 'rgba(10, 12, 18, 0.94)';
+    ctx.beginPath();
+    ctx.roundRect(cx - 2.8, cy - r - 4.0, 5.6, 3.4, 1.4);
+    ctx.fill();
+    ctx.fillStyle = '#fde047';
+    ctx.beginPath();
+    ctx.roundRect(cx - 1.8, cy - r - 3.2, 3.6, 2.0, 0.9);
+    ctx.fill();
+
+    // Crisp dark outer rim
+    ctx.fillStyle = 'rgba(10, 12, 18, 0.95)';
+    ctx.beginPath();
+    ctx.arc(cx, cy, r + 1.8, 0, Math.PI * 2);
+    ctx.fill();
+
+    // Recessed clock face
+    ctx.fillStyle = 'rgba(20, 26, 40, 0.92)';
+    ctx.beginPath();
+    ctx.arc(cx, cy, r - 0.8, 0, Math.PI * 2);
+    ctx.fill();
+
+    // High-contrast Clash Royale sweeping team sector
+    ctx.fillStyle = isMine ? '#269bff' : '#eb3858';
     ctx.beginPath();
     ctx.moveTo(cx, cy);
-    ctx.arc(cx, cy, r - 0.8, startAngle, endAngle, false);
+    ctx.arc(cx, cy, r - 1.2, startAngle, endAngle, false);
     ctx.closePath();
     ctx.fill();
 
-    // Outer crisp rim
-    ctx.strokeStyle = 'rgba(255, 255, 255, 0.85)';
-    ctx.lineWidth = 1.4;
+    // Bright inner specular edge along the active sector
+    ctx.strokeStyle = isMine ? 'rgba(186, 230, 253, 0.85)' : 'rgba(254, 205, 211, 0.85)';
+    ctx.lineWidth = 1;
+    ctx.beginPath();
+    ctx.arc(cx, cy, r - 1.8, startAngle, endAngle, false);
+    ctx.stroke();
+
+    // Metallic golden circular bezel ring
+    ctx.strokeStyle = '#eab308';
+    ctx.lineWidth = 2.1;
     ctx.beginPath();
     ctx.arc(cx, cy, r, 0, Math.PI * 2);
     ctx.stroke();
 
-    // Sweeping white clock hand + center dot
+    ctx.strokeStyle = 'rgba(254, 240, 138, 0.92)';
+    ctx.lineWidth = 0.85;
+    ctx.beginPath();
+    ctx.arc(cx, cy, r + 0.25, -Math.PI * 0.85, -Math.PI * 0.15, false);
+    ctx.stroke();
+
+    // Sweeping crisp white clock hand + glowing center pin
     ctx.strokeStyle = '#ffffff';
-    ctx.lineWidth = 1.6;
+    ctx.lineWidth = 1.65;
     ctx.lineCap = 'round';
     ctx.beginPath();
     ctx.moveTo(cx, cy);
-    ctx.lineTo(cx + Math.cos(endAngle) * (r - 2), cy + Math.sin(endAngle) * (r - 2));
+    ctx.lineTo(cx + Math.cos(endAngle) * (r - 2.4), cy + Math.sin(endAngle) * (r - 2.4));
     ctx.stroke();
 
     ctx.fillStyle = '#ffffff';
     ctx.beginPath();
-    ctx.arc(cx, cy, 1.6, 0, Math.PI * 2);
+    ctx.arc(cx, cy, 1.75, 0, Math.PI * 2);
     ctx.fill();
     ctx.restore();
   }
 
-  private drawCallout(ctx: CanvasRenderingContext2D, v: VfxEvent): void {
+  private drawCallout(
+    ctx: CanvasRenderingContext2D,
+    v: { x: number; y: number; text?: string; color?: string; ttl: number; maxTtl: number }
+  ): void {
     if (!this.projectToHud(v.x, v.y, 1.9)) return;
     const progress = 1 - Math.max(0, v.ttl / Math.max(0.05, v.maxTtl));
     const popScale =
@@ -2101,6 +3302,60 @@ export class ArenaRenderer3D {
     ctx.restore();
   }
 
+  /**
+   * Compact golden-rimmed team crown crest anchored to the left edge of Clash Royale tower HP bars.
+   */
+  private drawTowerCrownBadge(
+    ctx: CanvasRenderingContext2D,
+    cx: number,
+    cy: number,
+    isMine: boolean,
+    isKing: boolean
+  ): void {
+    const w = isKing ? 14 : 12.5;
+    const h = isKing ? 11.5 : 10.5;
+    const hw = w / 2;
+    const hh = h / 2;
+
+    ctx.save();
+    ctx.translate(cx, cy);
+
+    // Build iconic 3-peak royal crown silhouette path
+    ctx.beginPath();
+    ctx.moveTo(-hw + 1.2, hh);
+    ctx.lineTo(-hw, -hh * 0.45);
+    ctx.lineTo(-hw * 0.36, hh * 0.08);
+    ctx.lineTo(0, -hh);
+    ctx.lineTo(hw * 0.36, hh * 0.08);
+    ctx.lineTo(hw, -hh * 0.45);
+    ctx.lineTo(hw - 1.2, hh);
+    ctx.closePath();
+
+    // Bold dark outline for instant legibility over bright tiles
+    ctx.lineJoin = 'round';
+    ctx.lineWidth = 2.6;
+    ctx.strokeStyle = 'rgba(10, 12, 18, 0.96)';
+    ctx.stroke();
+
+    // Rich metallic gold fill
+    ctx.fillStyle = '#facc15';
+    ctx.fill();
+
+    // Top bright golden highlight rim
+    ctx.strokeStyle = '#fef08a';
+    ctx.lineWidth = 0.85;
+    ctx.stroke();
+
+    // Vibrant team-colored royal gem band across crown base
+    ctx.fillStyle = isMine ? '#269bff' : '#eb3858';
+    ctx.fillRect(-hw + 1.8, hh - 3.2, w - 3.6, 2.3);
+
+    // Center micro jewel dot
+    ctx.fillStyle = '#ffffff';
+    ctx.fillRect(-0.9, hh - 2.9, 1.8, 1.5);
+    ctx.restore();
+  }
+
   private drawHpBar(
     ctx: CanvasRenderingContext2D,
     cx: number,
@@ -2111,39 +3366,40 @@ export class ArenaRenderer3D {
     trailHp: number,
     maxHp: number,
     isMine: boolean,
-    showNumber: boolean
+    showNumber: boolean,
+    isKing = false
   ): void {
     const ratio = Math.max(0, Math.min(1, hp / Math.max(1, maxHp)));
     const trailRatio = Math.max(ratio, Math.min(1, trailHp / Math.max(1, maxHp)));
-    const x = cx - width / 2;
-    const r = showNumber ? 3 : 2;
+    // Slight rightward offset on towers so bar + left crown badge center harmoniously above rooftop
+    const x = cx - width / 2 + (showNumber ? 3 : 1);
+    const r = showNumber ? 2.5 : 1.5;
 
     ctx.save();
     ctx.translate(x, y);
 
-    // Recessed architectural dark bezel
-    ctx.fillStyle = 'rgba(12, 14, 18, 0.92)';
+    // Crisp dark outer frame
+    ctx.fillStyle = 'rgba(10, 12, 18, 0.94)';
     ctx.beginPath();
     ctx.roundRect(-1.5, -1.5, width + 3, height + 3, r + 1);
     ctx.fill();
 
-    ctx.strokeStyle = 'rgba(255, 255, 255, 0.14)';
-    ctx.lineWidth = 0.6;
-    ctx.stroke();
-
-    // Deep empty bar trough
-    ctx.fillStyle = 'rgba(22, 24, 30, 0.95)';
+    // Deep recessed empty bar trough
+    ctx.fillStyle = 'rgba(18, 22, 32, 0.96)';
     ctx.beginPath();
     ctx.roundRect(0, 0, width, height, r);
     ctx.fill();
 
+    // Razor-sharp pure white 120ms damage drain chunk (drainHp)
     if (trailRatio > ratio) {
-      ctx.fillStyle = 'rgba(255, 244, 214, 0.9)';
+      const drainW = Math.max(2, width * trailRatio);
+      ctx.fillStyle = '#ffffff';
       ctx.beginPath();
-      ctx.roundRect(0, 0, width * trailRatio, height, r);
+      ctx.roundRect(0, 0, drainW, height, r);
       ctx.fill();
     }
 
+    // Vibrant Clash Royale sky-blue / rose-crimson fill + crisp glossy top highlight
     if (ratio > 0) {
       const fillW = Math.max(2, width * ratio);
       ctx.fillStyle = showNumber
@@ -2157,20 +3413,43 @@ export class ArenaRenderer3D {
       ctx.roundRect(0, 0, fillW, height, r);
       ctx.fill();
 
-      // Delicate 1px specular top edge
-      ctx.fillStyle = 'rgba(255, 255, 255, 0.22)';
-      ctx.fillRect(0.5, 0, Math.max(0, fillW - 1), 1);
+      ctx.fillStyle = 'rgba(255, 255, 255, 0.42)';
+      ctx.fillRect(0.6, 0.4, Math.max(0, fillW - 1.2), showNumber ? 1.8 : 1.15);
     }
 
     if (showNumber) {
-      ctx.font = `700 9.5px ${HUD_FONT}`;
+      // Left-anchored golden-rimmed team crown badge (cr_ref_start.png / cr_ref_action.png)
+      this.drawTowerCrownBadge(ctx, -2.5, height / 2 - 0.5, isMine, isKing);
+
+      // Bold white black-outlined HP figure floating cleanly RIGHT ABOVE the sleek bar
+      const hpText = String(Math.max(0, Math.round(hp)));
+      ctx.font = `800 ${isKing ? 11 : 10.5}px ${HUD_FONT}`;
       ctx.textAlign = 'center';
-      ctx.textBaseline = 'middle';
-      ctx.shadowColor = 'rgba(0, 0, 0, 0.72)';
-      ctx.shadowBlur = 2;
-      ctx.shadowOffsetY = 1;
+      ctx.textBaseline = 'bottom';
+      ctx.lineJoin = 'round';
+      ctx.miterLimit = 2;
+      ctx.lineWidth = 3.0;
+      ctx.strokeStyle = 'rgba(10, 12, 18, 0.96)';
+      ctx.strokeText(hpText, width / 2 + 1, -2.2);
       ctx.fillStyle = '#ffffff';
-      ctx.fillText(String(Math.max(0, Math.round(hp))), width / 2, height / 2 + 0.5);
+      ctx.fillText(hpText, width / 2 + 1, -2.2);
+    } else {
+      // Crisp left-edge mini team-colored crest tab on sleek unit HP bars (cr_ref_action.png)
+      const tabW = 5.2;
+      const tabH = height + 2.4;
+      const tabX = -4.2;
+      const tabY = -1.2;
+      ctx.fillStyle = 'rgba(10, 12, 18, 0.96)';
+      ctx.beginPath();
+      ctx.roundRect(tabX - 0.8, tabY - 0.8, tabW + 1.6, tabH + 1.6, 1.8);
+      ctx.fill();
+      ctx.fillStyle = isMine ? '#269bff' : '#eb3858';
+      ctx.beginPath();
+      ctx.roundRect(tabX, tabY, tabW, tabH, 1.2);
+      ctx.fill();
+      ctx.strokeStyle = 'rgba(254, 240, 138, 0.82)';
+      ctx.lineWidth = 0.7;
+      ctx.stroke();
     }
 
     ctx.restore();

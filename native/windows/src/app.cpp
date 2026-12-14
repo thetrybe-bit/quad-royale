@@ -36,9 +36,9 @@ LRESULT CALLBACK wndProcThunk(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam)
 
 GameStateSnapshot makeSmokeBattleSnapshot() {
   GameStateSnapshot s = makeLobbyShowcaseSnapshot();
-  s.timeRemaining = 178.0f;  // 02:58 for 1:1 visual parity check against stageA_battle_cr.png
-  s.doubleElixir = false;
-  s.elixir = 3.4f;  // Exercise CR elixir pour curtain on 4-cost emp_pulse!
+  s.timeRemaining = 58.0f;   // 0:58 Double Elixir showcase!
+  s.doubleElixir = true;
+  s.elixir = 3.5f;           // 2/3-cost cards full color, 4-cost emp_pulse grayscale + rising liquid curtain, rich magenta 2x bar!
   s.crowns[0] = 0;
   s.crowns[1] = 0;
   s.towers[0].awake = false;
@@ -48,6 +48,10 @@ GameStateSnapshot makeSmokeBattleSnapshot() {
   s.towers[1].hasTarget = true;
   s.towers[1].targetX = 4.0f;
   s.towers[1].targetY = 16.0f;
+  // Enemy King awakened + Enemy Princess Tower damaged to demonstrate slender CR HP bar + White Damage Drain!
+  s.towers[3].awake = true;
+  s.towers[3].hp = 2960.0f;
+  s.towers[5].hp = 1220.0f;  // Red left princess (draining from 1850 -> crisp white damage block!)
 
   UnitSnapshot dog;
   dog.id = "u_buyi_dog"; dog.owner = 0; dog.kind = "buyi_wild_dog"; dog.name = "布依野狗";
@@ -57,14 +61,14 @@ GameStateSnapshot makeSmokeBattleSnapshot() {
 
   UnitSnapshot jug = dog;
   jug.id = "u_jug"; jug.owner = 0; jug.kind = "pe_juggernaut"; jug.name = "体院重装生";
-  jug.x = 14.0f; jug.y = 16.3f; jug.hp = 1620; jug.maxHp = 1950; jug.radius = 0.68f; jug.charging = false;
+  jug.x = 14.0f; jug.y = 16.3f; jug.hp = 1320; jug.maxHp = 1950; jug.radius = 0.68f; jug.charging = false;
   s.units.push_back(jug);
 
-  // Add second pe_juggernaut & extra wild dogs to demonstrate GPU instanced batching!
+  // Add extra wild dogs to demonstrate GPU instanced batching + CR deploy clock!
   UnitSnapshot wd1 = dog;
   wd1.id = "u_wd1"; wd1.owner = 0; wd1.kind = "wild_dog"; wd1.name = "野狗";
   wd1.x = 6.4f; wd1.y = 20.4f; wd1.hp = 260; wd1.maxHp = 260; wd1.charging = false;
-  wd1.deployTimer = 0.45f; wd1.maxDeployTime = 0.7f;  // Exercise CR deploy clock!
+  wd1.deployTimer = 0.45f; wd1.maxDeployTime = 0.7f;
   s.units.push_back(wd1);
 
   UnitSnapshot wd2 = wd1;
@@ -73,7 +77,7 @@ GameStateSnapshot makeSmokeBattleSnapshot() {
 
   UnitSnapshot disco = dog;
   disco.id = "u_disco"; disco.owner = 1; disco.kind = "disco_zombie"; disco.name = "舞王僵尸";
-  disco.x = 5.2f; disco.y = 12.2f; disco.hp = 780; disco.maxHp = 920; disco.radius = 0.62f; disco.facing = 1.57f; disco.charging = false;
+  disco.x = 5.2f; disco.y = 12.2f; disco.hp = 520; disco.maxHp = 920; disco.radius = 0.62f; disco.facing = 1.57f; disco.charging = false;
   s.units.push_back(disco);
 
   UnitSnapshot drone = dog;
@@ -127,6 +131,8 @@ bool App::init(HINSTANCE hInstance, const LaunchOptions& opts, std::string* outE
   ui_.serverInput = settings_.serverAddress;
   ui_.infiniteElixirPref = false;  // Strictly default OFF
   ui_.botDifficulty = settings_.botDifficulty;
+  ui_.trayTheme = settings_.trayTheme;
+  sanitizeTrayTheme(ui_.trayTheme);
   ui_.muted = settings_.muted;
   ui_.deck = settings_.deck;
   ui_.graphics = settings_.graphics;
@@ -222,6 +228,7 @@ void App::persistSettings() {
   settings_.serverAddress = ui_.serverInput;
   if (ui_.deck.size() == 8) settings_.deck = ui_.deck;
   settings_.botDifficulty = ui_.botDifficulty;
+  settings_.trayTheme = ui_.trayTheme;
   settings_.muted = ui_.muted;
   settings_.graphics = ui_.graphics;
   settings_.record = ui_.record;
@@ -328,15 +335,38 @@ void App::resetBattleVisualFeedback() {
   renderer_.resetMatchVisuals();
   prevTowerAtk_.clear();
   prevTowerDestroyed_.clear();
+  prevTowerAwake_.clear();
   playedVfxIds_.clear();
+  hasSeenInitialSnapshot_ = false;
+  knownUnitIds_.clear();
+  knownTrapIds_.clear();
+  knownProjIds_.clear();
   prevCardAffordable_ = {false, false, false, false};
+  prevHandIds_ = {"", "", "", ""};
   ui_.cardReadyFlash = {0, 0, 0, 0};
+  ui_.cardCycleSlide = {0, 0, 0, 0};
+  ui_.cardDealDelay = {0, 0, 0, 0};
   ui_.flyingCrowns.clear();
+  ui_.localCallouts.clear();
+  ui_.deployFloats.clear();
   ui_.myCrownBounce = 0.0f;
   ui_.enemyCrownBounce = 0.0f;
   ui_.countdownPop = 0.0f;
   ui_.lastCountdownSec = -1;
+  ui_.elixirPipFlash = 0.0f;
+  ui_.lastElixirInt = 0;
+  ui_.vsBannerTimer = 0.0f;
+  ui_.centerBannerKind = CenterBannerKind::None;
+  ui_.centerBannerTimer = 0.0f;
+  ui_.crownRowTimer = 0.0f;
+  ui_.crownRowCount = 0;
+  ui_.matchOverIntroTimer = 0.0f;
   prevCrownsTotal_ = 0;
+  prevElixirInt_ = 0;
+  elixirFullSfxPlayed_ = false;
+  prevDoubleElixir_ = false;
+  thirtySecAnnounced_ = false;
+  endingSoonAnnounced_ = false;
   overtimeBgmSwitched_ = false;
 }
 
@@ -368,7 +398,7 @@ void App::handleResize(uint32_t w, uint32_t h) {
 }
 
 void App::processSnapshotFeedback(const GameStateSnapshot& snap) {
-  // 1. Tower fire SFX (King vs Princess pitch + stereo pan) & flying crown on destruction
+  // 1. Tower fire SFX, King Wakeup celebration & tiered Tower Destruction punch + flying crown
   for (const auto& t : snap.towers) {
     float prevAtk = prevTowerAtk_[t.id];
     if (t.attackAnim > 0.14f && prevAtk <= 0.14f) {
@@ -376,11 +406,30 @@ void App::processSnapshotFeedback(const GameStateSnapshot& snap) {
     }
     prevTowerAtk_[t.id] = t.attackAnim;
 
+    // King Tower Wakeup: horn + "国王塔苏醒!" callout above King Tower!
+    auto itA = prevTowerAwake_.find(t.id);
+    if (t.role == "king" && itA != prevTowerAwake_.end() && !itA->second && t.awake && !t.destroyed) {
+      audio_.playSfxAtWorldX(SfxId::KingWake, t.x);
+      ui_.localCallouts.push_back({t.x, t.y, 1.45f, 1.45f, "国王塔苏醒!", 0xfde047});
+    }
+    prevTowerAwake_[t.id] = t.awake;
+
+    // Tower Collapse: tiered Princess (0.42) vs King (0.68) shake + explosion SFX + flying crown + midfield 3-crown row!
     auto itD = prevTowerDestroyed_.find(t.id);
     if (itD != prevTowerDestroyed_.end() && !itD->second && t.destroyed) {
+      bool isKing = (t.role == "king");
+      renderer_.triggerTowerDestroyedVfx(t.x, t.y, isKing);
+      audio_.playSfxAtWorldX(isKing ? SfxId::TowerDestroyKing : SfxId::TowerDestroyPrincess, t.x);
       auto sp = renderer_.getTowerScreenPos(t.id);
       bool forMine = (t.owner != snap.mySide);
       ui_.flyingCrowns.push_back({sp.x, sp.y, forMine, 0.0f});
+      // Midfield 3-Crown Progress Row on Scorer's Half (cr_gameplay_3crown.mp4 00:56 & 01:12!)
+      int scorerSide = forMine ? snap.mySide : (1 - snap.mySide);
+      int nextCrowns = std::clamp(std::max(snap.crowns[scorerSide], isKing ? 3 : 1), 1, 3);
+      ui_.crownRowForMine = forMine;
+      ui_.crownRowCount = nextCrowns;
+      ui_.crownRowName = forMine ? "校园战术家" : (ui_.vsOpponentLabel.empty() ? "对手" : ui_.vsOpponentLabel);
+      ui_.crownRowTimer = 1.50f;
     }
     prevTowerDestroyed_[t.id] = t.destroyed;
   }
@@ -392,10 +441,39 @@ void App::processSnapshotFeedback(const GameStateSnapshot& snap) {
   }
   prevCrownsTotal_ = totalCrowns;
 
-  // 3. Overtime BGM tempo/track switch
+  // 3. Borderless 60s Double Elixir (metallic gong), 30s Warning & Overtime Sudden Death!
+  if (snap.doubleElixir && !prevDoubleElixir_ && snap.tick > 2) {
+    audio_.playSfx(SfxId::DoubleElixirGong);
+    if (ui_.screen == ScreenMode::Battle && snap.phase != "overtime") {
+      ui_.centerBannerKind = CenterBannerKind::SixtySec;
+      ui_.centerBannerTimer = 2.20f;
+    }
+  }
+  prevDoubleElixir_ = snap.doubleElixir;
+
+  if (ui_.screen == ScreenMode::Battle && snap.phase == "playing" &&
+      snap.timeRemaining > 26.0f && snap.timeRemaining <= 30.0f && !thirtySecAnnounced_) {
+    thirtySecAnnounced_ = true;
+    ui_.centerBannerKind = CenterBannerKind::ThirtySec;
+    ui_.centerBannerTimer = 1.15f;
+  }
+
+  if (ui_.screen == ScreenMode::Battle && snap.phase != "ended" &&
+      snap.timeRemaining > 10.2f && snap.timeRemaining <= 12.2f && !endingSoonAnnounced_) {
+    endingSoonAnnounced_ = true;
+    ui_.centerBannerKind = CenterBannerKind::EndingSoon;
+    ui_.centerBannerTimer = 1.65f;
+  }
+
   if (snap.phase == "overtime" && !overtimeBgmSwitched_) {
     overtimeBgmSwitched_ = true;
+    endingSoonAnnounced_ = false;  // Allow Overtime's final 12s to announce "比赛即将结束..." too!
     audio_.setBgm(BgmMode::Overtime);
+    audio_.playSfx(SfxId::DoubleElixirGong);
+    if (ui_.screen == ScreenMode::Battle) {
+      ui_.centerBannerKind = CenterBannerKind::SuddenDeath;
+      ui_.centerBannerTimer = 2.00f;
+    }
   }
 
   // 4. Last 10 seconds countdown tick
@@ -410,19 +488,51 @@ void App::processSnapshotFeedback(const GameStateSnapshot& snap) {
     ui_.lastCountdownSec = -1;
   }
 
-  // 5. Hand card elixir ready pop flash (live battle only, not 3D replay)
+  // 5. Hand card elixir ready flash, card cycle slide-in & integer elixir pip flash / 10-elixir full chime
   if (ui_.screen == ScreenMode::Battle) {
+    if (!snap.infiniteElixir) {
+      int curElxInt = std::clamp(static_cast<int>(std::floor(snap.elixir + 0.001f)), 0, 10);
+      if (curElxInt > prevElixirInt_ && snap.tick > 1) {
+        ui_.elixirPipFlash = 1.0f;
+        ui_.lastElixirInt = curElxInt;
+        if (curElxInt >= 10 && !elixirFullSfxPlayed_) {
+          elixirFullSfxPlayed_ = true;
+          audio_.playSfx(SfxId::ElixirFull);
+        }
+      }
+      if (snap.elixir < 9.5f) {
+        elixirFullSfxPlayed_ = false;
+      }
+      prevElixirInt_ = curElxInt;
+    }
+
+    bool anyCycled = false;
+    bool anyBecameReady = false;
     for (int i = 0; i < 4; ++i) {
+      const size_t si = static_cast<size_t>(i);
+      std::string cid = (si < snap.hand.size()) ? snap.hand[si] : "";
+      if (!cid.empty() && !prevHandIds_[si].empty() && cid != prevHandIds_[si] && snap.tick > 1) {
+        ui_.cardCycleSlide[si] = 1.0f;
+        anyCycled = true;
+      }
+      prevHandIds_[si] = cid;
+
       bool affordable = false;
-      if (static_cast<size_t>(i) < snap.hand.size()) {
-        if (const CardDef* c = findCard(snap.hand[static_cast<size_t>(i)])) {
+      if (!cid.empty()) {
+        if (const CardDef* c = findCard(cid)) {
           affordable = snap.infiniteElixir || (snap.elixir + 0.001f >= static_cast<float>(c->cost));
         }
       }
-      if (affordable && !prevCardAffordable_[static_cast<size_t>(i)] && snap.tick > 1) {
-        ui_.cardReadyFlash[static_cast<size_t>(i)] = 1.0f;
+      if (affordable && !prevCardAffordable_[si] && snap.tick > 1) {
+        ui_.cardReadyFlash[si] = 1.0f;
+        anyBecameReady = true;
       }
-      prevCardAffordable_[static_cast<size_t>(i)] = affordable;
+      prevCardAffordable_[si] = affordable;
+    }
+    if (anyCycled) {
+      audio_.playSfx(SfxId::CardCycle);
+    } else if (anyBecameReady) {
+      audio_.playSfx(SfxId::CardReady);
     }
   }
 
@@ -435,6 +545,72 @@ void App::processSnapshotFeedback(const GameStateSnapshot& snap) {
     else if (v.kind == "bite_slash") audio_.playSfxAtWorldX(SfxId::Hit, v.x);
   }
   if (playedVfxIds_.size() > 600) playedVfxIds_.clear();
+
+  // 7. Authentic CR Deploy Float ("Card Name + Glowing Purple -N") — grouped by cardId centroid, zero spam!
+  {
+    std::unordered_set<std::string> curUnits, curTraps, curProjs;
+    curUnits.reserve(snap.units.size());
+    curTraps.reserve(snap.traps.size());
+    curProjs.reserve(snap.projectiles.size());
+
+    struct GroupAccum {
+      float sumX = 0.0f;
+      float sumY = 0.0f;
+      float maxElev = 1.55f;
+      int count = 0;
+    };
+    std::unordered_map<std::string, GroupAccum> newFriendlyGroups;
+
+    for (const auto& u : snap.units) {
+      curUnits.insert(u.id);
+      if (hasSeenInitialSnapshot_ && ui_.screen == ScreenMode::Battle &&
+          u.owner == snap.mySide && !knownUnitIds_.count(u.id) && u.deployTimer > 0.01f &&
+          u.kind != "weak_wild_dog" && u.kind != "buyi_wild_dog") {
+        if (findCard(u.kind) != nullptr) {
+          auto& g = newFriendlyGroups[u.kind];
+          g.sumX += u.x;
+          g.sumY += u.y;
+          float e = (u.kind == "club_drone") ? 2.75f : ((u.kind == "buyi_kennel" || u.kind == "campus_tesla") ? 2.30f : 1.75f);
+          g.maxElev = std::max(g.maxElev, e);
+          ++g.count;
+        }
+      }
+    }
+    for (const auto& [cid, acc] : newFriendlyGroups) {
+      if (acc.count <= 0) continue;
+      if (const CardDef* card = findCard(cid)) {
+        ui_.deployFloats.push_back({acc.sumX / static_cast<float>(acc.count),
+                                    acc.sumY / static_cast<float>(acc.count),
+                                    acc.maxElev, 0.0f, 0.95f, card->name, card->cost});
+      }
+    }
+
+    for (const auto& tr : snap.traps) {
+      curTraps.insert(tr.id);
+      if (hasSeenInitialSnapshot_ && ui_.screen == ScreenMode::Battle &&
+          tr.owner == snap.mySide && !knownTrapIds_.count(tr.id)) {
+        if (const CardDef* card = findCard("hidden_spikes")) {
+          ui_.deployFloats.push_back({tr.x, tr.y, 0.90f, 0.0f, 0.95f, card->name, card->cost});
+        }
+      }
+    }
+
+    for (const auto& p : snap.projectiles) {
+      curProjs.insert(p.id);
+      if (hasSeenInitialSnapshot_ && ui_.screen == ScreenMode::Battle &&
+          p.owner == snap.mySide && !knownProjIds_.count(p.id) &&
+          p.style == "emp_pulse" && p.progress < 0.40f) {
+        if (const CardDef* card = findCard("emp_pulse")) {
+          ui_.deployFloats.push_back({p.targetX, p.targetY, 1.45f, 0.0f, 0.95f, card->name, card->cost});
+        }
+      }
+    }
+
+    knownUnitIds_ = std::move(curUnits);
+    knownTrapIds_ = std::move(curTraps);
+    knownProjIds_ = std::move(curProjs);
+    hasSeenInitialSnapshot_ = true;
+  }
 }
 
 void App::processNetworkEvents() {
@@ -518,7 +694,21 @@ void App::processNetworkEvents() {
         ui_.preview.active = false;
         ui_.screen = ScreenMode::Battle;
         audio_.setBgm(BgmMode::Battle);
-        showToast(ev.mode == "bot" ? "人机对局开始！" : "PVP 对战开始！", 2.0f);
+        if (!ev.resumed) {
+          // Non-blocking 3-stage Clash Royale Opening Ceremony (1.68s) + 0.9s swoop + staggered 0.06s card deal!
+          renderer_.triggerMatchStartSwoop();
+          ui_.vsBannerTimer = 1.68f;
+          ui_.cardDealDelay = {0.96f, 1.02f, 1.08f, 1.14f};
+          if (ev.mode == "bot") {
+            const char* diffCn = (ui_.botDifficulty == "easy") ? "简单" : (ui_.botDifficulty == "hard" ? "困难" : "普通");
+            ui_.vsOpponentLabel = std::string("校园 AI · ") + diffCn;
+          } else {
+            ui_.vsOpponentLabel = "联机对手";
+          }
+          audio_.playSfx(SfxId::MatchStartHorn);
+        } else {
+          showToast("已恢复战局连接", 1.8f);
+        }
         break;
       case ServerEventType::StateSnapshot:
         if (ui_.screen == ScreenMode::Replay && awaitingReplayKeyframe_ && ev.snapshot.mySide != ui_.replayViewSide) {
@@ -582,6 +772,9 @@ void App::processNetworkEvents() {
         ui_.resultCrowns[1] = ev.crowns[1];
         ui_.resultReason = ev.message;
         ui_.resultMySide = hasLiveSnap_ ? liveSnap_.mySide : currentMySide_;
+        ui_.matchOverIntroTimer = 0.65f;  // Brief crisp "比赛结束!" punch before unfolding twin ribbons!
+        ui_.resultElapsed = 0.0f;
+        ui_.resultCrownsStamped = 0;
         ui_.selectedSlot = -1;
         ui_.draggingCard = false;
         ui_.preview.active = false;
@@ -591,14 +784,18 @@ void App::processNetworkEvents() {
           bool win = (!isDraw && ev.winner == std::to_string(ui_.resultMySide));
           int myCrowns = ev.crowns[ui_.resultMySide == 0 ? 0 : 1];
           ui_.record.totalCrowns += std::max(0, myCrowns);
+          int oldTrophies = ui_.record.trophies;
           if (isDraw) {
             ui_.record.draws++;
+            ui_.resultTrophyDelta = 0;
           } else if (win) {
             ui_.record.wins++;
-            ui_.record.trophies += 28 + myCrowns * 2;
+            ui_.record.trophies += 30;
+            ui_.resultTrophyDelta = ui_.record.trophies - oldTrophies;
           } else {
             ui_.record.losses++;
-            ui_.record.trophies = std::max(0, ui_.record.trophies - 16);
+            ui_.record.trophies = std::max(0, ui_.record.trophies - 18);
+            ui_.resultTrophyDelta = ui_.record.trophies - oldTrophies;
           }
           persistSettings();
           audio_.playSfx(win ? SfxId::Win : SfxId::Lose);
@@ -629,11 +826,72 @@ void App::updateAndRender(float dt) {
   }
 
   if (ui_.toastTimer > 0.0f) ui_.toastTimer = std::max(0.0f, ui_.toastTimer - dt);
+  if (ui_.vsBannerTimer > 0.0f) ui_.vsBannerTimer = std::max(0.0f, ui_.vsBannerTimer - dt);
+  if (ui_.centerBannerTimer > 0.0f) {
+    ui_.centerBannerTimer = std::max(0.0f, ui_.centerBannerTimer - dt);
+    if (ui_.centerBannerTimer <= 0.0f) ui_.centerBannerKind = CenterBannerKind::None;
+  }
+  if (ui_.crownRowTimer > 0.0f) ui_.crownRowTimer = std::max(0.0f, ui_.crownRowTimer - dt);
+  if (ui_.elixirPipFlash > 0.0f) ui_.elixirPipFlash = std::max(0.0f, ui_.elixirPipFlash - dt * 3.8f);
   if (ui_.countdownPop > 0.0f) ui_.countdownPop = std::max(0.0f, ui_.countdownPop - dt * 2.8f);
   if (ui_.myCrownBounce > 0.0f) ui_.myCrownBounce = std::max(0.0f, ui_.myCrownBounce - dt * 3.0f);
   if (ui_.enemyCrownBounce > 0.0f) ui_.enemyCrownBounce = std::max(0.0f, ui_.enemyCrownBounce - dt * 3.0f);
   for (auto& f : ui_.cardReadyFlash) {
     if (f > 0.0f) f = std::max(0.0f, f - dt * 4.2f);
+  }
+  for (auto& s : ui_.cardCycleSlide) {
+    if (s > 0.0f) s = std::max(0.0f, s - dt / 0.24f);
+  }
+  for (size_t i = 0; i < ui_.cardDealDelay.size(); ++i) {
+    if (ui_.cardDealDelay[i] > 0.0f) {
+      ui_.cardDealDelay[i] = std::max(0.0f, ui_.cardDealDelay[i] - dt);
+      if (ui_.cardDealDelay[i] <= 0.0001f) {
+        ui_.cardCycleSlide[i] = 1.0f;
+        audio_.playSfx(SfxId::CardCycle);
+      }
+    }
+  }
+  if (pointerDownButton_) {
+    ui_.pressAnim = std::min(1.0f, ui_.pressAnim + dt * 18.0f);
+  } else if (ui_.pressAnim > 0.0f) {
+    ui_.pressAnim = std::max(0.0f, ui_.pressAnim - dt * 10.0f);
+    if (ui_.pressAnim <= 0.001f) {
+      ui_.pressedAction = UiAction::None;
+      ui_.pressedIndex = -1;
+    }
+  }
+  for (size_t i = 0; i < ui_.localCallouts.size();) {
+    ui_.localCallouts[i].ttl -= dt;
+    if (ui_.localCallouts[i].ttl <= 0.0f) {
+      ui_.localCallouts.erase(ui_.localCallouts.begin() + static_cast<ptrdiff_t>(i));
+    } else {
+      ++i;
+    }
+  }
+  for (size_t i = 0; i < ui_.deployFloats.size();) {
+    ui_.deployFloats[i].age += dt;
+    if (ui_.deployFloats[i].age >= ui_.deployFloats[i].maxAge) {
+      ui_.deployFloats.erase(ui_.deployFloats.begin() + static_cast<ptrdiff_t>(i));
+    } else {
+      ++i;
+    }
+  }
+  if (ui_.screen == ScreenMode::Result && !headless_) {
+    if (ui_.matchOverIntroTimer > 0.0f) {
+      ui_.matchOverIntroTimer = std::max(0.0f, ui_.matchOverIntroTimer - dt);
+    } else {
+      ui_.resultElapsed += dt;
+      int myCrowns = std::clamp(ui_.resultCrowns[ui_.resultMySide == 0 ? 0 : 1], 0, 3);
+      while (ui_.resultCrownsStamped < myCrowns) {
+        float stampTime = 0.20f + static_cast<float>(ui_.resultCrownsStamped) * 0.28f + 0.14f;
+        if (ui_.resultElapsed >= stampTime) {
+          audio_.playCrownStamp(ui_.resultCrownsStamped);
+          ++ui_.resultCrownsStamped;
+        } else {
+          break;
+        }
+      }
+    }
   }
   for (size_t i = 0; i < ui_.flyingCrowns.size();) {
     ui_.flyingCrowns[i].progress += dt / 0.72f;
@@ -784,6 +1042,14 @@ void App::triggerAction(const HitRect& hit) {
       ui_.graphics.fullParticles = (hit.index != 0);
       ui_.graphics.preset = "custom";
       applyGfx();
+      break;
+    case UiAction::SetTrayTheme:
+      if (hit.param == "wood" || hit.param == "royal" || hit.param == "obsidian") {
+        ui_.trayTheme = hit.param;
+        persistSettings();
+        const char* tName = (hit.param == "wood") ? "经典橡木" : (hit.param == "royal" ? "皇家钴蓝" : "曜石金边");
+        showToast(std::string("底栏托盘已切换为：") + tName, 1.6f);
+      }
       break;
     case UiAction::FocusServer:
       ui_.focusedField = FocusField::ServerAddress;
@@ -941,7 +1207,7 @@ void App::deploySelectedAt(float screenX, float screenY) {
     }
     network_.sendPlayCard(ui_.selectedSlot, wp.wx, wp.wy);
     renderer_.addOptimisticDeployRing(wp.wx, wp.wy, std::min(2.4f, c->previewRadius), true);
-    audio_.playSfxAtWorldX(SfxId::Deploy, wp.wx);
+    audio_.playDeploySfxForCard(cid, wp.wx);
     ui_.selectedSlot = -1;
     ui_.preview.active = false;
   }
@@ -958,6 +1224,12 @@ void App::onMouseDown(float x, float y) {
   if (ui_.screen == ScreenMode::Splash) return;
 
   HitRect hit = uiD2d_.hitTest(x, y);
+  if (hit.action != UiAction::None) {
+    ui_.pressedAction = hit.action;
+    ui_.pressedIndex = hit.index;
+    ui_.pressAnim = 1.0f;
+    pointerDownButton_ = true;
+  }
   if (hit.action == UiAction::HandSlotDown && ui_.screen == ScreenMode::Battle && !ui_.settingsModalOpen) {
     ui_.selectedSlot = hit.index;
     ui_.dragCardId = hit.param;
@@ -1016,6 +1288,7 @@ void App::onMouseMove(float x, float y) {
 void App::onMouseUp(float x, float y) {
   ui_.mouseX = x;
   ui_.mouseY = y;
+  pointerDownButton_ = false;
   if (pointerDownOnHand_) {
     ReleaseCapture();
     bool wasDragging = ui_.draggingCard;
@@ -1309,6 +1582,7 @@ int App::runSmokeTest(const LaunchOptions& opts, std::string& outLog) {
     AppSettings orig;
     orig.serverAddress = "192.168.1.99:3000";
     orig.botDifficulty = "hard";
+    orig.trayTheme = "obsidian";
     orig.muted = true;
     orig.graphics = makeGraphicsPreset("medium");
     orig.record.wins = 7;
@@ -1322,6 +1596,7 @@ int App::runSmokeTest(const LaunchOptions& opts, std::string& outLog) {
     bool sOk = saved &&
                reloaded.serverAddress == orig.serverAddress &&
                reloaded.botDifficulty == "hard" &&
+               reloaded.trayTheme == "obsidian" &&
                reloaded.muted == true &&
                reloaded.graphics.preset == "medium" &&
                reloaded.graphics.shadowSize == 1024 &&
@@ -1438,6 +1713,18 @@ int App::runSmokeTest(const LaunchOptions& opts, std::string& outLog) {
     ui_.splashProgress = 0.78f;
     ui_.splashTipText = kSplashTips[0];
     ui_.splashBarkPulse = 0.0f;
+  } else if (opts.smokeResultView) {
+    ui_.screen = ScreenMode::Result;
+    ui_.vsOpponentLabel = "校园 AI · 普通";
+    ui_.resultWinner = "0";
+    ui_.resultMySide = 0;
+    ui_.resultCrowns[0] = 3;
+    ui_.resultCrowns[1] = 1;
+    ui_.resultReason = "推平对手国王塔，三冠完胜！";
+    ui_.resultTrophyDelta = 30;
+    ui_.record.trophies = 1230;
+    ui_.matchOverIntroTimer = 0.0f;  // Static screenshot shows full twin-ribbon result immediately!
+    ui_.resultElapsed = 1.08f;  // All 3 golden cyan-band crowns stamped with crisp starburst rays on velvet pillows!
   } else if (opts.smokeReplayView) {
     ui_.screen = ScreenMode::Replay;
     ui_.replayId = "r_smoke_01";
@@ -1449,9 +1736,26 @@ int App::runSmokeTest(const LaunchOptions& opts, std::string& outLog) {
     ui_.replayEnded = false;
   } else {
     ui_.screen = opts.smokeBattleView ? ScreenMode::Battle : ScreenMode::Lobby;
+    if (opts.smokeBattleView) {
+      ui_.trayTheme = "wood";  // Showcase default classic walnut-oak tray!
+      ui_.vsOpponentLabel = "校园 AI · 普通";
+      ui_.selectedSlot = 2;  // Select non-Spell "轮滑冲锋手" -> showcases 3D Crimson Spawn-Restriction Overlay!
+      ui_.elixirPipFlash = 0.65f;
+      ui_.lastElixirInt = 3;
+      ui_.localCallouts.push_back({9.0f, 3.6f, 1.05f, 1.45f, "国王塔苏醒!", 0xfde047});
+      // Showcase authentic CR borderless Deploy Float ("野狗 / -2") right above our deploying wild dog!
+      ui_.deployFloats.push_back({6.4f, 20.4f, 1.95f, 0.20f, 0.95f, "野狗", 2});
+    }
   }
 
   for (int f = 0; f < 3; ++f) {
+    if (f == 1 && opts.smokeBattleView) {
+      // Seed realistic White Damage Drain segments on damaged tower & units for visual verification!
+      renderer_.seedTrailHpForSmokeTest("t1_pr", true, 1850.0f);
+      renderer_.seedTrailHpForSmokeTest("t1_king", true, 3400.0f);
+      renderer_.seedTrailHpForSmokeTest("u_jug", false, 1950.0f);
+      renderer_.seedTrailHpForSmokeTest("u_disco", false, 920.0f);
+    }
     updateAndRender(0.016f);
   }
   uint32_t dc = renderer_.lastFrameDrawCalls();

@@ -86,6 +86,7 @@ export class VoxelUnitRig {
   public readonly isMine: boolean;
   public readonly isAir: boolean;
   public readonly isBuilding: boolean;
+  public readonly isHeavy: boolean;
   public readonly stunHeight: number;
   public readonly chargeAuraRadius: number;
   private owner: Side;
@@ -98,11 +99,22 @@ export class VoxelUnitRig {
   public isCharging = false;
   public isStunned = false;
   public deployScale = 1.0;
+  public shadowScale = 1.0;
   public deathScale = 1.0;
   public lastHp: number;
-  public trailHp: number;
+  public drainHp: number;
+  private drainHoldTimer = 0;
+  public get trailHp(): number {
+    return this.drainHp;
+  }
   private walkPhase = Math.random() * Math.PI * 2;
   private hitFlash = 0;
+  private dropAge = 0;
+  private hasDropLanding: boolean;
+  private dropLanded: boolean;
+  private dropFallDur: number;
+  private dropBounceDur: number;
+  private dropHeight: number;
 
   constructor(unit: UnitSnapshot, isMine: boolean) {
     this.kind = unit.kind;
@@ -111,6 +123,10 @@ export class VoxelUnitRig {
     this.isMine = isMine;
     this.isAir = unit.layer === 'air';
     this.isBuilding = unit.layer === 'building';
+    this.isHeavy =
+      unit.kind === 'pe_juggernaut' ||
+      unit.kind === 'disco_zombie' ||
+      unit.kind === 'buyi_kennel';
     this.stunHeight = getStunRingHeight(unit.kind);
     this.chargeAuraRadius =
       unit.kind === 'buyi_wild_dog' ? 0.56 : unit.kind === 'roller_charger' ? 0.72 : 0;
@@ -124,9 +140,18 @@ export class VoxelUnitRig {
     this.visX = unit.x;
     this.visY = unit.y;
     this.lastHp = unit.hp;
-    this.trailHp = unit.hp;
+    this.drainHp = unit.hp;
     this.isCharging = unit.charging;
     this.isStunned = unit.stunTimer > 0;
+
+    // Trigger Supercell air-drop landing slam for newly deployed units/buildings
+    this.hasDropLanding = unit.deployTimer > 0;
+    this.dropLanded = !this.hasDropLanding;
+    const isQuickSummon = unit.maxDeployTime < 0.5;
+    this.dropFallDur = this.isAir ? 0.36 : isQuickSummon ? 0.13 : 0.2;
+    this.dropBounceDur = this.isAir ? 0 : isQuickSummon ? 0.16 : 0.22;
+    this.dropHeight = this.isAir ? 2.1 : isQuickSummon ? 1.05 : 1.8;
+    this.shadowScale = this.hasDropLanding ? 0.36 : 1.0;
 
     this.groundY = getTerrainHeight(unit.x, unit.y);
     this.group.position.set(unit.x - 9, this.isAir ? 0 : this.groundY, unit.y - 16);
@@ -635,7 +660,12 @@ export class VoxelUnitRig {
     this.proceduralGroup.add(base, kiosk, glass, trim, mast, coil);
   }
 
-  public update(u: UnitSnapshot, dt: number, timeSec: number): void {
+  public update(
+    u: UnitSnapshot,
+    dt: number,
+    timeSec: number,
+    onDropImpact?: (rig: VoxelUnitRig) => void
+  ): void {
     const lerpAlpha = 1 - Math.exp(-18 * dt);
     const jump = Math.hypot(u.x - this.visX, u.y - this.visY);
     if (jump > 4.0) {
@@ -649,11 +679,26 @@ export class VoxelUnitRig {
       }
     }
 
+    // White damage drain: hold pre-hit HP chunk for 0.12s, then smoothly catch up
     if (u.hp < this.lastHp) {
+      if (this.drainHp < this.lastHp) {
+        this.drainHp = this.lastHp;
+      }
+      this.drainHoldTimer = 0.12;
       this.hitFlash = 0.085;
+    } else if (u.hp > this.drainHp) {
+      this.drainHp = u.hp;
+      this.drainHoldTimer = 0;
     }
     this.lastHp = u.hp;
-    this.trailHp += (u.hp - this.trailHp) * (1 - Math.exp(-5 * dt));
+
+    if (this.drainHoldTimer > 0) {
+      this.drainHoldTimer = Math.max(0, this.drainHoldTimer - dt);
+    } else if (this.drainHp > u.hp) {
+      const rate = Math.max(u.maxHp * 0.65, (this.drainHp - u.hp) * 6.5);
+      this.drainHp = Math.max(u.hp, this.drainHp - rate * dt);
+    }
+
     this.hitFlash = Math.max(0, this.hitFlash - dt);
 
     // Zero-clone pure-white hit flash on damage
@@ -683,15 +728,81 @@ export class VoxelUnitRig {
       this.bodyGroup.rotation.y = this.owner === 0 ? Math.PI : 0;
     }
 
-    // CR-style deploy activation scale + anticipation pulse while deployTimer > 0
-    let deployScale = 1.0;
-    if (u.deployTimer > 0) {
-      const frac = 1 - Math.max(0, Math.min(1, u.deployTimer / Math.max(0.1, u.maxDeployTime)));
-      const pulse = 1 + Math.sin(timeSec * 15) * 0.035;
-      deployScale = (0.72 + 0.28 * frac) * pulse;
+    // Air-drop gravity fall + impact squash-and-stretch + shadow expansion (Supercell feel)
+    let dropOffsetX = 0;
+    let dropOffsetY = 0;
+    let dropBankZ = 0;
+    let dropScaleXZ = 1.0;
+    let dropScaleY = 1.0;
+    let shadowScale = 1.0;
+
+    if (this.hasDropLanding) {
+      this.dropAge += dt;
+      if (this.isAir) {
+        // Air units swoop smoothly from side-above into hover altitude
+        if (this.dropAge < this.dropFallDur) {
+          const t = this.dropAge / this.dropFallDur;
+          const easeOut = 1 - (1 - t) * (1 - t) * (1 - t);
+          const rem = 1 - easeOut;
+          const sideDir = this.isMine ? -1 : 1;
+          dropOffsetX = sideDir * 1.45 * rem;
+          dropOffsetY = this.dropHeight * rem;
+          dropBankZ = sideDir * -0.32 * rem;
+          shadowScale = 0.36 + 0.64 * easeOut;
+        } else {
+          this.dropLanded = true;
+          this.hasDropLanding = false;
+        }
+      } else if (this.dropAge < this.dropFallDur) {
+        // Gravity-accelerated descent from Y + 1.8
+        const f = this.dropAge / this.dropFallDur;
+        const f2 = f * f;
+        dropOffsetY = this.dropHeight * (1 - f2);
+        dropScaleY = 1.0 + 0.1 * f;
+        dropScaleXZ = 1.0 - 0.05 * f;
+        shadowScale = 0.36 + 0.64 * f2;
+      } else {
+        if (!this.dropLanded) {
+          this.dropLanded = true;
+          onDropImpact?.(this);
+        }
+        const bAge = this.dropAge - this.dropFallDur;
+        if (bAge < this.dropBounceDur) {
+          const b = bAge / this.dropBounceDur;
+          if (b < 0.38) {
+            // Impact squash: scaleY 1.0 -> 0.84, scaleXZ 1.0 -> 1.12
+            const p = Math.sin((b / 0.38) * (Math.PI / 2));
+            dropScaleY = 1.0 - 0.16 * p;
+            dropScaleXZ = 1.0 + 0.12 * p;
+            shadowScale = 1.0 + 0.1 * p;
+          } else if (b < 0.72) {
+            // Elastic overshoot rebound: scaleY 0.84 -> 1.06, scaleXZ 1.12 -> 0.97
+            const p = (b - 0.38) / 0.34;
+            const s = p * p * (3 - 2 * p);
+            dropScaleY = 0.84 + 0.22 * s;
+            dropScaleXZ = 1.12 - 0.15 * s;
+            shadowScale = 1.1 - 0.12 * s;
+          } else {
+            // Settle cleanly back to 1.0
+            const p = (b - 0.72) / 0.28;
+            const s = p * p * (3 - 2 * p);
+            dropScaleY = 1.06 - 0.06 * s;
+            dropScaleXZ = 0.97 + 0.03 * s;
+            shadowScale = 0.98 + 0.02 * s;
+          }
+        } else {
+          this.hasDropLanding = false;
+        }
+      }
     }
-    this.deployScale = deployScale;
+
+    // Subtle anticipation pulse while deployTimer > 0 (after landing)
+    const deployPulse =
+      u.deployTimer > 0 && this.dropLanded ? 1 + Math.sin(timeSec * 15) * 0.028 : 1.0;
+    this.deployScale = this.dropLanded ? deployPulse : Math.max(0.45, shadowScale);
+    this.shadowScale = shadowScale;
     this.deathScale = 1.0;
+
     const hitScale = this.hitFlash > 0 ? 1.08 : 1.0;
     const baseScale = this.glbRig
       ? 1.0
@@ -700,7 +811,12 @@ export class VoxelUnitRig {
         : this.kind === 'wild_dog'
           ? 0.96
           : 1.0;
-    this.bodyGroup.scale.setScalar(baseScale * deployScale * hitScale);
+    const commonScale = baseScale * hitScale * deployPulse;
+    this.bodyGroup.scale.set(
+      commonScale * dropScaleXZ,
+      commonScale * dropScaleY,
+      commonScale * dropScaleXZ
+    );
 
     this.isStunned = u.stunTimer > 0;
     this.isCharging = u.charging;
@@ -709,11 +825,18 @@ export class VoxelUnitRig {
     const isMoving = jump > 0.01 && u.deployTimer <= 0 && u.stunTimer <= 0 && u.attackAnim <= 0;
     const legSwing = isMoving ? Math.sin(this.walkPhase) * 0.65 : 0;
 
+    // Reset base elevation before rig animations so additive dropOffsetY can never accumulate
+    this.bodyGroup.position.y = this.isAir ? 2.0 : 0;
     if (this.glbRig) {
       this.updateGlbAnimation(u, dt, timeSec, atkWave, isMoving, legSwing);
     } else if (this.proceduralBuilt) {
       this.updateProceduralAnimation(u, dt, timeSec, atkWave, isMoving, legSwing);
     }
+
+    // Apply air-drop elevation / aerial swoop offset after rig animations set base bodyGroup.position.y
+    this.bodyGroup.position.x = dropOffsetX;
+    this.bodyGroup.position.y += dropOffsetY;
+    this.bodyGroup.rotation.z = dropBankZ;
     this.bodyElevation = this.bodyGroup.position.y;
   }
 
@@ -948,6 +1071,7 @@ export class VoxelUnitRig {
         this.radarRing.scale.set(pulse, 1, pulse);
       }
     } else if (this.kind === 'campus_tesla') {
+      this.bodyGroup.position.y = 0;
       for (let idx = 0; idx < this.teslaArcs.length; idx++) {
         const angle = timeSec * 7 + idx * 2.1;
         this.teslaArcs[idx].position.set(

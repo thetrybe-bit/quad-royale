@@ -57,7 +57,11 @@ struct UnitAnimState {
   float walkPhase = 0.0f;
   float lastHp = 0.0f;
   float trailHp = 0.0f;
+  float drainHoldTimer = 0.0f;
   float hitFlash = 0.0f;
+  float dropElapsed = 0.0f;
+  bool dropActive = false;
+  bool landedDustSpawned = false;
   std::string kind;
   std::string layer;
   bool isMine = true;
@@ -70,9 +74,12 @@ struct TowerAnimState {
   float turretDropY = 0.0f;
   float lastHp = 0.0f;
   float trailHp = 0.0f;
+  float drainHoldTimer = 0.0f;
   float hitFlash = 0.0f;
   float recoil = 0.0f;
   float smokeTimer = 0.0f;
+  float wakeBounceTimer = 0.0f;
+  bool prevAwake = false;
   float worldX = 9.0f;
   float worldY = 16.0f;
   bool isKing = false;
@@ -124,8 +131,11 @@ class Renderer3D {
 
   void resetMatchVisuals();
   void clearDyingGhosts() { dyingGhosts_.clear(); }
+  void triggerMatchStartSwoop();
+  void triggerTowerDestroyedVfx(float wx, float wy, bool isKing);
   void triggerShake(float intensity, float duration = 0.25f);
   void addOptimisticDeployRing(float wx, float wy, float radius, bool isMine);
+  void seedTrailHpForSmokeTest(const std::string& id, bool isTower, float trailHp);
 
   // Camera projection & raycasting
   ScreenPoint worldToScreen(float wx, float wy, float elevation = 0.0f) const;
@@ -237,6 +247,14 @@ class Renderer3D {
     float radius = 0.45f;
     float life = 0.25f;
     float maxLife = 0.25f;
+  };
+
+  struct LaunchingCrown3D {
+    float x = 0.0f;
+    float z = 0.0f;
+    float life = 0.0f;
+    float maxLife = 0.95f;
+    bool isKing = false;
   };
 
   bool createRenderTargets(uint32_t width, uint32_t height);
@@ -393,6 +411,7 @@ class Renderer3D {
   std::vector<Particle3D> particles_;
   std::vector<RingVfx> ringVfx_;
   std::vector<DyingUnitGhost> dyingGhosts_;
+  std::vector<LaunchingCrown3D> launchingCrowns_;
   std::unordered_set<std::string> seenVfxIds_;
   std::vector<std::string> seenVfxOrder_;
 
@@ -402,7 +421,9 @@ class Renderer3D {
   DirectX::XMFLOAT4X4 viewProjMat_;
   DirectX::XMFLOAT4X4 lightViewProjMat_;
   DirectX::XMFLOAT3 camPos_ = {0, 48.6f, 37.6f};
+  float startSwoopTimer_ = 0.0f;
   float shakeTimer_ = 0.0f;
+  float shakeDuration_ = 0.25f;
   float shakeIntensity_ = 0.0f;
   uint32_t rngState_ = 0x5EED1234u;
 

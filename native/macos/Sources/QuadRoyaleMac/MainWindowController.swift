@@ -31,10 +31,14 @@ final class MainWindowController: NSWindowController,
     private let overtimeBorderView: OvertimeBorderView
     private let battleTopBar: BattleTopBarView
     private let battleBottomBar: BattleBottomBarView
+    private let rightCrownBadges: RightEdgeCrownBadgesView
     private let replayControlBar: ReplayControlBarView
     private let flyingCrownOverlay: FlyingCrownOverlayView
+    private let towerCrownBanner: TowerCrownBannerView
+    private let royalCenterCallout: RoyalCenterCalloutView
     private let finalCountdownView: FinalCountdownView
     private let disconnectWifiView: DisconnectWifiView
+    private let vsBannerView: MatchStartVSBannerView
     private let sandboxBar: SandboxPreviewBarView
     private let eventBanner: FloatingBannerView
     private let lobbyOverlay: LobbyOverlayView
@@ -50,10 +54,14 @@ final class MainWindowController: NSWindowController,
     private var infiniteElixirEnabled: Bool
     private var botDifficulty: BotDifficulty
     private var graphicsSettings: GraphicsQualitySettings
+    private var trayTheme: BattleTrayTheme
     private var playerRecord: PlayerRecord
     private var lastRequestedMode: String = "bot" // "bot", "quick", "room"
     private var currentMatchMode: MatchMode = .bot
+    private var currentOpponentTitle: String = "AI 指挥官 · 普通"
     private var currentMySide: Side = 0
+    private var fightBannerSeq: Int = 0
+    private var matchEndSeq: Int = 0
     private var inSplash: Bool = false
     private var splashRunId: Int = 0
     private var activeSplashState: SplashProgressState?
@@ -85,6 +93,9 @@ final class MainWindowController: NSWindowController,
     private var prevTowerAttackAnim: [String: Double] = [:]
     private var trackedTowerShots: [String: TrackedTowerShot] = [:]
     private var announcedDouble: Bool = false
+    private var announcedThirty: Bool = false
+    private var announcedEndingSoonRegular: Bool = false
+    private var announcedEndingSoonOvertime: Bool = false
     private var announcedOvertime: Bool = false
 
     // Frame Loop & Key Monitor
@@ -101,6 +112,7 @@ final class MainWindowController: NSWindowController,
         let initialInfinite = ClientStorage.loadInfiniteElixir()
         let initialDifficulty = ClientStorage.loadBotDifficulty()
         let initialGraphics = ClientStorage.loadGraphicsSettings()
+        let initialTrayTheme = ClientStorage.loadTrayTheme()
         let initialRecord = ClientStorage.loadPlayerRecord()
         let sessionId = ClientStorage.loadOrCreateSessionId()
         let resumeToken = ClientStorage.loadResumeToken()
@@ -112,6 +124,7 @@ final class MainWindowController: NSWindowController,
         self.infiniteElixirEnabled = initialInfinite
         self.botDifficulty = initialDifficulty
         self.graphicsSettings = initialGraphics
+        self.trayTheme = initialTrayTheme
         self.playerRecord = initialRecord
         self.network = NetworkClient(
             serverAddress: config.serverAddress,
@@ -144,10 +157,14 @@ final class MainWindowController: NSWindowController,
         self.overtimeBorderView = OvertimeBorderView(frame: initialRect)
         self.battleTopBar = BattleTopBarView(frame: .zero)
         self.battleBottomBar = BattleBottomBarView(assets: assetRepo)
+        self.rightCrownBadges = RightEdgeCrownBadgesView(frame: initialRect)
         self.replayControlBar = ReplayControlBarView(frame: .zero)
         self.flyingCrownOverlay = FlyingCrownOverlayView(frame: initialRect)
+        self.towerCrownBanner = TowerCrownBannerView(frame: initialRect)
+        self.royalCenterCallout = RoyalCenterCalloutView(frame: initialRect)
         self.finalCountdownView = FinalCountdownView(frame: initialRect)
         self.disconnectWifiView = DisconnectWifiView(frame: initialRect)
+        self.vsBannerView = MatchStartVSBannerView(frame: initialRect)
         self.sandboxBar = SandboxPreviewBarView(frame: .zero)
         self.eventBanner = FloatingBannerView(bgHex: 0x0F172A, borderHex: 0x38BDF8, fontSize: 14.0)
         self.lobbyOverlay = LobbyOverlayView(
@@ -163,7 +180,8 @@ final class MainWindowController: NSWindowController,
         self.graphicsModal = GraphicsSettingsModalView(
             initialSettings: initialGraphics,
             initialServer: config.serverAddress,
-            initialInfinite: initialInfinite
+            initialInfinite: initialInfinite,
+            initialTrayTheme: initialTrayTheme
         )
         self.waitingModal = WaitingModalView(frame: .zero)
         self.resultModal = ResultModalView(frame: .zero)
@@ -188,6 +206,7 @@ final class MainWindowController: NSWindowController,
         setupRootHierarchy(in: window)
         bindDelegates()
         applyGraphicsSettings(initialGraphics)
+        battleBottomBar.applyTrayTheme(initialTrayTheme)
         installKeyboardShortcuts()
         startFrameLoop()
 
@@ -207,6 +226,8 @@ final class MainWindowController: NSWindowController,
 
     func shutdown() {
         splashRunId += 1
+        fightBannerSeq += 1
+        matchEndSeq += 1
         inSplash = false
         activeSplashState = nil
         frameTimer?.invalidate()
@@ -265,12 +286,12 @@ final class MainWindowController: NSWindowController,
             battleTopBar.topAnchor.constraint(equalTo: root.topAnchor),
             battleTopBar.leadingAnchor.constraint(equalTo: root.leadingAnchor),
             battleTopBar.trailingAnchor.constraint(equalTo: root.trailingAnchor),
-            battleTopBar.heightAnchor.constraint(equalToConstant: 54),
+            battleTopBar.heightAnchor.constraint(equalToConstant: 102),
 
             battleBottomBar.bottomAnchor.constraint(equalTo: root.bottomAnchor),
             battleBottomBar.leadingAnchor.constraint(equalTo: root.leadingAnchor),
             battleBottomBar.trailingAnchor.constraint(equalTo: root.trailingAnchor),
-            battleBottomBar.heightAnchor.constraint(equalToConstant: 146),
+            battleBottomBar.heightAnchor.constraint(equalToConstant: 162),
 
             replayControlBar.bottomAnchor.constraint(equalTo: root.bottomAnchor),
             replayControlBar.leadingAnchor.constraint(equalTo: root.leadingAnchor),
@@ -278,8 +299,12 @@ final class MainWindowController: NSWindowController,
             replayControlBar.heightAnchor.constraint(equalToConstant: 98)
         ])
 
-        // 7, 8, 9: Flying Crown Overlay (above BattleTopBar), Final 10..1 Countdown, Red Wi-Fi
+        // 7, 8, 9: Right River Crowns, Flying Crowns, Mid-Arena 3-Crown Strip, VS Banner (below Center Callouts), Borderless Center Callouts, 10..1 Countdown, Wi-Fi
+        pinFill(rightCrownBadges)
         pinFill(flyingCrownOverlay)
+        pinFill(towerCrownBanner)
+        pinFill(vsBannerView)
+        pinFill(royalCenterCallout)
         pinFill(finalCountdownView)
         pinFill(disconnectWifiView)
 
@@ -334,16 +359,40 @@ final class MainWindowController: NSWindowController,
         battleBottomBar.delegate = self
         replayControlBar.delegate = self
         arenaView.interactionDelegate = self
-        arenaView.onTowerDestroyed = { [weak self] towerId, towerOwner, screenPt in
+        arenaView.onTowerDestroyed = { [weak self] towerId, towerOwner, role, screenPt in
             guard let self, (self.inActiveMatch || self.inReplayMode) else { return }
+            self.audio.playTowerCollapse(isKing: role == .king)
             let scorerIsMine = (towerOwner != self.currentMySide)
             let startPt = screenPt
                 ?? self.arenaView.getTowerScreenPos(towerId: towerId)
                 ?? CGPoint(x: self.flyingCrownOverlay.bounds.midX, y: self.flyingCrownOverlay.bounds.midY)
-            let endPt = self.battleTopBar.crownAnchorInView(self.flyingCrownOverlay, isMine: scorerIsMine)
+            let endPt = self.rightCrownBadges.crownAnchorInView(self.flyingCrownOverlay, isMine: scorerIsMine)
             self.flyingCrownOverlay.launch(from: startPt, to: endPt, isMine: scorerIsMine) { [weak self] in
-                self?.battleTopBar.popCrownScore(isMine: scorerIsMine)
+                self?.rightCrownBadges.popCrownScore(isMine: scorerIsMine)
             }
+            // Mid-arena 3-Crown Progress Strip in the scorer's half (cr_gameplay_3crown.mp4 00:56 & 01:12)
+            let scorerSide = scorerIsMine ? self.currentMySide : (self.currentMySide == 0 ? 1 : 0)
+            let snapCrowns = (self.snapshot.flatMap { scorerSide < $0.crowns.count ? $0.crowns[scorerSide] : nil }) ?? 1
+            let earned = (role == .king) ? 3 : max(1, min(3, snapCrowns))
+            let scorerName = scorerIsMine ? "我方 · 校园指挥官" : self.currentOpponentTitle
+            self.towerCrownBanner.show(scorerName: scorerName, earnedCount: earned, isMine: scorerIsMine)
+        }
+        arenaView.onKingTowerWokeUp = { [weak self] _, _ in
+            guard let self, (self.inActiveMatch || self.inReplayMode) else { return }
+            self.audio.playKingWake()
+        }
+
+        battleBottomBar.onCardCycled = { [weak self] in
+            guard let self, self.inActiveMatch else { return }
+            self.audio.playCardCycle()
+        }
+        battleBottomBar.onCardBecameReady = { [weak self] in
+            guard let self, self.inActiveMatch else { return }
+            self.audio.playCardReady()
+        }
+        battleBottomBar.onElixirBecameFull = { [weak self] in
+            guard let self, self.inActiveMatch else { return }
+            self.audio.playElixirFull()
         }
 
         graphicsModal.onSettingsChanged = { [weak self] nextSettings in
@@ -352,11 +401,22 @@ final class MainWindowController: NSWindowController,
             self.applyGraphicsSettings(nextSettings)
             self.showToast("画质已切换：\(nextSettings.preset.displayName)")
         }
+        graphicsModal.onTrayThemeChanged = { [weak self] nextTheme in
+            guard let self else { return }
+            self.trayTheme = nextTheme
+            self.battleBottomBar.applyTrayTheme(nextTheme)
+            self.showToast("底栏托盘已切换：\(nextTheme.displayName)")
+        }
         graphicsModal.onReconnectServer = { [weak self] addr in
             self?.lobbyDidRequestReconnect(serverAddress: addr)
         }
         graphicsModal.onToggleInfiniteElixir = { [weak self] in
-            self?.lobbyDidToggleInfiniteElixir()
+            guard let self else { return }
+            if self.inActiveMatch && self.currentMatchMode == .bot {
+                self.battleHudDidToggleInfiniteElixir()
+            } else {
+                self.lobbyDidToggleInfiniteElixir()
+            }
         }
         graphicsModal.onEnterSandboxPreview = { [weak self] in
             self?.lobbyDidToggleSandboxPreview()
@@ -378,6 +438,9 @@ final class MainWindowController: NSWindowController,
         }
         resultModal.onReturnLobby = { [weak self] in
             self?.returnToLobby(sendLeave: true)
+        }
+        resultModal.onCrownStamp = { [weak self] idx in
+            self?.audio.playCrownStamp(index: idx)
         }
 
         sandboxBar.onResetCamera = { [weak self] in
@@ -547,10 +610,11 @@ final class MainWindowController: NSWindowController,
         case .opponentStatus(let connected, let graceSeconds):
             if !connected {
                 let sec = Int((graceSeconds ?? 18.0).rounded())
-                eventBanner.show(
-                    text: "对手网络波动，等待重连（\(sec)秒）",
-                    accentHex: 0xF59E0B,
-                    autoHideAfter: 3.5
+                royalCenterCallout.showHeadline(
+                    title: "对手网络波动",
+                    subtitle: "等待重连（\(sec)秒）",
+                    colorHex: 0xF59E0B,
+                    duration: 3.2
                 )
             } else {
                 showToast("对手已重新连接")
@@ -560,10 +624,13 @@ final class MainWindowController: NSWindowController,
             waitingModal.updateRoomCode(roomCode)
 
         case .matchWaiting(let mode, let roomCode):
+            matchEndSeq += 1
             inWaitingModal = true
             setSandboxPreview(false)
             lobbyOverlay.isHidden = true
-            resultModal.isHidden = true
+            resultModal.hideAndReset()
+            vsBannerView.hideImmediately()
+            royalCenterCallout.hideImmediately()
             let hint = network.latestServerInfo?.lanUrls?.first ?? network.serverAddress
             waitingModal.show(mode: mode, roomCode: roomCode, serverHint: hint)
 
@@ -590,16 +657,39 @@ final class MainWindowController: NSWindowController,
             lobbyOverlay.isHidden = true
             graphicsModal.dismiss()
             waitingModal.isHidden = true
-            resultModal.isHidden = true
+            resultModal.hideAndReset()
+            vsBannerView.hideImmediately()
+            royalCenterCallout.hideImmediately()
+            towerCrownBanner.hideImmediately()
+            fightBannerSeq += 1
+            matchEndSeq += 1
             disconnectWifiView.hide()
             overtimeBorderView.setActive(false)
             finalCountdownView.reset()
             flyingCrownOverlay.clearAll()
+            battleBottomBar.resetState()
+            battleBottomBar.applyTrayTheme(trayTheme)
+            rightCrownBadges.resetCounts()
+            rightCrownBadges.isHidden = false
             lastCountdownSecond = nil
             lastCountdownPhase = nil
             battleTopBar.isHidden = false
             battleBottomBar.isHidden = false
             battleTopBar.setMatchMode(mode)
+
+            let opponentTitle: String
+            if mode == .bot {
+                opponentTitle = "AI 指挥官 · \(botDifficulty.displayName)"
+            } else if lastRequestedMode == "room" {
+                opponentTitle = "好友对决 · 私人房"
+            } else {
+                opponentTitle = "对手 · 联机匹配"
+            }
+            currentOpponentTitle = opponentTitle
+            battleTopBar.setOpponentName(
+                opponentTitle,
+                subtitle: (mode == .bot && infiniteElixirEnabled) ? "无限圣水 ∞" : "摩登都市校园"
+            )
 
             resetCombatAudioState()
 
@@ -610,11 +700,28 @@ final class MainWindowController: NSWindowController,
             } else {
                 awaitingResumedSync = false
                 announcedDouble = false
+                announcedThirty = false
+                announcedEndingSoonRegular = false
+                announcedEndingSoonOvertime = false
                 announcedOvertime = false
-                let startMsg = (mode == .bot && infiniteElixirEnabled)
-                    ? "1阶 · 摩登都市校园 — 无限圣水开战!"
-                    : "1阶 · 摩登都市校园 — 开战!"
-                eventBanner.show(text: startMsg, accentHex: 0x38BDF8, autoHideAfter: 2.2)
+                battleBottomBar.armInitialDealIn()
+                arenaView.triggerMatchStartSwoop()
+                audio.playMatchStartHorn()
+                let vsSubtitle = (mode == .bot && infiniteElixirEnabled)
+                    ? "一阶 · 摩登都市校园 · 无限圣水 ∞"
+                    : "一阶竞技场 · 摩登都市校园"
+                vsBannerView.show(
+                    opponentTitle: opponentTitle,
+                    playerTrophies: playerRecord.trophies,
+                    subtitle: vsSubtitle
+                )
+                // Stage 3: Pop borderless "开战!" (FIGHT!) right as Stage 2 VS ribbons fade (~0.84s, cr_live_match1.mp4 00:15)
+                let fSeq = fightBannerSeq
+                Task { @MainActor [weak self] in
+                    try? await Task.sleep(nanoseconds: 840_000_000)
+                    guard let self, self.fightBannerSeq == fSeq, self.inActiveMatch else { return }
+                    self.royalCenterCallout.showFight()
+                }
                 audio.playBgm(.battle, restart: true)
             }
 
@@ -657,16 +764,48 @@ final class MainWindowController: NSWindowController,
                 isDraw = false
                 didWin = (wSide == mySide)
             }
+            let prevTrophies = playerRecord.trophies
             playerRecord.recordMatch(won: didWin, draw: isDraw, myCrowns: myCrowns)
+            let trophyDelta = playerRecord.trophies - prevTrophies
             ClientStorage.savePlayerRecord(playerRecord)
             lobbyOverlay.updatePlayerRecord(playerRecord)
 
+            vsBannerView.hideImmediately()
+            towerCrownBanner.hideImmediately()
+            graphicsModal.dismiss()
+            rightCrownBadges.isHidden = true
+            battleTopBar.isHidden = true
+            battleBottomBar.isHidden = true
+            fightBannerSeq += 1
+            matchEndSeq += 1
+            let endSeq = matchEndSeq
+            let opponentNameSnapshot = currentOpponentTitle
             snapshot = nil
-            resultModal.show(winner: winner, mySide: mySide, crowns: crowns, reason: reason)
+
+            // Authentic 0.65s "比赛结束!" (MATCH OVER!) transition before opening dual-ribbon ResultModalView (cr_live_match1.mp4 03:01)
+            royalCenterCallout.showMatchOver()
             if didWin {
                 audio.playEnd(win: true)
             } else {
                 audio.playEnd(win: false)
+            }
+            Task { @MainActor [weak self] in
+                try? await Task.sleep(nanoseconds: 650_000_000)
+                guard let self,
+                      self.matchEndSeq == endSeq,
+                      !self.inActiveMatch,
+                      !self.inWaitingModal,
+                      !self.inReplayMode,
+                      self.lobbyOverlay.isHidden else { return }
+                self.royalCenterCallout.hideImmediately()
+                self.resultModal.show(
+                    winner: winner,
+                    mySide: mySide,
+                    crowns: crowns,
+                    reason: reason,
+                    trophyDelta: trophyDelta,
+                    opponentName: opponentNameSnapshot
+                )
             }
 
         case .error(let msg):
@@ -680,6 +819,9 @@ final class MainWindowController: NSWindowController,
         if awaitingResumedSync {
             awaitingResumedSync = false
             announcedDouble = snap.doubleElixir
+            announcedThirty = (snap.phase != .playing || snap.timeRemaining <= 30.0)
+            announcedEndingSoonRegular = (snap.phase != .playing || snap.timeRemaining <= 12.0)
+            announcedEndingSoonOvertime = (snap.phase == .overtime && snap.timeRemaining <= 12.0)
             announcedOvertime = (snap.phase == .overtime)
             if snap.phase == .overtime || snap.doubleElixir {
                 audio.playBgm(.overtime, restart: false, keepCurrentIfMissing: true)
@@ -740,6 +882,10 @@ final class MainWindowController: NSWindowController,
     }
 
     func lobbyDidToggleSandboxPreview() {
+        if inActiveMatch || inReplayMode {
+            showToast("请先退出当前对局后再进入 3D 沙盒预览")
+            return
+        }
         setSandboxPreview(!inSandboxPreview)
     }
 
@@ -766,7 +912,8 @@ final class MainWindowController: NSWindowController,
         graphicsModal.present(
             with: graphicsSettings,
             serverAddress: network.serverAddress,
-            infiniteElixir: infiniteElixirEnabled
+            infiniteElixir: infiniteElixirEnabled,
+            trayTheme: trayTheme
         )
     }
 
@@ -784,7 +931,13 @@ final class MainWindowController: NSWindowController,
             arenaView.resetMatchState()
             resetCombatAudioState()
             announcedDouble = false
+            announcedThirty = false
+            announcedEndingSoonRegular = false
+            announcedEndingSoonOvertime = false
             announcedOvertime = false
+            rightCrownBadges.resetCounts()
+            royalCenterCallout.hideImmediately()
+            towerCrownBanner.hideImmediately()
             lastCountdownSecond = nil
             lastCountdownPhase = nil
             _ = network.send(.startReplay(replayId: rid, viewSide: state.viewSide))
@@ -814,6 +967,15 @@ final class MainWindowController: NSWindowController,
         toggleMuteAll()
     }
 
+    func battleHudDidOpenSettings() {
+        graphicsModal.present(
+            with: graphicsSettings,
+            serverAddress: network.serverAddress,
+            infiniteElixir: infiniteElixirEnabled,
+            trayTheme: trayTheme
+        )
+    }
+
     func battleHudDidToggleInfiniteElixir() {
         guard inActiveMatch, currentMatchMode == .bot else { return }
         let nextState = !(snapshot?.infiniteElixir ?? infiniteElixirEnabled)
@@ -821,6 +983,7 @@ final class MainWindowController: NSWindowController,
         ClientStorage.saveInfiniteElixir(nextState)
         lobbyOverlay.setInfiniteElixir(nextState)
         graphicsModal.setInfiniteElixir(nextState)
+        battleTopBar.setOpponentName(currentOpponentTitle, subtitle: nextState ? "无限圣水 ∞" : "摩登都市校园")
         _ = network.send(.setInfiniteElixir(enabled: nextState))
     }
 
@@ -969,13 +1132,19 @@ final class MainWindowController: NSWindowController,
         // <16ms immediate client-side optimistic deploy ring before server round-trip
         let optimisticRadius = card.spell?.radius ?? card.trap?.triggerRadius ?? card.unit.map { $0.radius + 0.45 } ?? 1.15
         arenaView.addOptimisticDeployRing(wx: wx, wy: wy, radius: optimisticRadius, isMine: true)
-        audio.playDeploy()
+        audio.playDeploy(cardId: cardId)
         _ = network.send(.playCard(slotIndex: slot, x: wx, y: wy))
         cancelCardInteraction()
     }
 
     private func updateBattleHUD(snap: GameStateSnapshot) {
         battleTopBar.update(snapshot: snap)
+        let mySide = snap.mySide
+        let myC = mySide < snap.crowns.count ? snap.crowns[mySide] : 0
+        let enemyIdx = mySide == 0 ? 1 : 0
+        let enemyC = enemyIdx < snap.crowns.count ? snap.crowns[enemyIdx] : 0
+        rightCrownBadges.update(myCrowns: myC, enemyCrowns: enemyC)
+
         if inActiveMatch {
             battleBottomBar.update(snapshot: snap, selectedSlot: selectedSlot)
         }
@@ -983,12 +1152,24 @@ final class MainWindowController: NSWindowController,
 
         if snap.phase == .overtime && !announcedOvertime {
             announcedOvertime = true
-            eventBanner.show(text: "加时赛 · 突然死亡 ×2", accentHex: 0xEF4444, autoHideAfter: 2.2)
+            announcedThirty = true
+            announcedEndingSoonRegular = true
+            royalCenterCallout.showSuddenDeath()
             audio.playBgm(.overtime, restart: false, keepCurrentIfMissing: true)
         } else if snap.doubleElixir && !announcedDouble && snap.phase != .overtime {
             announcedDouble = true
-            eventBanner.show(text: "最后 1 分钟 · 双倍圣水 ×2", accentHex: 0xC084FC, autoHideAfter: 2.2)
+            royalCenterCallout.showSixtySecondsSequence()
+            audio.playDoubleElixirGong()
             audio.playBgm(.overtime, restart: false, keepCurrentIfMissing: true)
+        } else if snap.phase == .playing && !announcedThirty && snap.timeRemaining <= 30.0 && snap.timeRemaining > 12.0 {
+            announcedThirty = true
+            royalCenterCallout.showThirtySeconds()
+        } else if snap.phase == .playing && !announcedEndingSoonRegular && snap.timeRemaining <= 12.0 && snap.timeRemaining > 10.2 {
+            announcedEndingSoonRegular = true
+            royalCenterCallout.showMatchEndingSoon()
+        } else if snap.phase == .overtime && !announcedEndingSoonOvertime && snap.timeRemaining <= 12.0 && snap.timeRemaining > 10.2 {
+            announcedEndingSoonOvertime = true
+            royalCenterCallout.showMatchEndingSoon()
         }
 
         if snap.phase == .playing || snap.phase == .overtime {
@@ -1164,8 +1345,16 @@ final class MainWindowController: NSWindowController,
             lobbyOverlay.isHidden = true
             graphicsModal.dismiss()
             waitingModal.isHidden = true
-            resultModal.isHidden = true
+            resultModal.hideAndReset()
+            vsBannerView.hideImmediately()
+            royalCenterCallout.hideImmediately()
+            towerCrownBanner.hideImmediately()
+            fightBannerSeq += 1
+            matchEndSeq += 1
+            battleBottomBar.resetState()
             battleBottomBar.isHidden = true
+            rightCrownBadges.resetCounts()
+            rightCrownBadges.isHidden = false
             disconnectWifiView.hide()
             overtimeBorderView.setActive(false)
             finalCountdownView.reset()
@@ -1173,14 +1362,18 @@ final class MainWindowController: NSWindowController,
             lastCountdownSecond = nil
             lastCountdownPhase = nil
             announcedDouble = false
+            announcedThirty = false
+            announcedEndingSoonRegular = false
+            announcedEndingSoonOvertime = false
             announcedOvertime = false
             resetCombatAudioState()
 
+            currentOpponentTitle = "红方"
             battleTopBar.setReplayMode(true)
             battleTopBar.isHidden = false
             replayControlBar.isHidden = false
             audio.playBgm(.battle, restart: true)
-            eventBanner.show(text: "3D 战报回放已开始", accentHex: 0xC084FC, autoHideAfter: 1.8)
+            royalCenterCallout.showHeadline(title: "3D 战报回放", subtitle: "摩登都市校园", colorHex: 0xE879F9, duration: 1.6)
         }
 
         let prevSide = currentReplayState?.viewSide
@@ -1199,7 +1392,7 @@ final class MainWindowController: NSWindowController,
         if state.ended && !prevEnded {
             overtimeBorderView.setActive(false)
             finalCountdownView.reset()
-            eventBanner.show(text: "战报回放已结束", accentHex: 0x22C55E, autoHideAfter: 2.2)
+            royalCenterCallout.showHeadline(title: "战报回放已结束", colorHex: 0x4ADE80, duration: 2.0)
         }
     }
 
@@ -1215,7 +1408,14 @@ final class MainWindowController: NSWindowController,
 
         battleTopBar.isHidden = true
         battleBottomBar.isHidden = true
+        battleBottomBar.resetState()
+        rightCrownBadges.isHidden = true
         replayControlBar.isHidden = true
+        vsBannerView.hideImmediately()
+        royalCenterCallout.hideImmediately()
+        towerCrownBanner.hideImmediately()
+        fightBannerSeq += 1
+        matchEndSeq += 1
         eventBanner.hide()
         disconnectWifiView.hide()
         overtimeBorderView.setActive(false)
@@ -1250,7 +1450,7 @@ final class MainWindowController: NSWindowController,
             case .empBlast: audio.playEmpBlast()
             case .summonBurst: audio.playSummon()
             case .biteSlash: audio.playBite()
-            case .crownExplosion: audio.playCrown()
+            case .crownExplosion: break // Handled exclusively by tiered onTowerDestroyed -> playTowerCollapse(isKing:)
             default: break
             }
         }
@@ -1324,7 +1524,8 @@ final class MainWindowController: NSWindowController,
     }
 
     private func handlePlayAgain() {
-        resultModal.isHidden = true
+        matchEndSeq += 1
+        resultModal.hideAndReset()
         if lastRequestedMode == "quick" {
             lobbyDidRequestQuickMatch()
         } else if lastRequestedMode == "room" {
@@ -1350,10 +1551,17 @@ final class MainWindowController: NSWindowController,
 
         battleTopBar.isHidden = true
         battleBottomBar.isHidden = true
+        battleBottomBar.resetState()
+        rightCrownBadges.isHidden = true
         replayControlBar.isHidden = true
         graphicsModal.dismiss()
         waitingModal.isHidden = true
-        resultModal.isHidden = true
+        resultModal.hideAndReset()
+        vsBannerView.hideImmediately()
+        royalCenterCallout.hideImmediately()
+        towerCrownBanner.hideImmediately()
+        fightBannerSeq += 1
+        matchEndSeq += 1
         eventBanner.hide()
         disconnectWifiView.hide()
         overtimeBorderView.setActive(false)

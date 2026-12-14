@@ -1225,15 +1225,61 @@ void Renderer3D::resetMatchVisuals() {
   for (auto& p : particles_) p.active = false;
   ringVfx_.clear();
   dyingGhosts_.clear();
+  launchingCrowns_.clear();
   seenVfxIds_.clear();
   seenVfxOrder_.clear();
+  startSwoopTimer_ = 0.0f;
   shakeTimer_ = 0.0f;
+  shakeDuration_ = 0.25f;
   shakeIntensity_ = 0.0f;
 }
 
+void Renderer3D::triggerMatchStartSwoop() {
+  startSwoopTimer_ = 0.90f;
+}
+
+void Renderer3D::triggerTowerDestroyedVfx(float wx, float wy, bool isKing) {
+  float tx = wx - 9.0f;
+  float tz = wy - 16.0f;
+  XMFLOAT3 pos = {tx, 0.9f, tz};
+  // Tiered impact shake: Princess (0.42 world units) vs King (0.68 world units)
+  triggerShake(isKing ? 8.5f : 5.25f, isKing ? 0.48f : 0.34f);
+  spawnParticleBurst(pos, isKing ? 38 : 26, 0xfacc15, isKing ? 0.36f : 0.30f, isKing ? 6.8f : 5.6f, isKing ? 1.05f : 0.85f);
+  spawnParticleBurst(pos, isKing ? 24 : 16, 0xd6ccb6, isKing ? 0.38f : 0.32f, isKing ? 5.8f : 4.6f, isKing ? 0.95f : 0.78f);
+  spawnParticleBurst({tx, 1.3f, tz}, isKing ? 16 : 10, 0xfef3c7, 0.42f, 4.4f, 0.45f, 3.0f);
+  XMFLOAT3 flash = srgbHexToLinear(0xfff7ed);
+  ringVfx_.push_back({{tx, 0.28f, tz}, {flash.x, flash.y, flash.z, 0.98f}, 0.4f, isKing ? 4.2f : 3.0f, 0.28f, 0.28f});
+  XMFLOAT3 gold = srgbHexToLinear(0xfacc15);
+  ringVfx_.push_back({{tx, 0.18f, tz}, {gold.x, gold.y, gold.z, 0.96f}, 0.5f, isKing ? 5.2f : 3.8f, 0.62f, 0.62f});
+  if (isKing) {
+    XMFLOAT3 amber = srgbHexToLinear(0xf97316);
+    ringVfx_.push_back({{tx, 0.24f, tz}, {amber.x, amber.y, amber.z, 0.92f}, 0.3f, 6.4f, 0.78f, 0.78f});
+  }
+  launchingCrowns_.push_back({tx, tz, 0.92f, 0.92f, isKing});
+}
+
 void Renderer3D::triggerShake(float intensity, float duration) {
-  shakeIntensity_ = std::max(shakeIntensity_, intensity);
+  if (intensity >= shakeIntensity_ || shakeTimer_ <= 0.01f) {
+    shakeIntensity_ = std::max(shakeIntensity_, intensity);
+    shakeDuration_ = std::max(0.08f, std::max(shakeDuration_, duration));
+  }
   shakeTimer_ = std::max(shakeTimer_, duration);
+}
+
+void Renderer3D::seedTrailHpForSmokeTest(const std::string& id, bool isTower, float trailHp) {
+  if (isTower) {
+    auto it = towerStates_.find(id);
+    if (it != towerStates_.end()) {
+      it->second.trailHp = trailHp;
+      it->second.drainHoldTimer = 0.12f;
+    }
+  } else {
+    auto it = unitStates_.find(id);
+    if (it != unitStates_.end()) {
+      it->second.trailHp = trailHp;
+      it->second.drainHoldTimer = 0.12f;
+    }
+  }
 }
 
 void Renderer3D::addOptimisticDeployRing(float wx, float wy, float radius, bool isMine) {
@@ -1261,14 +1307,29 @@ void Renderer3D::updateCamera(int mySide, float dt) {
     targetZ = (3.05f + (1.65f - 3.05f) * t) * sign;
   }
 
-  camPos_ = {0.0f, 52.0f * distScale, 38.6f * sign * distScale};
+  // 0.9s Clash Royale Match-Start Camera Swoop (non-blocking easeOutCubic into standard portrait framing)
+  float swoopInv = 0.0f;
+  if (startSwoopTimer_ > 0.0f) {
+    startSwoopTimer_ = std::max(0.0f, startSwoopTimer_ - dt);
+    float u = 1.0f - (startSwoopTimer_ / 0.90f);
+    float ease = 1.0f - (1.0f - u) * (1.0f - u) * (1.0f - u);
+    swoopInv = 1.0f - ease;
+    distScale *= (1.0f + 0.22f * swoopInv);
+    targetZ -= 2.4f * sign * swoopInv;
+  }
+
+  camPos_ = {0.0f, (52.0f + 11.0f * swoopInv) * distScale, (38.6f + 6.5f * swoopInv) * sign * distScale};
 
   if (shakeTimer_ > 0.0f) {
     shakeTimer_ = std::max(0.0f, shakeTimer_ - dt);
-    float mag = shakeIntensity_ * 0.08f * (shakeTimer_ / 0.25f);
+    float ratio = shakeTimer_ / std::max(0.08f, shakeDuration_);
+    float mag = shakeIntensity_ * 0.08f * ratio;
     camPos_.x += (rand01() - 0.5f) * mag;
     camPos_.y += (rand01() - 0.5f) * mag;
-    if (shakeTimer_ == 0.0f) shakeIntensity_ = 0.0f;
+    if (shakeTimer_ == 0.0f) {
+      shakeIntensity_ = 0.0f;
+      shakeDuration_ = 0.25f;
+    }
   }
 
   XMVECTOR eye = XMLoadFloat3(&camPos_);
@@ -1603,6 +1664,35 @@ void Renderer3D::updateParticlesAndVfx(float dt) {
     alphaQueue_.push_back(item);
     ++i;
   }
+
+  // 3D Giant Spinning Golden Crown launching skyward from collapsed towers (cr_gameplay_3crown.mp4 00:55 / 01:11)
+  for (size_t i = 0; i < launchingCrowns_.size();) {
+    auto& c = launchingCrowns_[i];
+    c.life -= dt;
+    if (c.life <= 0.0f) {
+      launchingCrowns_.erase(launchingCrowns_.begin() + static_cast<ptrdiff_t>(i));
+      continue;
+    }
+    float u = 1.0f - std::clamp(c.life / std::max(0.05f, c.maxLife), 0.0f, 1.0f);
+    float cy = 1.6f + std::sin(u * kPi) * (c.isKing ? 6.8f : 5.2f) + u * 2.4f;
+    float sc = (c.isKing ? 1.38f : 1.12f) * (1.0f - std::max(0.0f, u - 0.72f) / 0.28f);
+    float yaw = u * kTwoPi * 2.5f;
+    XMMATRIX baseXform = XMMatrixMultiply(
+        XMMatrixMultiply(XMMatrixScaling(sc, sc, sc), XMMatrixRotationY(yaw)),
+        XMMatrixTranslation(c.x, cy, c.z));
+    // Sculpted voxel golden crown base + 4 gleaming crown prongs + cyan jewel band
+    emitBox(XMMatrixMultiply(XMMatrixScaling(1.25f, 0.42f, 1.25f), baseXform), 0xfbbf24, 1.0f, 0xfacc15, 0.65f, false);
+    emitBox(XMMatrixMultiply(XMMatrixScaling(1.30f, 0.16f, 1.30f), XMMatrixMultiply(XMMatrixTranslation(0, -0.08f, 0), baseXform)),
+            0x0ea5e9, 1.0f, 0x38bdf8, 0.75f, false);
+    const float pxOff[4] = {-0.48f, 0.48f, -0.48f, 0.48f};
+    const float pzOff[4] = {-0.48f, -0.48f, 0.48f, 0.48f};
+    for (int k = 0; k < 4; ++k) {
+      emitBox(XMMatrixMultiply(XMMatrixScaling(0.28f, 0.56f, 0.28f),
+                               XMMatrixMultiply(XMMatrixTranslation(pxOff[k], 0.36f, pzOff[k]), baseXform)),
+              0xfef08a, 1.0f, 0xfacc15, 0.80f, false);
+    }
+    ++i;
+  }
 }
 
 void Renderer3D::syncAndEmitEntities(const GameStateSnapshot& snap, float dt, float timeSec) {
@@ -1621,28 +1711,57 @@ void Renderer3D::syncAndEmitEntities(const GameStateSnapshot& snap, float dt, fl
       st.initialized = true;
       st.lastHp = t.hp;
       st.trailHp = t.hp;
+      st.drainHoldTimer = 0.0f;
+      st.prevAwake = t.awake;
+      st.wakeBounceTimer = 0.0f;
       st.turretYaw = baseYaw;
       st.turretDropY = (t.role == "king" && !t.awake) ? -0.72f : 0.0f;
+    }
+
+    float tx = t.x - 9.0f;
+    float tz = t.y - 16.0f;
+
+    // King Tower Wakeup: golden spark burst + spring turret lift overshoot!
+    if (t.role == "king" && !st.prevAwake && t.awake) {
+      st.wakeBounceTimer = 0.55f;
+      spawnParticleBurst({tx, 0.70f, tz}, 22, 0xfacc15, 0.24f, 5.2f, 0.72f, 4.2f);
+      spawnParticleBurst({tx, 1.90f, tz}, 12, 0xfef08a, 0.18f, 3.6f, 0.52f, 2.5f);
+      XMFLOAT3 gold = srgbHexToLinear(0xfacc15);
+      ringVfx_.push_back({{tx, 0.16f, tz}, {gold.x, gold.y, gold.z, 0.95f}, 0.9f, 3.4f, 0.52f, 0.52f});
+    }
+    st.prevAwake = t.awake;
+    if (st.wakeBounceTimer > 0.0f) {
+      st.wakeBounceTimer = std::max(0.0f, st.wakeBounceTimer - dt);
     }
 
     if (t.hp < st.lastHp) {
       st.hitFlash = 0.085f;
       st.recoil = 1.0f;
+      if (st.trailHp < st.lastHp) st.trailHp = st.lastHp;
+      st.drainHoldTimer = 0.12f;  // CR 120ms White Damage Drain hold!
+    } else if (t.hp > st.trailHp) {
+      st.trailHp = t.hp;
     }
     st.lastHp = t.hp;
-    st.trailHp += (t.hp - st.trailHp) * (1.0f - std::exp(-4.5f * dt));
+    if (st.drainHoldTimer > 0.0f) {
+      st.drainHoldTimer = std::max(0.0f, st.drainHoldTimer - dt);
+    } else {
+      st.trailHp += (t.hp - st.trailHp) * (1.0f - std::exp(-5.5f * dt));
+    }
     st.hitFlash = std::max(0.0f, st.hitFlash - dt);
     st.recoil = std::max(0.0f, st.recoil - dt * 5.0f);
 
-    float tx = t.x - 9.0f;
-    float tz = t.y - 16.0f;
-
     if (t.destroyed) {
       uint32_t teamMain = isMine ? 0x2563eb : 0xdc2626;
-      emitContactShadow(tx, 0.052f, tz, 1.55f, 0.45f);
-      emitBox(XMMatrixMultiply(XMMatrixScaling(2.0f, 0.18f, 2.0f), XMMatrixTranslation(tx, 0.12f, tz)), 0x475569);
-      emitBox(XMMatrixMultiply(XMMatrixScaling(0.42f, 0.30f, 0.42f), XMMatrixTranslation(tx - 0.5f, 0.25f, tz - 0.35f)), 0xd6ccb6);
-      emitBox(XMMatrixMultiply(XMMatrixScaling(0.36f, 0.26f, 0.36f), XMMatrixTranslation(tx + 0.4f, 0.22f, tz + 0.30f)), teamMain);
+      float rScale = (t.role == "king") ? 1.25f : 1.0f;
+      emitContactShadow(tx, 0.052f, tz, 1.75f * rScale, 0.58f);
+      // Charred scorch crater & voxel rubble pile (cr_gameplay_3crown.mp4 00:56)
+      emitBox(XMMatrixMultiply(XMMatrixScaling(2.35f * rScale, 0.12f, 2.35f * rScale), XMMatrixTranslation(tx, 0.08f, tz)), 0x2b313c, 1.0f, 0, 0, false);
+      emitBox(XMMatrixMultiply(XMMatrixScaling(1.75f * rScale, 0.20f, 1.65f * rScale), XMMatrixTranslation(tx + 0.08f, 0.16f, tz - 0.06f)), 0x475569);
+      emitBox(XMMatrixMultiply(XMMatrixScaling(0.56f * rScale, 0.38f, 0.48f * rScale), XMMatrixMultiply(XMMatrixRotationY(0.45f), XMMatrixTranslation(tx - 0.58f * rScale, 0.28f, tz - 0.38f * rScale))), 0xd6ccb6);
+      emitBox(XMMatrixMultiply(XMMatrixScaling(0.44f * rScale, 0.30f, 0.52f * rScale), XMMatrixMultiply(XMMatrixRotationY(-0.62f), XMMatrixTranslation(tx + 0.52f * rScale, 0.24f, tz + 0.36f * rScale))), teamMain);
+      emitBox(XMMatrixMultiply(XMMatrixScaling(0.38f * rScale, 0.24f, 0.38f * rScale), XMMatrixMultiply(XMMatrixRotationY(0.82f), XMMatrixTranslation(tx + 0.42f * rScale, 0.20f, tz - 0.54f * rScale))), 0xbcb29d);
+      emitBox(XMMatrixMultiply(XMMatrixScaling(0.32f * rScale, 0.22f, 0.36f * rScale), XMMatrixMultiply(XMMatrixRotationY(-0.25f), XMMatrixTranslation(tx - 0.44f * rScale, 0.19f, tz + 0.50f * rScale))), 0x64748b);
       continue;
     }
 
@@ -1680,12 +1799,17 @@ void Renderer3D::syncAndEmitEntities(const GameStateSnapshot& snap, float dt, fl
     if (it != glbModels_.end()) {
       JointPose pose;
       float targetDrop = (t.role == "king" && !t.awake) ? -0.72f : 0.0f;
-      st.turretDropY += (targetDrop - st.turretDropY) * std::min(1.0f, dt * 8.0f);
+      st.turretDropY += (targetDrop - st.turretDropY) * std::min(1.0f, dt * 10.0f);
+      float wakeSpring = 0.0f;
+      if (t.role == "king" && st.wakeBounceTimer > 0.0f) {
+        float wu = 1.0f - (st.wakeBounceTimer / 0.55f);
+        wakeSpring = std::sin(wu * kPi * 2.2f) * std::exp(-wu * 3.0f) * 0.24f;
+      }
 
       auto& tur = pose[static_cast<size_t>(JointId::Turret)];
       tur.active = true;
       tur.visible = (t.role != "king") || t.awake || (st.turretDropY > -0.62f);
-      tur.posOffset = {0.0f, st.turretDropY, 0.0f};
+      tur.posOffset = {0.0f, st.turretDropY + wakeSpring, 0.0f};
       tur.replaceRotation = true;
       tur.eulerXYZ = {0.0f, st.turretYaw - baseYaw, 0.0f};
 
@@ -1745,7 +1869,11 @@ void Renderer3D::syncAndEmitEntities(const GameStateSnapshot& snap, float dt, fl
       st.turretYaw = (u.owner == 0) ? kPi : 0.0f;
       st.lastHp = u.hp;
       st.trailHp = u.hp;
+      st.drainHoldTimer = 0.0f;
       st.walkPhase = rand01() * kTwoPi;
+      st.dropActive = (u.deployTimer > 0.05f);
+      st.dropElapsed = 0.0f;
+      st.landedDustSpawned = false;
     }
 
     float lerpAlpha = 1.0f - std::exp(-18.0f * dt);
@@ -1762,17 +1890,84 @@ void Renderer3D::syncAndEmitEntities(const GameStateSnapshot& snap, float dt, fl
     }
     st.visYaw = (u.layer == "building") ? targetYaw : lerpAngle(st.visYaw, targetYaw, std::min(1.0f, dt * 16.0f));
 
-    if (u.hp < st.lastHp) st.hitFlash = 0.08f;
+    if (u.hp < st.lastHp) {
+      st.hitFlash = 0.08f;
+      if (st.trailHp < st.lastHp) st.trailHp = st.lastHp;
+      st.drainHoldTimer = 0.12f;  // CR 120ms White Damage Drain hold!
+    } else if (u.hp > st.trailHp) {
+      st.trailHp = u.hp;
+    }
     st.lastHp = u.hp;
-    st.trailHp += (u.hp - st.trailHp) * (1.0f - std::exp(-5.0f * dt));
+    if (st.drainHoldTimer > 0.0f) {
+      st.drainHoldTimer = std::max(0.0f, st.drainHoldTimer - dt);
+    } else {
+      st.trailHp += (u.hp - st.trailHp) * (1.0f - std::exp(-5.5f * dt));
+    }
     st.hitFlash = std::max(0.0f, st.hitFlash - dt);
 
     float ux = st.visX - 9.0f;
     float uz = st.visY - 16.0f;
     float groundY = (u.layer == "air") ? 0.045f : getTerrainHeight(st.visX, st.visY);
 
+    // Supercell CR Air-Drop Slam + Squash-and-Stretch Bounce + Expanding Shadow + Landing Dust
+    float dropYOff = 0.0f;
+    float dropLatOff = 0.0f;
+    float squashY = 1.0f;
+    float squashXZ = 1.0f;
+    float shadowScale = 1.0f;
+    float shadowAlphaMul = 1.0f;
+    if (st.dropActive) {
+      st.dropElapsed += dt;
+      constexpr float kDropTotal = 0.36f;
+      float t = std::clamp(st.dropElapsed / kDropTotal, 0.0f, 1.0f);
+      if (u.layer == "air") {
+        float ease = 1.0f - (1.0f - t) * (1.0f - t) * (1.0f - t);
+        dropYOff = 1.85f * (1.0f - ease);
+        dropLatOff = -1.35f * (1.0f - ease);
+        shadowScale = 0.45f + 0.55f * ease;
+        shadowAlphaMul = 0.42f + 0.58f * ease;
+      } else {
+        if (t < 0.52f) {
+          float p = t / 0.52f;
+          dropYOff = 1.85f * (1.0f - p * p);
+          shadowScale = 0.42f + 0.58f * p;
+          shadowAlphaMul = 0.38f + 0.62f * p;
+        } else {
+          if (!st.landedDustSpawned) {
+            st.landedDustSpawned = true;
+            bool isHeavy = (u.kind == "pe_juggernaut" || u.kind == "disco_zombie" || u.kind == "buyi_kennel");
+            spawnParticleBurst({ux, groundY + 0.14f, uz}, isHeavy ? 14 : 8, 0xe7dec8,
+                               isHeavy ? 0.21f : 0.15f, isHeavy ? 3.8f : 2.5f, 0.42f, 5.5f);
+            XMFLOAT3 dust = srgbHexToLinear(0xe7dec8);
+            ringVfx_.push_back({{ux, groundY + 0.06f, uz}, {dust.x, dust.y, dust.z, isHeavy ? 0.72f : 0.50f},
+                                u.radius * 0.45f, u.radius * (isHeavy ? 2.4f : 1.7f), 0.30f, 0.30f});
+            if (isHeavy) {
+              triggerShake(2.0f, 0.18f);  // 0.16 world-unit heavy stomp shake!
+            }
+          }
+          if (t < 0.72f) {
+            float p = (t - 0.52f) / 0.20f;
+            float e = 1.0f - (1.0f - p) * (1.0f - p);
+            squashY = 1.0f + (0.84f - 1.0f) * e;
+            squashXZ = 1.0f + (1.12f - 1.0f) * e;
+          } else if (t < 0.88f) {
+            float p = (t - 0.72f) / 0.16f;
+            squashY = 0.84f + (1.06f - 0.84f) * p;
+            squashXZ = 1.12f + (0.97f - 1.12f) * p;
+          } else {
+            float p = (t - 0.88f) / 0.12f;
+            squashY = 1.06f + (1.0f - 1.06f) * p;
+            squashXZ = 0.97f + (1.0f - 0.97f) * p;
+          }
+        }
+      }
+      if (st.dropElapsed >= kDropTotal) {
+        st.dropActive = false;
+      }
+    }
+
     // Soft contact shadow AO + team ring + charge aura hugging terrain/bridge
-    emitContactShadow(ux, groundY + 0.014f, uz, u.radius * 1.28f, (u.layer == "air") ? 0.30f : 0.46f);
+    emitContactShadow(ux, groundY + 0.014f, uz, u.radius * 1.28f * shadowScale, ((u.layer == "air") ? 0.30f : 0.46f) * shadowAlphaMul);
     emitRing(ux, groundY + 0.024f, uz, u.radius * 1.02f, isMine ? 0x60a5fa : 0xf87171, 0.65f);
     if (u.charging) {
       emitRing(ux, groundY + 0.036f, uz, u.radius * 1.28f, 0xfacc15, 0.90f);
@@ -1783,15 +1978,15 @@ void Renderer3D::syncAndEmitEntities(const GameStateSnapshot& snap, float dt, fl
       emitRing(ux, 0.068f, uz, dr * pulse, 0x22d3ee, 0.36f);
     }
 
-    float deployScale = (u.deployTimer > 0.0f)
-                            ? (0.55f + 0.45f * (1.0f - u.deployTimer / std::max(0.1f, u.maxDeployTime)))
-                            : 1.0f;
     float hitScale = (st.hitFlash > 0.0f) ? 1.08f : 1.0f;
     float flashAmt = std::clamp(st.hitFlash / 0.08f, 0.0f, 1.0f);
-    float sc = deployScale * hitScale;
-    float bodyY = groundY;
+    float scXZ = hitScale * squashXZ;
+    float scY = hitScale * squashY;
+    float bodyY = groundY + dropYOff;
+    float bodyX = ux + std::sin(st.visYaw) * dropLatOff;
+    float bodyZ = uz + std::cos(st.visYaw) * dropLatOff;
     if (u.kind == "club_drone") {
-      bodyY = 2.0f + std::sin(timeSec * 4.5f) * 0.14f;
+      bodyY = 2.0f + std::sin(timeSec * 4.5f) * 0.14f + dropYOff;
     }
 
     float atkWave = (u.attackAnim > 0.0f) ? std::sin((u.attackAnim / 0.25f) * kPi) : 0.0f;
@@ -1799,8 +1994,8 @@ void Renderer3D::syncAndEmitEntities(const GameStateSnapshot& snap, float dt, fl
     float legSwing = isMoving ? std::sin(st.walkPhase) * 0.65f : 0.0f;
 
     XMMATRIX rootW = XMMatrixMultiply(
-        XMMatrixMultiply(XMMatrixScaling(sc, sc, sc), XMMatrixRotationY(st.visYaw)),
-        XMMatrixTranslation(ux, bodyY, uz));
+        XMMatrixMultiply(XMMatrixScaling(scXZ, scY, scXZ), XMMatrixRotationY(st.visYaw)),
+        XMMatrixTranslation(bodyX, bodyY, bodyZ));
 
     auto it = glbModels_.find(u.kind);
     if (it != glbModels_.end()) {
@@ -2085,7 +2280,7 @@ void Renderer3D::emitDeployOverlays(
     const std::string& selectedCardId,
     const DeployPreviewState& preview,
     float timeSec) {
-  // 1. Deploy forbidden zone mask + 1x1 CR tactical tile grid while holding a card
+  // 1. Authentic Clash Royale Crimson Spawn-Restriction Membrane + Bright Red Border + Dynamic Pocket Carving!
   if (!selectedCardId.empty()) {
     if (const CardDef* card = findCard(selectedCardId)) {
       if (card->kind != CardKind::Spell) {
@@ -2097,23 +2292,104 @@ void Renderer3D::emitDeployOverlays(
             if (t.x > ARENA_WIDTH * 0.5f) rightDown = true;
           }
         }
-        float mainZ = (snap.mySide == 0) ? -7.5f : 7.5f;
-        emitPlane(0.0f, 0.08f, mainZ, 18.0f, 17.0f, 0xff453a, 0.20f);
-        float pocketZ = (snap.mySide == 0) ? -4.0f : 4.0f;
-        if (leftDown) emitPlane(-4.5f, 0.09f, pocketZ, 8.5f, 6.0f, 0x30d158, 0.22f);
-        if (rightDown) emitPlane(4.5f, 0.09f, pocketZ, 8.5f, 6.0f, 0x30d158, 0.22f);
 
-        // Subtle 1x1 tactical grid lines on player's own half (batched via unitPlaneMesh_ instancing!)
-        float zMin = (snap.mySide == 0) ? 1.0f : -15.0f;
-        float zMax = (snap.mySide == 0) ? 15.0f : -1.0f;
-        float zMid = (zMin + zMax) * 0.5f;
-        float zSpan = zMax - zMin;
-        for (int gx = -8; gx <= 8; ++gx) {
-          emitPlane(static_cast<float>(gx), 0.064f, zMid, 0.032f, zSpan, 0xffffff, 0.14f);
+        const float pulseBorder = 0.84f + 0.12f * std::sin(timeSec * 6.5f);
+        constexpr uint32_t kCrimsonFill = 0xe12436;
+        constexpr uint32_t kCrimsonEdge = 0xff3b4e;
+        constexpr float kFillAlpha = 0.30f;
+        constexpr float kEdgeW = 0.24f;
+        constexpr float kFillY = 0.082f;
+        constexpr float kEdgeY = 0.092f;
+        constexpr float xMin = -8.3f;
+        constexpr float xMax = 8.3f;
+        constexpr float xMid = 0.0f;
+
+        auto emitRectFill = [&](float x0, float x1, float z0, float z1) {
+          float cx = (x0 + x1) * 0.5f;
+          float cz = (z0 + z1) * 0.5f;
+          emitPlane(cx, kFillY, cz, std::fabs(x1 - x0), std::fabs(z1 - z0), kCrimsonFill, kFillAlpha);
+        };
+        auto emitEdgeH = [&](float x0, float x1, float z) {
+          emitPlane((x0 + x1) * 0.5f, kEdgeY, z, std::fabs(x1 - x0) + kEdgeW, kEdgeW, kCrimsonEdge, pulseBorder);
+        };
+        auto emitEdgeV = [&](float x, float z0, float z1) {
+          emitPlane(x, kEdgeY, (z0 + z1) * 0.5f, kEdgeW, std::fabs(z1 - z0) + kEdgeW, kCrimsonEdge, pulseBorder);
+        };
+
+        // Mirror Z cleanly for Blue (mySide == 0, enemy at z < 0) vs Red (mySide == 1, enemy at z > 0)
+        float s = (snap.mySide == 0) ? 1.0f : -1.0f;
+        float zFar = -15.0f * s;      // Back wall of enemy side
+        float zPocket = -7.0f * s;    // Pocket unlock depth (wy = 9 for Blue, wy = 23 for Red)
+        float zRiverNear = -1.0f * s; // Enemy riverbank
+        float zRiverFar = 1.0f * s;   // Friendly riverbank
+
+        if (!leftDown && !rightDown) {
+          // Full enemy half + river restricted (exact match to cr_ref_battle_hud.png!)
+          emitRectFill(xMin, xMax, zFar, zRiverFar);
+          emitEdgeH(xMin, xMax, zFar);
+          emitEdgeH(xMin, xMax, zRiverFar);
+          emitEdgeV(xMin, zFar, zRiverFar);
+          emitEdgeV(xMax, zFar, zRiverFar);
+        } else if (leftDown && rightDown) {
+          // Both pockets unlocked! Back zone restricted + river strip restricted
+          emitRectFill(xMin, xMax, zFar, zPocket);
+          emitEdgeH(xMin, xMax, zFar);
+          emitEdgeH(xMin, xMax, zPocket);
+          emitEdgeV(xMin, zFar, zPocket);
+          emitEdgeV(xMax, zFar, zPocket);
+          // River strip remains non-deployable
+          emitRectFill(xMin, xMax, zRiverNear, zRiverFar);
+          emitEdgeH(xMin, xMax, zRiverNear);
+          emitEdgeH(xMin, xMax, zRiverFar);
+        } else if (leftDown) {
+          // Left enemy pocket carved out! Back band + right lane + river strip
+          emitRectFill(xMin, xMax, zFar, zPocket);
+          emitRectFill(xMid, xMax, zPocket, zRiverNear);
+          emitRectFill(xMin, xMax, zRiverNear, zRiverFar);
+          // Crisp bright red outline tracing the exact notched boundary!
+          emitEdgeH(xMin, xMax, zFar);
+          emitEdgeV(xMin, zFar, zPocket);
+          emitEdgeH(xMin, xMid, zPocket);
+          emitEdgeV(xMid, zPocket, zRiverNear);
+          emitEdgeH(xMin, xMid, zRiverNear);
+          emitEdgeV(xMin, zRiverNear, zRiverFar);
+          emitEdgeH(xMin, xMax, zRiverFar);
+          emitEdgeV(xMax, zFar, zRiverFar);
+        } else {
+          // Right enemy pocket carved out! Back band + left lane + river strip
+          emitRectFill(xMin, xMax, zFar, zPocket);
+          emitRectFill(xMin, xMid, zPocket, zRiverNear);
+          emitRectFill(xMin, xMax, zRiverNear, zRiverFar);
+          emitEdgeH(xMin, xMax, zFar);
+          emitEdgeV(xMax, zFar, zPocket);
+          emitEdgeH(xMid, xMax, zPocket);
+          emitEdgeV(xMid, zPocket, zRiverNear);
+          emitEdgeH(xMid, xMax, zRiverNear);
+          emitEdgeV(xMax, zRiverNear, zRiverFar);
+          emitEdgeH(xMin, xMax, zRiverFar);
+          emitEdgeV(xMin, zFar, zRiverFar);
         }
-        for (float gz = zMin; gz <= zMax + 0.01f; gz += 1.0f) {
-          emitPlane(0.0f, 0.064f, gz, 16.6f, 0.032f, 0xffffff, 0.14f);
-        }
+
+        // Subtle 1x1 tactical grid lines on player's own half (plus any unlocked pockets!)
+        auto emitTacticalGrid = [&](float gx0, float gx1, float gz0, float gz1) {
+          float gMinZ = std::min(gz0, gz1);
+          float gMaxZ = std::max(gz0, gz1);
+          float gMidZ = (gMinZ + gMaxZ) * 0.5f;
+          float gSpanZ = gMaxZ - gMinZ;
+          float gMidX = (gx0 + gx1) * 0.5f;
+          float gSpanX = gx1 - gx0;
+          for (float gx = std::ceil(gx0); gx <= gx1 + 0.01f; gx += 1.0f) {
+            emitPlane(gx, 0.064f, gMidZ, 0.032f, gSpanZ, 0xffffff, 0.13f);
+          }
+          for (float gz = std::ceil(gMinZ); gz <= gMaxZ + 0.01f; gz += 1.0f) {
+            emitPlane(gMidX, 0.064f, gz, gSpanX, 0.032f, 0xffffff, 0.13f);
+          }
+        };
+        float ownZ0 = (snap.mySide == 0) ? 1.0f : -15.0f;
+        float ownZ1 = (snap.mySide == 0) ? 15.0f : -1.0f;
+        emitTacticalGrid(-8.0f, 8.0f, ownZ0, ownZ1);
+        if (leftDown) emitTacticalGrid(-8.0f, 0.0f, zPocket, zRiverNear);
+        if (rightDown) emitTacticalGrid(0.0f, 8.0f, zPocket, zRiverNear);
       }
     }
   }

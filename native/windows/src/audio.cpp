@@ -205,6 +205,232 @@ std::vector<float> synthFallbackBark() {
   return buf;
 }
 
+std::vector<float> synthMatchStartHorn() {
+  constexpr float kDur = 1.05f;
+  const size_t count = static_cast<size_t>(kDur * kSampleRate);
+  std::vector<float> buf(count, 0.0f);
+  // Authentic Clash Royale opening horn triad (D4 -> F#4 -> A4 -> D5) + deep timpani boom!
+  struct Note { float t0; float dur; float freq; float amp; };
+  const Note notes[5] = {
+      {0.00f, 0.14f, 293.66f, 0.34f},
+      {0.12f, 0.14f, 369.99f, 0.36f},
+      {0.24f, 0.16f, 440.00f, 0.40f},
+      {0.38f, 0.64f, 587.33f, 0.46f},
+      {0.38f, 0.64f, 293.66f, 0.28f},
+  };
+  for (const auto& n : notes) {
+    size_t s0 = static_cast<size_t>(n.t0 * kSampleRate);
+    size_t len = static_cast<size_t>(n.dur * kSampleRate);
+    for (size_t i = 0; i < len && s0 + i < count; ++i) {
+      float t = static_cast<float>(i) / static_cast<float>(kSampleRate);
+      float u = t / n.dur;
+      float env = std::min(1.0f, t / 0.018f) * std::exp(-u * 2.4f);
+      float brass = std::sin(kTwoPi * n.freq * t) * 0.56f +
+                    triWave(kTwoPi * n.freq * 2.0f * t) * 0.30f +
+                    std::sin(kTwoPi * n.freq * 3.0f * t) * 0.14f;
+      buf[s0 + i] += std::tanh(brass * 1.45f) * env * n.amp;
+    }
+  }
+  // Timpani war-drum hits at 0.00s and 0.38s
+  const float drumTimes[2] = {0.00f, 0.38f};
+  for (float dt0 : drumTimes) {
+    size_t s0 = static_cast<size_t>(dt0 * kSampleRate);
+    size_t len = static_cast<size_t>(0.24f * kSampleRate);
+    float ph = 0.0f;
+    for (size_t i = 0; i < len && s0 + i < count; ++i) {
+      float t = static_cast<float>(i) / static_cast<float>(kSampleRate);
+      float f = 115.0f * std::pow(55.0f / 115.0f, std::min(1.0f, t / 0.16f));
+      ph += kTwoPi * f / static_cast<float>(kSampleRate);
+      float env = std::min(1.0f, t / 0.004f) * std::exp(-t * 14.0f);
+      buf[s0 + i] = std::clamp(buf[s0 + i] + std::sin(ph) * env * 0.42f, -0.94f, 0.94f);
+    }
+  }
+  return buf;
+}
+
+std::vector<float> synthDeployHeavy() {
+  constexpr float kDur = 0.34f;
+  const size_t count = static_cast<size_t>(kDur * kSampleRate);
+  std::vector<float> buf(count, 0.0f);
+  float phase = 0.0f;
+  uint32_t rng = 0x5511AA22u;
+  for (size_t i = 0; i < count; ++i) {
+    float t = static_cast<float>(i) / static_cast<float>(kSampleRate);
+    float u = t / kDur;
+    float freq = 132.0f * std::pow(36.0f / 132.0f, std::min(1.0f, u * 1.4f));
+    phase += kTwoPi * freq / static_cast<float>(kSampleRate);
+    float subEnv = std::min(1.0f, t / 0.005f) * std::exp(-u * 6.2f);
+    float crackEnv = std::min(1.0f, t / 0.002f) * std::exp(-t * 28.0f);
+    float v = std::tanh(std::sin(phase) * 1.6f) * subEnv * 0.52f + whiteNoise(rng) * crackEnv * 0.30f;
+    buf[i] = std::clamp(v, -0.92f, 0.92f);
+  }
+  return buf;
+}
+
+std::vector<float> synthDeployLight() {
+  constexpr float kDur = 0.16f;
+  const size_t count = static_cast<size_t>(kDur * kSampleRate);
+  std::vector<float> buf(count, 0.0f);
+  uint32_t rng = 0x99887766u;
+  for (size_t i = 0; i < count; ++i) {
+    float t = static_cast<float>(i) / static_cast<float>(kSampleRate);
+    float u = t / kDur;
+    float env = std::min(1.0f, t / 0.004f) * std::exp(-u * 7.5f);
+    float tone = std::sin(kTwoPi * 523.25f * t) * 0.45f + triWave(kTwoPi * 783.99f * t) * 0.35f;
+    float tap = whiteNoise(rng) * std::exp(-t * 60.0f) * 0.18f;
+    buf[i] = (tone * env * 0.34f) + tap;
+  }
+  return buf;
+}
+
+std::vector<float> synthDeploySpell() {
+  constexpr float kDur = 0.28f;
+  const size_t count = static_cast<size_t>(kDur * kSampleRate);
+  std::vector<float> buf(count, 0.0f);
+  float phase = 0.0f;
+  uint32_t rng = 0x31415926u;
+  for (size_t i = 0; i < count; ++i) {
+    float t = static_cast<float>(i) / static_cast<float>(kSampleRate);
+    float u = t / kDur;
+    float freq = 520.0f + 1180.0f * (1.0f - std::pow(1.0f - u, 2.0f));
+    phase += kTwoPi * freq / static_cast<float>(kSampleRate);
+    float env = std::min(1.0f, t / 0.008f) * std::exp(-u * 4.6f);
+    float v = (std::sin(phase) * 0.65f + std::sin(phase * 1.5f) * 0.22f + whiteNoise(rng) * 0.16f) * env * 0.34f;
+    buf[i] = v;
+  }
+  return buf;
+}
+
+std::vector<float> synthCardCycle() {
+  constexpr float kDur = 0.11f;
+  const size_t count = static_cast<size_t>(kDur * kSampleRate);
+  std::vector<float> buf(count, 0.0f);
+  float phase = 0.0f;
+  uint32_t rng = 0x10203040u;
+  for (size_t i = 0; i < count; ++i) {
+    float t = static_cast<float>(i) / static_cast<float>(kSampleRate);
+    float u = t / kDur;
+    float freq = 420.0f + 680.0f * u;
+    phase += kTwoPi * freq / static_cast<float>(kSampleRate);
+    float env = std::min(1.0f, t / 0.005f) * std::exp(-u * 8.0f);
+    buf[i] = (std::sin(phase) * 0.55f + whiteNoise(rng) * 0.35f) * env * 0.20f;
+  }
+  return buf;
+}
+
+std::vector<float> synthCardReady() {
+  // Subtle crisp glassy sparkle when a grayed-out card fills enough elixir and flashes full color!
+  return synthArpeggio({1174.66f, 1567.98f}, 0.028f, 0.11f, 0.14f);
+}
+
+std::vector<float> synthElixirFull() {
+  return synthArpeggio({1046.5f, 1318.51f}, 0.055f, 0.18f, 0.22f);
+}
+
+std::vector<float> synthDoubleElixirGong() {
+  constexpr float kDur = 1.35f;
+  const size_t count = static_cast<size_t>(kDur * kSampleRate);
+  std::vector<float> buf(count, 0.0f);
+  // Deep resonant bronze gong with inharmonic metallic overtones
+  const float partials[6] = {110.0f, 167.2f, 248.6f, 372.0f, 541.5f, 795.0f};
+  const float weights[6] = {0.50f, 0.36f, 0.28f, 0.20f, 0.14f, 0.09f};
+  const float decays[6] = {2.1f, 2.6f, 3.3f, 4.4f, 6.0f, 8.2f};
+  uint32_t rng = 0xC0FFEE11u;
+  for (size_t i = 0; i < count; ++i) {
+    float t = static_cast<float>(i) / static_cast<float>(kSampleRate);
+    float attack = std::min(1.0f, t / 0.008f);
+    float sum = 0.0f;
+    for (int p = 0; p < 6; ++p) {
+      float fm = std::sin(kTwoPi * 3.8f * t) * (p >= 2 ? 0.18f : 0.04f);
+      sum += std::sin(kTwoPi * partials[p] * t + fm) * weights[p] * std::exp(-t * decays[p]);
+    }
+    float strike = whiteNoise(rng) * std::exp(-t * 32.0f) * 0.26f;
+    buf[i] = std::clamp(std::tanh((sum + strike) * 1.15f) * attack * 0.48f, -0.92f, 0.92f);
+  }
+  return buf;
+}
+
+std::vector<float> synthKingWake() {
+  constexpr float kDur = 0.68f;
+  const size_t count = static_cast<size_t>(kDur * kSampleRate);
+  std::vector<float> buf(count, 0.0f);
+  // 0.00..0.24s mechanical cannon lift + 0.16..0.68s royal horn flourish
+  float liftPhase = 0.0f;
+  for (size_t i = 0; i < count; ++i) {
+    float t = static_cast<float>(i) / static_cast<float>(kSampleRate);
+    float v = 0.0f;
+    if (t < 0.26f) {
+      float u = t / 0.26f;
+      float f = 150.0f + 260.0f * u;
+      liftPhase += kTwoPi * f / static_cast<float>(kSampleRate);
+      float env = std::min(1.0f, t / 0.01f) * (1.0f - u * 0.7f);
+      v += triWave(liftPhase) * env * 0.26f;
+    }
+    if (t >= 0.14f) {
+      float ht = t - 0.14f;
+      float f = (ht < 0.14f) ? 392.0f : 587.33f;
+      float env = std::min(1.0f, ht / 0.018f) * std::exp(-ht * 4.2f);
+      float horn = std::sin(kTwoPi * f * ht) * 0.6f + triWave(kTwoPi * f * 2.0f * ht) * 0.3f;
+      v += std::tanh(horn * 1.3f) * env * 0.42f;
+    }
+    buf[i] = std::clamp(v, -0.90f, 0.90f);
+  }
+  return buf;
+}
+
+std::vector<float> synthTowerDestroy(bool isKing) {
+  float dur = isKing ? 0.96f : 0.66f;
+  const size_t count = static_cast<size_t>(dur * kSampleRate);
+  std::vector<float> buf(count, 0.0f);
+  float phase = 0.0f;
+  uint32_t rng = isKing ? 0xDEAD1001u : 0xBEEF2002u;
+  float fStart = isKing ? 115.0f : 145.0f;
+  float fEnd = isKing ? 28.0f : 40.0f;
+  for (size_t i = 0; i < count; ++i) {
+    float t = static_cast<float>(i) / static_cast<float>(kSampleRate);
+    float u = t / dur;
+    float f = fStart * std::pow(fEnd / fStart, std::min(1.0f, u * 1.3f));
+    phase += kTwoPi * f / static_cast<float>(kSampleRate);
+    float boomEnv = std::min(1.0f, t / 0.006f) * std::exp(-u * (isKing ? 3.6f : 5.0f));
+    float rubbleEnv = std::min(1.0f, t / 0.015f) * std::exp(-u * (isKing ? 4.2f : 5.8f));
+    float rumble = std::tanh(std::sin(phase) * 1.9f) * boomEnv * (isKing ? 0.56f : 0.46f);
+    float rubble = whiteNoise(rng) * rubbleEnv * (isKing ? 0.36f : 0.28f);
+    // Triumph short brass horn flourish riding atop the stone crumble (cr_gameplay_3crown.mp4 00:55 / 01:11!)
+    float horn = 0.0f;
+    if (t >= 0.08f) {
+      float ht = t - 0.08f;
+      float hf = isKing ? ((ht < 0.14f) ? 587.33f : 783.99f) : 523.25f;
+      float hEnv = std::min(1.0f, ht / 0.018f) * std::exp(-ht * (isKing ? 3.2f : 5.0f));
+      horn = (std::sin(kTwoPi * hf * ht) * 0.6f + triWave(kTwoPi * hf * 2.0f * ht) * 0.28f) * hEnv * 0.32f;
+    }
+    buf[i] = std::clamp(rumble + rubble + horn, -0.94f, 0.94f);
+  }
+  return buf;
+}
+
+std::vector<float> synthCrownStamp(float baseFreq) {
+  constexpr float kDur = 0.42f;
+  const size_t count = static_cast<size_t>(kDur * kSampleRate);
+  std::vector<float> buf(count, 0.0f);
+  float phase = 0.0f;
+  uint32_t rng = 0x77771111u;
+  for (size_t i = 0; i < count; ++i) {
+    float t = static_cast<float>(i) / static_cast<float>(kSampleRate);
+    float u = t / kDur;
+    // Heavy metallic slam + bright golden bell resonance
+    float slamF = 165.0f * std::pow(48.0f / 165.0f, std::min(1.0f, t / 0.10f));
+    phase += kTwoPi * slamF / static_cast<float>(kSampleRate);
+    float slam = (std::sin(phase) * 0.72f + whiteNoise(rng) * 0.28f) * std::exp(-t * 24.0f) * 0.48f;
+    float bellEnv = std::min(1.0f, t / 0.004f) * std::exp(-u * 5.0f);
+    float bell = (std::sin(kTwoPi * baseFreq * t) * 0.55f +
+                  std::sin(kTwoPi * baseFreq * 2.0f * t) * 0.28f +
+                  std::sin(kTwoPi * baseFreq * 3.01f * t) * 0.14f) *
+                 bellEnv * 0.40f;
+    buf[i] = std::clamp(slam + bell, -0.92f, 0.92f);
+  }
+  return buf;
+}
+
 std::vector<float> stereoInt16ToMonoFloatResampled(
     const std::vector<int16_t>& stereoPcm,
     float speedRatio,
@@ -236,6 +462,20 @@ void AudioEngine::buildSynthPresets() {
   };
   set(SfxId::UiClick, synthSweep(0.045f, 880.0f, 1180.0f, 0.05f, 0.22f, 6.0f));
   set(SfxId::Deploy, synthArpeggio({260.0f, 392.0f, 523.25f}, 0.04f, 0.14f, 0.28f));
+  set(SfxId::DeployHeavy, synthDeployHeavy());
+  set(SfxId::DeployLight, synthDeployLight());
+  set(SfxId::DeploySpell, synthDeploySpell());
+  set(SfxId::CardCycle, synthCardCycle());
+  set(SfxId::CardReady, synthCardReady());
+  set(SfxId::ElixirFull, synthElixirFull());
+  set(SfxId::MatchStartHorn, synthMatchStartHorn());
+  set(SfxId::DoubleElixirGong, synthDoubleElixirGong());
+  set(SfxId::KingWake, synthKingWake());
+  set(SfxId::TowerDestroyPrincess, synthTowerDestroy(false));
+  set(SfxId::TowerDestroyKing, synthTowerDestroy(true));
+  set(SfxId::CrownStamp1, synthCrownStamp(523.25f));
+  set(SfxId::CrownStamp2, synthCrownStamp(659.25f));
+  set(SfxId::CrownStamp3, synthCrownStamp(783.99f));
   set(SfxId::Hit, synthSweep(0.08f, 220.0f, 75.0f, 0.45f, 0.30f, 7.0f));
   set(SfxId::Emp, synthSweep(0.32f, 1400.0f, 140.0f, 0.25f, 0.36f, 3.8f));
   set(SfxId::TowerFire, synthSweep(0.16f, 180.0f, 48.0f, 0.55f, 0.38f, 5.2f));
@@ -506,6 +746,22 @@ void AudioEngine::playSfx(SfxId id, float pan) {
 void AudioEngine::playSfxAtWorldX(SfxId id, float worldX) {
   float pan = std::clamp(((worldX - 9.0f) / 9.0f) * 0.75f, -0.8f, 0.8f);
   playSfx(id, pan);
+}
+
+void AudioEngine::playDeploySfxForCard(const std::string& cardId, float worldX) {
+  if (cardId == "emp_pulse") {
+    playSfxAtWorldX(SfxId::DeploySpell, worldX);
+  } else if (cardId == "pe_juggernaut" || cardId == "disco_zombie" || cardId == "buyi_kennel") {
+    playSfxAtWorldX(SfxId::DeployHeavy, worldX);
+  } else {
+    playSfxAtWorldX(SfxId::DeployLight, worldX);
+  }
+}
+
+void AudioEngine::playCrownStamp(int crownIndex) {
+  if (crownIndex <= 0) playSfx(SfxId::CrownStamp1);
+  else if (crownIndex == 1) playSfx(SfxId::CrownStamp2);
+  else playSfx(SfxId::CrownStamp3);
 }
 
 void AudioEngine::playSplashFanfare() {

@@ -37,7 +37,7 @@ uint32_t rarityHex(CardRarity r) {
 std::string formatTimer(float seconds) {
   int sec = std::max(0, static_cast<int>(std::ceil(seconds)));
   char buf[16];
-  std::snprintf(buf, sizeof(buf), "%02d:%02d", sec / 60, sec % 60);
+  std::snprintf(buf, sizeof(buf), "%d:%02d", sec / 60, sec % 60);
   return buf;
 }
 
@@ -422,10 +422,10 @@ HitRect UiD2D::hitTest(float x, float y) const {
   return {};
 }
 
-bool UiD2D::isPointOverBattleHud(float x, float y, float /*width*/, float height) const {
-  if (y < 60.0f) return true;
-  if (y > height - 164.0f) return true;
-  (void)x;
+bool UiD2D::isPointOverBattleHud(float x, float y, float width, float height) const {
+  if (y > height - 150.0f) return true;
+  if (y < 72.0f && x < 176.0f) return true;
+  if (y < 64.0f && x > width - 106.0f) return true;
   return false;
 }
 
@@ -490,12 +490,53 @@ void UiD2D::drawTextShadowed(
   }
 }
 
-void UiD2D::drawElixirDropBadge(float cx, float cy, float size, const std::string& label, bool active) {
+void UiD2D::drawTextOutlined(
+    const std::string& utf8,
+    const D2D1_RECT_F& r,
+    IDWriteTextFormat* fmt,
+    D2D1_COLOR_F col,
+    D2D1_COLOR_F outlineCol,
+    DWRITE_TEXT_ALIGNMENT align,
+    float thickness) {
+  if (utf8.empty() || !fmt) return;
+  const float d = std::max(1.0f, thickness);
+  const float diag = d * 0.72f;
+  // Crisp bottom drop shadow for 3D Supercell punch
+  drawText(utf8, makeRect(r.left, r.top + d * 1.45f, r.right, r.bottom + d * 1.45f), fmt,
+           D2D1::ColorF(outlineCol.r, outlineCol.g, outlineCol.b, outlineCol.a * 0.72f), align);
+  // 8-direction thick black contour
+  const D2D1_POINT_2F offs[8] = {
+      {-d, 0}, {d, 0}, {0, -d}, {0, d},
+      {-diag, -diag}, {diag, -diag}, {-diag, diag}, {diag, diag},
+  };
+  for (const auto& o : offs) {
+    drawText(utf8, makeRect(r.left + o.x, r.top + o.y, r.right + o.x, r.bottom + o.y), fmt, outlineCol, align);
+  }
+  drawText(utf8, r, fmt, col, align);
+  drawText(utf8, makeRect(r.left + 0.45f, r.top, r.right + 0.45f, r.bottom), fmt, col, align);
+}
+
+void UiD2D::drawElixirDropBadge(float cx, float cy, float size, const std::string& label, bool active, bool goldenGlow) {
   if (!d2dFactory_ || !dc_) return;
-  float r = size * 0.44f;
+  float r = size * 0.45f;
   float tipY = cy - size * 0.64f;
   float botY = cy + size * 0.46f;
-  float sideX = r * 1.08f;
+  float sideX = r * 1.10f;
+
+  if (goldenGlow) {
+    D2D1_GRADIENT_STOP gStops[2] = {
+        {0.0f, colorFromHex(0xf472b6, 0.65f)},
+        {1.0f, D2D1::ColorF(0, 0, 0, 0)},
+    };
+    ComPtr<ID2D1GradientStopCollection> ggsc;
+    ComPtr<ID2D1RadialGradientBrush> gRad;
+    if (SUCCEEDED(dc_->CreateGradientStopCollection(gStops, 2, &ggsc)) &&
+        SUCCEEDED(dc_->CreateRadialGradientBrush(
+            D2D1::RadialGradientBrushProperties(D2D1::Point2F(cx, cy), D2D1::Point2F(0, 0), size * 0.92f, size * 0.92f),
+            ggsc.Get(), &gRad))) {
+      dc_->FillEllipse(D2D1::Ellipse(D2D1::Point2F(cx, cy), size * 0.92f, size * 0.92f), gRad.Get());
+    }
+  }
 
   ComPtr<ID2D1PathGeometry> geo;
   if (SUCCEEDED(d2dFactory_->CreatePathGeometry(&geo))) {
@@ -519,15 +560,15 @@ void UiD2D::drawElixirDropBadge(float cx, float cy, float size, const std::strin
 
       // Subtle dark drop shadow beneath teardrop
       dc_->SetTransform(D2D1::Matrix3x2F::Translation(0.0f, 1.8f));
-      brush_->SetColor(D2D1::ColorF(0.02f, 0.02f, 0.05f, 0.62f));
+      brush_->SetColor(D2D1::ColorF(0.02f, 0.02f, 0.05f, 0.68f));
       dc_->FillGeometry(geo.Get(), brush_.Get());
       dc_->SetTransform(D2D1::Matrix3x2F::Identity());
 
-      // Rich vertical glossy elixir gradient (magenta-purple when active, slate-charcoal when unaffordable)
+      // Vivid Clash Royale magenta-purple teardrop gradient (#FF7BFF -> #EC3AE8 -> #9E14B2)
       D2D1_GRADIENT_STOP stops[3] = {
-          {0.00f, active ? colorFromHex(0xf5a3ff) : colorFromHex(0x64748b)},
-          {0.42f, active ? colorFromHex(0xd946ef) : colorFromHex(0x334155)},
-          {1.00f, active ? colorFromHex(0x7e22ce) : colorFromHex(0x1e293b)},
+          {0.00f, active ? colorFromHex(0xff8cff) : colorFromHex(0x64748b)},
+          {0.42f, active ? colorFromHex(0xec3ae8) : colorFromHex(0x3b4454)},
+          {1.00f, active ? colorFromHex(0x9e14b2) : colorFromHex(0x1f2533)},
       };
       ComPtr<ID2D1GradientStopCollection> gsc;
       ComPtr<ID2D1LinearGradientBrush> lg;
@@ -537,52 +578,76 @@ void UiD2D::drawElixirDropBadge(float cx, float cy, float size, const std::strin
               gsc.Get(), &lg))) {
         dc_->FillGeometry(geo.Get(), lg.Get());
       } else {
-        brush_->SetColor(active ? colorFromHex(0xc026d3) : colorFromHex(0x334155));
+        brush_->SetColor(active ? colorFromHex(0xd946ef) : colorFromHex(0x334155));
         dc_->FillGeometry(geo.Get(), brush_.Get());
       }
 
       // Crisp dark outer outline + inner glossy crescent highlight
-      brush_->SetColor(active ? colorFromHex(0x3b0764, 0.92f) : colorFromHex(0x0f172a, 0.92f));
-      dc_->DrawGeometry(geo.Get(), brush_.Get(), 1.5f);
+      brush_->SetColor(goldenGlow ? colorFromHex(0xfef08a, 0.92f)
+                                  : (active ? colorFromHex(0x3b0764, 0.96f) : colorFromHex(0x0f172a, 0.94f)));
+      dc_->DrawGeometry(geo.Get(), brush_.Get(), goldenGlow ? 2.0f : 1.7f);
 
-      brush_->SetColor(D2D1::ColorF(1.0f, 1.0f, 1.0f, active ? 0.50f : 0.22f));
-      dc_->FillEllipse(D2D1::Ellipse(D2D1::Point2F(cx - r * 0.28f, cy - r * 0.14f), r * 0.20f, r * 0.34f), brush_.Get());
+      brush_->SetColor(D2D1::ColorF(1.0f, 1.0f, 1.0f, active ? 0.56f : 0.24f));
+      dc_->FillEllipse(D2D1::Ellipse(D2D1::Point2F(cx - r * 0.28f, cy - r * 0.14f), r * 0.21f, r * 0.35f), brush_.Get());
     }
   }
 
   if (!label.empty()) {
-    D2D1_RECT_F tr = makeRect(cx - size * 0.65f, cy - size * 0.22f, cx + size * 0.65f, cy + size * 0.56f);
-    drawTextShadowed(label, tr, fmtDisplayCost_.Get(),
+    D2D1_RECT_F tr = makeRect(cx - size * 0.72f, cy - size * 0.30f, cx + size * 0.72f, cy + size * 0.46f);
+    IDWriteTextFormat* useFmt = (size >= 26.0f) ? fmtDisplayNum_.Get() : fmtDisplayCost_.Get();
+    drawTextOutlined(label, tr, useFmt,
                      active ? D2D1::ColorF(1, 1, 1, 1) : colorFromHex(0xcbd5e1),
-                     D2D1::ColorF(0.05f, 0.02f, 0.12f, 0.90f), DWRITE_TEXT_ALIGNMENT_CENTER, 1.2f);
+                     D2D1::ColorF(0.06f, 0.02f, 0.12f, 0.96f), DWRITE_TEXT_ALIGNMENT_CENTER, (size >= 26.0f) ? 1.8f : 1.3f);
   }
 }
 
-void UiD2D::drawElixirOrb(float cx, float cy, float radius, const std::string& label, bool infinite) {
+void UiD2D::drawElixirOrb(
+    float cx,
+    float cy,
+    float radius,
+    const std::string& label,
+    bool infinite,
+    bool fullPulse,
+    bool doubleMode,
+    float timeSec) {
   if (!dc_) return;
   D2D1_POINT_2F center = D2D1::Point2F(cx, cy);
 
+  // Expanding CR 10-Elixir Overflow Pulse Ripples (notifies player not to leak elixir!)
+  if (fullPulse && !infinite) {
+    float p1 = std::fmod(timeSec * 1.45f, 1.0f);
+    float r1 = radius * (1.05f + p1 * 0.72f);
+    brush_->SetColor(D2D1::ColorF(1.0f, 0.88f, 1.0f, (1.0f - p1) * 0.72f));
+    dc_->DrawEllipse(D2D1::Ellipse(center, r1, r1), brush_.Get(), 2.2f * (1.0f - p1 * 0.5f));
+
+    float p2 = std::fmod(timeSec * 1.45f + 0.5f, 1.0f);
+    float r2 = radius * (1.05f + p2 * 0.72f);
+    brush_->SetColor(colorFromHex(0xe879f9, (1.0f - p2) * 0.60f));
+    dc_->DrawEllipse(D2D1::Ellipse(center, r2, r2), brush_.Get(), 1.8f);
+  }
+
   // Soft purple/gold outer halo
   {
+    float pulseBoost = (fullPulse && !infinite) ? (0.48f + 0.28f * std::sin(timeSec * 8.0f)) : (doubleMode ? 0.52f : 0.44f);
     D2D1_GRADIENT_STOP hStops[2] = {
-        {0.0f, infinite ? colorFromHex(0xfacc15, 0.42f) : colorFromHex(0xd946ef, 0.44f)},
+        {0.0f, (infinite || doubleMode) ? colorFromHex(0xfacc15, pulseBoost) : colorFromHex(0xd946ef, pulseBoost)},
         {1.0f, D2D1::ColorF(0, 0, 0, 0)},
     };
     ComPtr<ID2D1GradientStopCollection> hgsc;
     ComPtr<ID2D1RadialGradientBrush> hRad;
     if (SUCCEEDED(dc_->CreateGradientStopCollection(hStops, 2, &hgsc)) &&
         SUCCEEDED(dc_->CreateRadialGradientBrush(
-            D2D1::RadialGradientBrushProperties(center, D2D1::Point2F(0, 0), radius * 1.48f, radius * 1.48f),
+            D2D1::RadialGradientBrushProperties(center, D2D1::Point2F(0, 0), radius * 1.56f, radius * 1.56f),
             hgsc.Get(), &hRad))) {
-      dc_->FillEllipse(D2D1::Ellipse(center, radius * 1.48f, radius * 1.48f), hRad.Get());
+      dc_->FillEllipse(D2D1::Ellipse(center, radius * 1.56f, radius * 1.56f), hRad.Get());
     }
   }
 
   // Glossy 3D sphere gradient
   {
     D2D1_GRADIENT_STOP sStops[3] = {
-        {0.00f, infinite ? colorFromHex(0xfef08a) : colorFromHex(0xf5d0fe)},
-        {0.46f, infinite ? colorFromHex(0xf59e0b) : colorFromHex(0xc026d3)},
+        {0.00f, infinite ? colorFromHex(0xfef08a) : (fullPulse ? colorFromHex(0xffffff) : colorFromHex(0xf5d0fe))},
+        {0.46f, infinite ? colorFromHex(0xf59e0b) : (doubleMode ? colorFromHex(0xe879f9) : colorFromHex(0xc026d3))},
         {1.00f, infinite ? colorFromHex(0x92400e) : colorFromHex(0x6b21a8)},
     };
     ComPtr<ID2D1GradientStopCollection> sgsc;
@@ -599,14 +664,244 @@ void UiD2D::drawElixirOrb(float cx, float cy, float radius, const std::string& l
   }
 
   // Specular top-left highlight & crisp rim
-  brush_->SetColor(D2D1::ColorF(1.0f, 1.0f, 1.0f, 0.42f));
+  brush_->SetColor(D2D1::ColorF(1.0f, 1.0f, 1.0f, fullPulse ? 0.58f : 0.42f));
   dc_->FillEllipse(D2D1::Ellipse(D2D1::Point2F(cx - radius * 0.24f, cy - radius * 0.36f), radius * 0.42f, radius * 0.22f), brush_.Get());
-  brush_->SetColor(infinite ? colorFromHex(0xfef08a, 0.85f) : colorFromHex(0xf0abfc, 0.80f));
-  dc_->DrawEllipse(D2D1::Ellipse(center, radius, radius), brush_.Get(), 1.6f);
+  brush_->SetColor(infinite || doubleMode ? colorFromHex(0xfef08a, 0.92f)
+                                          : (fullPulse ? D2D1::ColorF(1.0f, 0.95f, 1.0f, 0.96f) : colorFromHex(0xf0abfc, 0.80f)));
+  dc_->DrawEllipse(D2D1::Ellipse(center, radius, radius), brush_.Get(), (fullPulse || doubleMode) ? 2.1f : 1.6f);
 
   D2D1_RECT_F tr = makeRect(cx - radius, cy - radius, cx + radius, cy + radius);
   drawTextShadowed(label, tr, fmtDisplayNum_.Get(), D2D1::ColorF(1, 1, 1, 1),
                    D2D1::ColorF(0.15f, 0.02f, 0.25f, 0.88f), DWRITE_TEXT_ALIGNMENT_CENTER, 1.5f);
+}
+
+void UiD2D::drawVectorCrown(float cx, float cy, float size, bool earned, float flashAlpha, bool blueBand) {
+  if (!dc_ || !d2dFactory_) return;
+  float w = size;
+  float h = size * 0.74f;
+  float l = cx - w * 0.5f;
+  float r = cx + w * 0.5f;
+  float t = cy - h * 0.52f;
+  float b = cy + h * 0.48f;
+  float bandTop = b - h * 0.28f;
+
+  ComPtr<ID2D1PathGeometry> geo;
+  if (SUCCEEDED(d2dFactory_->CreatePathGeometry(&geo))) {
+    ComPtr<ID2D1GeometrySink> sink;
+    if (SUCCEEDED(geo->Open(&sink))) {
+      sink->BeginFigure(D2D1::Point2F(l + w * 0.09f, b), D2D1_FIGURE_BEGIN_FILLED);
+      sink->AddLine(D2D1::Point2F(l, t + h * 0.22f));
+      sink->AddLine(D2D1::Point2F(l + w * 0.26f, t + h * 0.50f));
+      sink->AddLine(D2D1::Point2F(cx, t));
+      sink->AddLine(D2D1::Point2F(r - w * 0.26f, t + h * 0.50f));
+      sink->AddLine(D2D1::Point2F(r, t + h * 0.22f));
+      sink->AddLine(D2D1::Point2F(r - w * 0.09f, b));
+      sink->EndFigure(D2D1_FIGURE_END_CLOSED);
+      sink->Close();
+
+      // Drop shadow beneath crown
+      dc_->SetTransform(D2D1::Matrix3x2F::Translation(0.0f, 3.0f));
+      brush_->SetColor(D2D1::ColorF(0.02f, 0.02f, 0.06f, earned ? 0.58f : 0.35f));
+      dc_->FillGeometry(geo.Get(), brush_.Get());
+      dc_->SetTransform(D2D1::Matrix3x2F::Identity());
+
+      if (earned) {
+        D2D1_GRADIENT_STOP stops[3] = {
+            {0.00f, colorFromHex(0xfef08a)},
+            {0.48f, colorFromHex(0xfbbf24)},
+            {1.00f, colorFromHex(0xd97706)},
+        };
+        ComPtr<ID2D1GradientStopCollection> gsc;
+        ComPtr<ID2D1LinearGradientBrush> lg;
+        if (SUCCEEDED(dc_->CreateGradientStopCollection(stops, 3, &gsc)) &&
+            SUCCEEDED(dc_->CreateLinearGradientBrush(
+                D2D1::LinearGradientBrushProperties(D2D1::Point2F(cx, t), D2D1::Point2F(cx, b)),
+                gsc.Get(), &lg))) {
+          dc_->FillGeometry(geo.Get(), lg.Get());
+        } else {
+          brush_->SetColor(colorFromHex(0xfbbf24));
+          dc_->FillGeometry(geo.Get(), brush_.Get());
+        }
+        // Dark amber outline + Clash Royale cyan-blue or crimson velvet crown base band!
+        brush_->SetColor(colorFromHex(0x6b2f04, 0.96f));
+        dc_->DrawGeometry(geo.Get(), brush_.Get(), 2.2f);
+        uint32_t bandCol = blueBand ? 0x0ea5e9 : 0xbe123c;
+        uint32_t bandRim = blueBand ? 0x7dd3fc : 0xfda4af;
+        fillRoundRect(makeRect(l + w * 0.09f, bandTop, r - w * 0.09f, b - 1.0f), 3.5f,
+                      colorFromHex(bandCol, 0.96f), colorFromHex(bandRim, 0.78f), 1.0f);
+        float gemY = (bandTop + b) * 0.5f - 0.5f;
+        float gemR = std::max(2.6f, size * 0.068f);
+        brush_->SetColor(colorFromHex(0xfef08a));
+        dc_->FillEllipse(D2D1::Ellipse(D2D1::Point2F(cx - w * 0.23f, gemY), gemR * 0.85f, gemR * 0.85f), brush_.Get());
+        dc_->FillEllipse(D2D1::Ellipse(D2D1::Point2F(cx + w * 0.23f, gemY), gemR * 0.85f, gemR * 0.85f), brush_.Get());
+        brush_->SetColor(blueBand ? colorFromHex(0xfbbf24) : colorFromHex(0xfef08a));
+        dc_->FillEllipse(D2D1::Ellipse(D2D1::Point2F(cx, gemY), gemR * 1.28f, gemR * 1.28f), brush_.Get());
+        // Crown tip pearls
+        brush_->SetColor(colorFromHex(0xfef9c3));
+        float tipR = std::max(2.4f, size * 0.060f);
+        dc_->FillEllipse(D2D1::Ellipse(D2D1::Point2F(cx, t), tipR * 1.15f, tipR * 1.15f), brush_.Get());
+        dc_->FillEllipse(D2D1::Ellipse(D2D1::Point2F(l, t + h * 0.22f), tipR, tipR), brush_.Get());
+        dc_->FillEllipse(D2D1::Ellipse(D2D1::Point2F(r, t + h * 0.22f), tipR, tipR), brush_.Get());
+
+        if (flashAlpha > 0.01f) {
+          brush_->SetColor(D2D1::ColorF(1.0f, 0.99f, 0.90f, flashAlpha * 0.74f));
+          dc_->FillGeometry(geo.Get(), brush_.Get());
+        }
+      } else {
+        brush_->SetColor(colorFromHex(0x162038, 0.88f));
+        dc_->FillGeometry(geo.Get(), brush_.Get());
+        brush_->SetColor(colorFromHex(0x475569, 0.55f));
+        dc_->DrawGeometry(geo.Get(), brush_.Get(), 1.8f);
+      }
+    }
+  }
+}
+
+void UiD2D::drawSwallowtailRibbon(float cx, float cy, float bodyW, float bodyH, bool isBlue) {
+  if (!dc_ || !d2dFactory_) return;
+  float l = cx - bodyW * 0.5f;
+  float r = cx + bodyW * 0.5f;
+  float t = cy - bodyH * 0.5f;
+  float b = cy + bodyH * 0.5f;
+  float tailW = 28.0f;
+  float tailDrop = 6.0f;
+
+  uint32_t tailHex = isBlue ? 0x0e347a : 0x7a0c2c;
+  uint32_t foldHex = isBlue ? 0x071d4a : 0x4a0619;
+  uint32_t topHex = isBlue ? 0x2f88ff : 0xdc2658;
+  uint32_t botHex = isBlue ? 0x1652ba : 0x991138;
+  uint32_t rimHex = isBlue ? 0x7dd3fc : 0xfda4af;
+
+  // Folded Swallowtail end-flaps (left & right) tucked behind main ribbon (1:1 cr_ref_victory.png!)
+  auto drawTail = [&](bool isLeft) {
+    ComPtr<ID2D1PathGeometry> geo;
+    if (SUCCEEDED(d2dFactory_->CreatePathGeometry(&geo))) {
+      ComPtr<ID2D1GeometrySink> sink;
+      if (SUCCEEDED(geo->Open(&sink))) {
+        float dir = isLeft ? -1.0f : 1.0f;
+        float anchorX = isLeft ? (l + 8.0f) : (r - 8.0f);
+        float outerX = anchorX + dir * tailW;
+        float notchX = anchorX + dir * (tailW * 0.62f);
+        sink->BeginFigure(D2D1::Point2F(anchorX, t + tailDrop), D2D1_FIGURE_BEGIN_FILLED);
+        sink->AddLine(D2D1::Point2F(outerX, t + tailDrop));
+        sink->AddLine(D2D1::Point2F(notchX, cy + tailDrop));
+        sink->AddLine(D2D1::Point2F(outerX, b + tailDrop));
+        sink->AddLine(D2D1::Point2F(anchorX, b + tailDrop));
+        sink->EndFigure(D2D1_FIGURE_END_CLOSED);
+        sink->Close();
+        brush_->SetColor(colorFromHex(tailHex));
+        dc_->FillGeometry(geo.Get(), brush_.Get());
+        brush_->SetColor(D2D1::ColorF(0.03f, 0.04f, 0.08f, 0.72f));
+        dc_->DrawGeometry(geo.Get(), brush_.Get(), 1.6f);
+      }
+    }
+    // Dark fold crease triangle beneath main ribbon corner
+    ComPtr<ID2D1PathGeometry> fold;
+    if (SUCCEEDED(d2dFactory_->CreatePathGeometry(&fold))) {
+      ComPtr<ID2D1GeometrySink> sink;
+      if (SUCCEEDED(fold->Open(&sink))) {
+        float ex = isLeft ? l : r;
+        float ix = isLeft ? (l + 10.0f) : (r - 10.0f);
+        sink->BeginFigure(D2D1::Point2F(ex, b), D2D1_FIGURE_BEGIN_FILLED);
+        sink->AddLine(D2D1::Point2F(ix, b));
+        sink->AddLine(D2D1::Point2F(ix, b + tailDrop));
+        sink->EndFigure(D2D1_FIGURE_END_CLOSED);
+        sink->Close();
+        brush_->SetColor(colorFromHex(foldHex));
+        dc_->FillGeometry(fold.Get(), brush_.Get());
+      }
+    }
+  };
+  drawTail(true);
+  drawTail(false);
+
+  // Main ribbon drop shadow
+  fillRoundRect(makeRect(l, t + 4.0f, r, b + 4.0f), 6.0f, D2D1::ColorF(0.02f, 0.02f, 0.06f, 0.56f));
+
+  // Main fabric gradient body
+  D2D1_RECT_F bodyR = makeRect(l, t, r, b);
+  D2D1_GRADIENT_STOP stops[2] = {
+      {0.0f, colorFromHex(topHex)},
+      {1.0f, colorFromHex(botHex)},
+  };
+  ComPtr<ID2D1GradientStopCollection> gsc;
+  ComPtr<ID2D1LinearGradientBrush> lg;
+  if (SUCCEEDED(dc_->CreateGradientStopCollection(stops, 2, &gsc)) &&
+      SUCCEEDED(dc_->CreateLinearGradientBrush(
+          D2D1::LinearGradientBrushProperties(D2D1::Point2F(cx, t), D2D1::Point2F(cx, b)),
+          gsc.Get(), &lg))) {
+    dc_->FillRoundedRectangle(D2D1::RoundedRect(bodyR, 6.0f, 6.0f), lg.Get());
+  } else {
+    fillRoundRect(bodyR, 6.0f, colorFromHex(topHex));
+  }
+  // Crisp inner fabric stitch trim lines top & bottom + dark outer outline
+  brush_->SetColor(colorFromHex(rimHex, 0.55f));
+  dc_->DrawLine(D2D1::Point2F(l + 4.0f, t + 3.0f), D2D1::Point2F(r - 4.0f, t + 3.0f), brush_.Get(), 1.4f);
+  dc_->DrawLine(D2D1::Point2F(l + 4.0f, b - 3.0f), D2D1::Point2F(r - 4.0f, b - 3.0f), brush_.Get(), 1.2f);
+  fillRoundRect(bodyR, 6.0f, D2D1::ColorF(0, 0, 0, 0), D2D1::ColorF(0.04f, 0.04f, 0.10f, 0.88f), 2.0f);
+}
+
+void UiD2D::drawVelvetPillow(float cx, float cy, float w, float h, bool isBlue) {
+  if (!dc_) return;
+  D2D1_RECT_F pr = makeRect(cx - w * 0.5f, cy - h * 0.5f, cx + w * 0.5f, cy + h * 0.5f);
+  float rx = h * 0.48f;
+  // Soft shadow
+  fillRoundRect(makeRect(pr.left, pr.top + 3.0f, pr.right, pr.bottom + 3.0f), rx,
+                D2D1::ColorF(0.02f, 0.02f, 0.06f, 0.55f));
+  // Lush quilted velvet gradient (cr_ref_victory.png!)
+  D2D1_GRADIENT_STOP stops[3] = {
+      {0.00f, isBlue ? colorFromHex(0x60b8ff) : colorFromHex(0xfb608d)},
+      {0.50f, isBlue ? colorFromHex(0x2878e8) : colorFromHex(0xd62458)},
+      {1.00f, isBlue ? colorFromHex(0x144196) : colorFromHex(0x881034)},
+  };
+  ComPtr<ID2D1GradientStopCollection> gsc;
+  ComPtr<ID2D1LinearGradientBrush> lg;
+  if (SUCCEEDED(dc_->CreateGradientStopCollection(stops, 3, &gsc)) &&
+      SUCCEEDED(dc_->CreateLinearGradientBrush(
+          D2D1::LinearGradientBrushProperties(D2D1::Point2F(cx, pr.top), D2D1::Point2F(cx, pr.bottom)),
+          gsc.Get(), &lg))) {
+    dc_->FillRoundedRectangle(D2D1::RoundedRect(pr, rx, rx), lg.Get());
+  } else {
+    fillRoundRect(pr, rx, isBlue ? colorFromHex(0x2878e8) : colorFromHex(0xd62458));
+  }
+  // Upper pillow highlight + dark velvet piping outline
+  fillRoundRect(makeRect(pr.left + 8.0f, pr.top + 2.5f, pr.right - 8.0f, pr.top + h * 0.34f),
+                h * 0.16f, D2D1::ColorF(1, 1, 1, 0.28f));
+  fillRoundRect(pr, rx, D2D1::ColorF(0, 0, 0, 0), isBlue ? colorFromHex(0x0b2559) : colorFromHex(0x52081e), 1.8f);
+  // Iconic tufted velvet center dimple + 4 gentle crease lines
+  brush_->SetColor(isBlue ? colorFromHex(0x0e337a, 0.72f) : colorFromHex(0x660b26, 0.72f));
+  dc_->DrawLine(D2D1::Point2F(cx - w * 0.22f, cy - h * 0.16f), D2D1::Point2F(cx + w * 0.22f, cy + h * 0.16f), brush_.Get(), 1.2f);
+  dc_->DrawLine(D2D1::Point2F(cx + w * 0.22f, cy - h * 0.16f), D2D1::Point2F(cx - w * 0.22f, cy + h * 0.16f), brush_.Get(), 1.2f);
+  dc_->FillEllipse(D2D1::Ellipse(D2D1::Point2F(cx, cy), 4.2f, 2.8f), brush_.Get());
+  brush_->SetColor(D2D1::ColorF(1, 1, 1, 0.30f));
+  dc_->FillEllipse(D2D1::Ellipse(D2D1::Point2F(cx, cy - 0.8f), 2.2f, 1.3f), brush_.Get());
+}
+
+void UiD2D::drawCrestShield(float cx, float cy, float size, bool isBlue) {
+  if (!dc_ || !d2dFactory_) return;
+  float hw = size * 0.45f;
+  float hh = size * 0.52f;
+  ComPtr<ID2D1PathGeometry> geo;
+  if (SUCCEEDED(d2dFactory_->CreatePathGeometry(&geo))) {
+    ComPtr<ID2D1GeometrySink> sink;
+    if (SUCCEEDED(geo->Open(&sink))) {
+      sink->BeginFigure(D2D1::Point2F(cx - hw, cy - hh * 0.82f), D2D1_FIGURE_BEGIN_FILLED);
+      sink->AddLine(D2D1::Point2F(cx + hw, cy - hh * 0.82f));
+      sink->AddLine(D2D1::Point2F(cx + hw, cy + hh * 0.15f));
+      sink->AddLine(D2D1::Point2F(cx, cy + hh));
+      sink->AddLine(D2D1::Point2F(cx - hw, cy + hh * 0.15f));
+      sink->EndFigure(D2D1_FIGURE_END_CLOSED);
+      sink->Close();
+
+      brush_->SetColor(isBlue ? colorFromHex(0x1d4ed8) : colorFromHex(0xb91c1c));
+      dc_->FillGeometry(geo.Get(), brush_.Get());
+      brush_->SetColor(colorFromHex(0xfbbf24));
+      dc_->DrawGeometry(geo.Get(), brush_.Get(), 2.0f);
+      // Inner emblem diamond
+      brush_->SetColor(isBlue ? colorFromHex(0x7dd3fc) : colorFromHex(0xfef08a));
+      dc_->FillEllipse(D2D1::Ellipse(D2D1::Point2F(cx, cy - hh * 0.06f), hw * 0.38f, hw * 0.38f), brush_.Get());
+    }
+  }
 }
 
 void UiD2D::drawCrossedSwordsIcon(float cx, float cy, float size, bool colored) {
@@ -816,30 +1111,33 @@ void UiD2D::drawHpBar(
     float trailHp,
     float maxHp,
     bool isMine,
-    bool showNumber) {
+    bool showNumber,
+    int badgeLevel) {
   float ratio = std::clamp(hp / std::max(1.0f, maxHp), 0.0f, 1.0f);
   float trailRatio = std::clamp(std::max(ratio, trailHp / std::max(1.0f, maxHp)), 0.0f, 1.0f);
   float x = cx - w * 0.5f;
-  float rad = showNumber ? 4.5f : 2.2f;
+  float rad = showNumber ? 3.2f : 1.8f;
 
-  // Crisp Clash Royale dark outer shell & shadow
+  // Authentic Clash Royale slender dark-framed HP bar (cr_ref_action.png / cr_ref_start.png!)
   fillRoundRect(
-      makeRect(x - 2.0f, y - 1.5f, x + w + 2.0f, y + h + 2.5f),
-      rad + 1.5f,
-      D2D1::ColorF(0.03f, 0.04f, 0.07f, 0.94f),
-      D2D1::ColorF(1, 1, 1, showNumber ? 0.18f : 0.10f), 0.8f);
-  fillRoundRect(makeRect(x, y, x + w, y + h), rad, D2D1::ColorF(0.08f, 0.10f, 0.14f, 0.96f));
+      makeRect(x - 1.6f, y - 1.5f, x + w + 1.6f, y + h + 1.8f),
+      rad + 1.2f,
+      D2D1::ColorF(0.03f, 0.04f, 0.08f, 0.95f),
+      D2D1::ColorF(0.01f, 0.02f, 0.04f, 0.92f), 1.0f);
+  fillRoundRect(makeRect(x, y, x + w, y + h), rad, D2D1::ColorF(0.09f, 0.11f, 0.17f, 0.96f));
 
-  if (trailRatio > ratio) {
-    fillRoundRect(makeRect(x, y, x + w * trailRatio, y + h), rad, D2D1::ColorF(1.0f, 0.95f, 0.84f, 0.92f));
+  // Pure white 120ms White Damage Drain segment!
+  if (trailRatio > ratio + 0.004f) {
+    float trailW = std::max(2.0f, w * trailRatio);
+    fillRoundRect(makeRect(x, y, x + trailW, y + h), rad, D2D1::ColorF(1.0f, 1.0f, 1.0f, 0.98f));
   }
   if (ratio > 0.0f) {
-    float fillW = std::max(3.0f, w * ratio);
+    float fillW = std::max(2.5f, w * ratio);
     D2D1_RECT_F fillR = makeRect(x, y, x + fillW, y + h);
     D2D1_GRADIENT_STOP stops[3] = {
-        {0.00f, isMine ? colorFromHex(0x60a5fa) : colorFromHex(0xf87171)},
-        {0.48f, isMine ? colorFromHex(0x2563eb) : colorFromHex(0xef4444)},
-        {1.00f, isMine ? colorFromHex(0x1d4ed8) : colorFromHex(0xb91c1c)},
+        {0.00f, isMine ? colorFromHex(0x52c2ff) : colorFromHex(0xff627e)},
+        {0.50f, isMine ? colorFromHex(0x269bff) : colorFromHex(0xeb3858)},
+        {1.00f, isMine ? colorFromHex(0x136ad6) : colorFromHex(0xb81837)},
     };
     ComPtr<ID2D1GradientStopCollection> gsc;
     ComPtr<ID2D1LinearGradientBrush> lg;
@@ -849,29 +1147,53 @@ void UiD2D::drawHpBar(
             gsc.Get(), &lg))) {
       dc_->FillRoundedRectangle(D2D1::RoundedRect(fillR, rad, rad), lg.Get());
     } else {
-      fillRoundRect(fillR, rad, isMine ? colorFromHex(0x2563eb) : colorFromHex(0xef4444));
+      fillRoundRect(fillR, rad, isMine ? colorFromHex(0x269bff) : colorFromHex(0xeb3858));
     }
-    // Glossy upper specular band (1:1 stageA_battle_cr.png)
-    fillRoundRect(makeRect(x + 1.5f, y + 1.0f, x + std::max(2.0f, fillW - 1.5f), y + std::max(2.0f, h * 0.42f)),
-                  rad * 0.55f, D2D1::ColorF(1, 1, 1, 0.28f));
+    // Crisp white specular upper gloss strip
+    fillRoundRect(makeRect(x + 1.0f, y + 0.8f, x + std::max(2.0f, fillW - 1.0f), y + std::max(1.8f, h * 0.38f)),
+                  rad * 0.5f, D2D1::ColorF(1, 1, 1, 0.38f));
   }
+
   if (showNumber) {
+    // Small golden-trimmed crown/level badge anchored at LEFT end of tower HP bar (cr_ref_start.png!)
+    float bx = x - 7.5f;
+    float by = y + h * 0.5f - 1.5f;
+    drawVectorCrown(bx, by, 17.0f, true, 0.0f, isMine);
+    drawTextOutlined(std::to_string(std::max(1, badgeLevel)),
+                     makeRect(bx - 10.0f, by - 7.0f, bx + 10.0f, by + 9.0f),
+                     fmtTiny_.Get(), D2D1::ColorF(1, 1, 1, 1),
+                     D2D1::ColorF(0.05f, 0.03f, 0.01f, 0.96f), DWRITE_TEXT_ALIGNMENT_CENTER, 1.1f);
+
+    // Bold black-outlined white HP digits FLOATING DIRECTLY ABOVE the slender bar (cr_ref_action.png!)
     std::string num = std::to_string(std::max(0, static_cast<int>(std::lround(hp))));
-    drawTextShadowed(num, makeRect(x, y - 1.5f, x + w, y + h + 1.0f),
+    drawTextOutlined(num, makeRect(x - 4.0f, y - 16.0f, x + w + 4.0f, y - 0.5f),
                      fmtDisplayHp_.Get(), D2D1::ColorF(1, 1, 1, 1),
-                     D2D1::ColorF(0.02f, 0.03f, 0.06f, 0.92f), DWRITE_TEXT_ALIGNMENT_CENTER, 1.1f);
+                     D2D1::ColorF(0.02f, 0.03f, 0.07f, 0.96f), DWRITE_TEXT_ALIGNMENT_CENTER, 1.4f);
+  } else {
+    // Tiny left team-colored badge block for unit HP bars (cr_ref_action.png!)
+    D2D1_RECT_F sq = makeRect(x - 6.5f, y - 1.5f, x - 0.5f, y + h + 1.5f);
+    fillRoundRect(sq, 1.8f, isMine ? colorFromHex(0x269bff) : colorFromHex(0xeb3858),
+                  D2D1::ColorF(0.03f, 0.04f, 0.08f, 0.95f), 1.0f);
   }
 }
 
-void UiD2D::drawDeployClock(float cx, float cy, float radius, float progressRemaining) {
+void UiD2D::drawDeployClock(float cx, float cy, float radius, float progressRemaining, bool isMine) {
   float frac = std::clamp(progressRemaining, 0.0f, 1.0f);
   if (frac <= 0.01f || !d2dFactory_) return;
 
-  // Dark translucent clock face + white rim
-  brush_->SetColor(D2D1::ColorF(0.05f, 0.07f, 0.12f, 0.82f));
-  dc_->FillEllipse(D2D1::Ellipse(D2D1::Point2F(cx, cy), radius + 1.5f, radius + 1.5f), brush_.Get());
+  // Soft outer aura
+  brush_->SetColor(isMine ? colorFromHex(0x38bdf8, 0.28f) : colorFromHex(0xf87171, 0.28f));
+  dc_->FillEllipse(D2D1::Ellipse(D2D1::Point2F(cx, cy), radius + 4.5f, radius + 4.5f), brush_.Get());
 
-  // Pie wedge showing remaining deploy countdown (sweeping clockwise from 12 o'clock)
+  // Tiny stopwatch golden crown nub at 12 o'clock (cr_ref_action.png!)
+  fillRoundRect(makeRect(cx - 2.6f, cy - radius - 4.2f, cx + 2.6f, cy - radius - 0.8f), 1.2f,
+                colorFromHex(0xfacc15), colorFromHex(0x451a03), 0.9f);
+
+  // Dark metallic clock face
+  brush_->SetColor(D2D1::ColorF(0.05f, 0.07f, 0.13f, 0.92f));
+  dc_->FillEllipse(D2D1::Ellipse(D2D1::Point2F(cx, cy), radius + 1.2f, radius + 1.2f), brush_.Get());
+
+  // High-contrast blue/red sweeping pie wedge
   ComPtr<ID2D1PathGeometry> geo;
   if (SUCCEEDED(d2dFactory_->CreatePathGeometry(&geo))) {
     ComPtr<ID2D1GeometrySink> sink;
@@ -889,13 +1211,16 @@ void UiD2D::drawDeployClock(float cx, float cy, float radius, float progressRema
           sweep > kPi ? D2D1_ARC_SIZE_LARGE : D2D1_ARC_SIZE_SMALL));
       sink->EndFigure(D2D1_FIGURE_END_CLOSED);
       sink->Close();
-      brush_->SetColor(colorFromHex(0x38bdf8, 0.92f));
+      brush_->SetColor(isMine ? colorFromHex(0x269bff, 0.96f) : colorFromHex(0xeb3858, 0.96f));
       dc_->FillGeometry(geo.Get(), brush_.Get());
     }
   }
 
-  brush_->SetColor(D2D1::ColorF(1, 1, 1, 0.85f));
-  dc_->DrawEllipse(D2D1::Ellipse(D2D1::Point2F(cx, cy), radius + 1.0f, radius + 1.0f), brush_.Get(), 1.5f);
+  // Golden outer clock bezel + crisp dark rim
+  brush_->SetColor(colorFromHex(0x451a03, 0.92f));
+  dc_->DrawEllipse(D2D1::Ellipse(D2D1::Point2F(cx, cy), radius + 2.0f, radius + 2.0f), brush_.Get(), 1.4f);
+  brush_->SetColor(colorFromHex(0xfde047, 0.96f));
+  dc_->DrawEllipse(D2D1::Ellipse(D2D1::Point2F(cx, cy), radius + 0.8f, radius + 0.8f), brush_.Get(), 1.8f);
 }
 
 void UiD2D::drawWifiDisconnectIcon(float cx, float cy, float timeSec) {
@@ -943,17 +1268,18 @@ void UiD2D::drawWorldHud(const UiViewState& ui, const GameStateSnapshot& snap, c
     if (!pt.visible) continue;
 
     float trail = renderer.getTowerTrailHp(t.id, t.hp);
-    float barW = t.role == "king" ? 66.0f : 56.0f;
-    drawHpBar(pt.x, pt.y - 7.0f, barW, 14.5f, t.hp, trail, t.maxHp, isMine, true);
+    float barW = t.role == "king" ? 58.0f : 50.0f;
+    int lv = isMine ? ui.record.level() : std::max(1, ui.record.level());
+    drawHpBar(pt.x + 3.0f, pt.y + 1.0f, barW, 7.5f, t.hp, trail, t.maxHp, isMine, true, lv);
 
     if (t.role == "king" && !t.awake) {
-      float zY = pt.y - 10.0f + std::sin(ui.timeSec * 3.0f) * 2.0f;
-      drawGlassPill(pt.x + barW * 0.5f + 12.0f, zY, "Zzz", D2D1::ColorF(1, 1, 1, 0.96f),
+      float zY = pt.y - 6.0f + std::sin(ui.timeSec * 3.0f) * 2.0f;
+      drawGlassPill(pt.x + barW * 0.5f + 16.0f, zY, "Zzz", D2D1::ColorF(1, 1, 1, 0.96f),
                     D2D1::ColorF(0.05f, 0.06f, 0.10f, 0.92f), D2D1::ColorF(1, 1, 1, 0.24f), 9.5f, 15.0f);
     }
   }
 
-  // 2. Units HP, CR 1-Second Deploy Clock & Slow status
+  // 2. Units HP, CR 1-Second Golden Deploy Clock & Slow status
   for (const auto& u : snap.units) {
     float vx = u.x, vy = u.y;
     renderer.getUnitVisualPos(u.id, u.x, u.y, vx, vy);
@@ -969,10 +1295,10 @@ void UiD2D::drawWorldHud(const UiViewState& ui, const GameStateSnapshot& snap, c
     if (!pt.visible) continue;
     bool isMine = (u.owner == snap.mySide);
     float trail = renderer.getUnitTrailHp(u.id, u.hp);
-    drawHpBar(pt.x, pt.y, 34.0f, 5.5f, u.hp, trail, u.maxHp, isMine, false);
+    drawHpBar(pt.x + 2.0f, pt.y, 32.0f, 4.5f, u.hp, trail, u.maxHp, isMine, false);
 
     if (u.deployTimer > 0.01f) {
-      drawDeployClock(pt.x, pt.y - 14.0f, 9.5f, u.deployTimer / std::max(0.1f, u.maxDeployTime));
+      drawDeployClock(pt.x, pt.y - 14.0f, 9.5f, u.deployTimer / std::max(0.1f, u.maxDeployTime), isMine);
     }
 
     if (u.slowTimer > 0.0f) {
@@ -1012,7 +1338,7 @@ void UiD2D::drawWorldHud(const UiViewState& ui, const GameStateSnapshot& snap, c
     }
   }
 
-  // 5. Floating Callouts
+  // 5. Floating Callouts (Server VFX + Local client callouts such as "国王塔苏醒!")
   for (const auto& v : snap.vfx) {
     if (v.kind != "callout" || v.text.empty()) continue;
     auto pt = renderer.worldToScreen(v.x, v.y, 1.95f);
@@ -1026,6 +1352,71 @@ void UiD2D::drawWorldHud(const UiViewState& ui, const GameStateSnapshot& snap, c
         D2D1::ColorF(0.06f, 0.06f, 0.09f, 0.82f * alpha),
         colorFromHex(hex, 0.55f * alpha),
         11.5f, 22.0f);
+  }
+  for (const auto& lc : ui.localCallouts) {
+    if (lc.ttl <= 0.0f || lc.text.empty()) continue;
+    auto pt = renderer.worldToScreen(lc.worldX, lc.worldY, 3.62f * TOWER_VISUAL_SCALE + 0.14f);
+    if (!pt.visible) continue;
+    float prog = 1.0f - std::clamp(lc.ttl / std::max(0.05f, lc.maxTtl), 0.0f, 1.0f);
+    float alpha = std::clamp(1.0f - std::max(0.0f, prog - 0.60f) / 0.40f, 0.0f, 1.0f);
+    drawGlassPill(
+        pt.x, pt.y - 26.0f - prog * 24.0f, lc.text,
+        colorFromHex(lc.colorHex, alpha),
+        D2D1::ColorF(0.06f, 0.05f, 0.11f, 0.90f * alpha),
+        colorFromHex(lc.colorHex, 0.88f * alpha),
+        12.0f, 24.0f);
+  }
+
+  // 6. Authentic CR Deploy Floats: borderless bold Card Name + glowing purple "-N" teardrop (cr_live_match1.mp4 00:28!)
+  for (const auto& df : ui.deployFloats) {
+    if (df.age >= df.maxAge || df.cardName.empty()) continue;
+    auto pt = renderer.worldToScreen(df.worldX, df.worldY, df.elev);
+    if (!pt.visible) continue;
+    float u = std::clamp(df.age / std::max(0.1f, df.maxAge), 0.0f, 1.0f);
+    float rise = 28.0f * (1.0f - (1.0f - u) * (1.0f - u));
+    float alpha = (u < 0.66f) ? std::clamp(u / 0.10f, 0.0f, 1.0f) : std::clamp((1.0f - u) / 0.34f, 0.0f, 1.0f);
+    if (alpha <= 0.01f) continue;
+
+    float popScale = 1.0f;
+    if (df.age < 0.18f) {
+      float p = df.age / 0.18f;
+      popScale = (p < 0.62f) ? (0.72f + (1.10f - 0.72f) * (p / 0.62f))
+                             : (1.10f + (1.00f - 1.10f) * ((p - 0.62f) / 0.38f));
+    }
+
+    float fx = pt.x;
+    float fy = pt.y - 32.0f - rise;
+    D2D1_RECT_F layerBounds = makeRect(fx - 96.0f, fy - 34.0f, fx + 96.0f, fy + 38.0f);
+    dc_->PushLayer(
+        D2D1::LayerParameters1(layerBounds, nullptr, D2D1_ANTIALIAS_MODE_PER_PRIMITIVE, D2D1::IdentityMatrix(), alpha),
+        nullptr);
+    dc_->SetTransform(D2D1::Matrix3x2F::Scale(popScale, popScale, D2D1::Point2F(fx, fy)));
+
+    // Crisp Supercell thick-black-outlined white card name
+    drawTextOutlined(df.cardName, makeRect(fx - 84.0f, fy - 24.0f, fx + 84.0f, fy - 3.0f),
+                     fmtBody_.Get(), D2D1::ColorF(1, 1, 1, 1),
+                     D2D1::ColorF(0.03f, 0.02f, 0.07f, 0.98f), DWRITE_TEXT_ALIGNMENT_CENTER, 1.9f);
+
+    // Soft magenta halo + glowing purple "-N" elixir teardrop directly beneath card name!
+    if (df.cost > 0) {
+      float dropY = fy + 10.5f;
+      D2D1_GRADIENT_STOP hStops[2] = {
+          {0.0f, colorFromHex(0xec3ae8, 0.56f)},
+          {1.0f, D2D1::ColorF(0.92f, 0.23f, 0.91f, 0.0f)},
+      };
+      ComPtr<ID2D1GradientStopCollection> hgsc;
+      ComPtr<ID2D1RadialGradientBrush> hRad;
+      if (SUCCEEDED(dc_->CreateGradientStopCollection(hStops, 2, &hgsc)) &&
+          SUCCEEDED(dc_->CreateRadialGradientBrush(
+              D2D1::RadialGradientBrushProperties(D2D1::Point2F(fx, dropY), D2D1::Point2F(0, 0), 20.0f, 18.0f),
+              hgsc.Get(), &hRad))) {
+        dc_->FillEllipse(D2D1::Ellipse(D2D1::Point2F(fx, dropY), 20.0f, 18.0f), hRad.Get());
+      }
+      drawElixirDropBadge(fx, dropY, 21.0f, "-" + std::to_string(df.cost), true, false);
+    }
+
+    dc_->SetTransform(D2D1::Matrix3x2F::Identity());
+    dc_->PopLayer();
   }
 }
 
@@ -1053,227 +1444,327 @@ void UiD2D::drawBattleChrome(const UiViewState& ui, const GameStateSnapshot& sna
     dc_->DrawRoundedRectangle(D2D1::RoundedRect(makeRect(9.0f, 9.0f, W - 9.0f, H - 9.0f), 14.0f, 14.0f), brush_.Get(), 2.5f);
   }
 
-  // --- FLOATING FROSTED TOP CAPSULE (1:1 stageA_battle_cr.png) ---
-  float topL = 12.0f;
-  float topT = 10.0f;
-  float topH = 48.0f;
-  float topR = W - 12.0f;
-  float topCy = topT + topH * 0.5f;
-
-  // Soft drop shadow behind top pill
-  fillRoundRect(makeRect(topL, topT + 3.0f, topR, topT + topH + 3.0f), 24.0f, D2D1::ColorF(0.01f, 0.02f, 0.05f, 0.44f));
-  fillRoundRect(makeRect(topL, topT, topR, topT + topH), 24.0f,
-                D2D1::ColorF(0.08f, 0.12f, 0.20f, 0.80f),
-                snap.phase == "overtime" ? colorFromHex(0xfacc15, 0.72f) : D2D1::ColorF(1, 1, 1, 0.20f), 1.2f);
-  // Subtle upper inner sheen
-  brush_->SetColor(D2D1::ColorF(1, 1, 1, 0.10f));
-  dc_->DrawLine(D2D1::Point2F(topL + 22.0f, topT + 1.5f), D2D1::Point2F(topR - 22.0f, topT + 1.5f), brush_.Get(), 1.0f);
-
-  // Left circular translucent buttons: [🔊] [∞ (bot only)] [✕]
-  float btnD = 34.0f;
-  float btnGap = 7.0f;
-  float bx = topL + 8.0f;
-
-  // 1. Mute circle button
-  D2D1_RECT_F muteR = makeRect(bx, topCy - btnD * 0.5f, bx + btnD, topCy + btnD * 0.5f);
-  fillRoundRect(muteR, btnD * 0.5f,
-                ui.muted ? colorFromHex(0x475569, 0.78f) : D2D1::ColorF(1, 1, 1, 0.10f),
-                D2D1::ColorF(1, 1, 1, 0.22f), 1.0f);
-  drawSpeakerIcon(bx + btnD * 0.5f, topCy, 16.0f, ui.muted, D2D1::ColorF(1, 1, 1, 0.94f));
-  addHit(muteR, UiAction::ToggleMute);
-  bx += btnD + btnGap;
-
-  // 2. Infinite Elixir circle button (Bot matches only)
-  if (ui.matchMode == "bot") {
-    bool inf = snap.infiniteElixir;
-    D2D1_RECT_F infR = makeRect(bx, topCy - btnD * 0.5f, bx + btnD, topCy + btnD * 0.5f);
-    fillRoundRect(infR, btnD * 0.5f,
-                  inf ? colorFromHex(0x7c3aed, 0.92f) : D2D1::ColorF(1, 1, 1, 0.10f),
-                  inf ? colorFromHex(0xd8b4fe, 0.90f) : D2D1::ColorF(1, 1, 1, 0.22f), inf ? 1.5f : 1.0f);
-    drawText("∞", infR, fmtHeading_.Get(), D2D1::ColorF(1, 1, 1, 0.96f), DWRITE_TEXT_ALIGNMENT_CENTER);
-    addHit(infR, UiAction::ToggleInfiniteBattle);
-    bx += btnD + btnGap;
-  }
-
-  // 3. Exit circle button (crisp vector X)
-  D2D1_RECT_F leaveR = makeRect(bx, topCy - btnD * 0.5f, bx + btnD, topCy + btnD * 0.5f);
-  fillRoundRect(leaveR, btnD * 0.5f, D2D1::ColorF(1, 1, 1, 0.10f), D2D1::ColorF(1, 1, 1, 0.22f), 1.0f);
+  // --- BORDERLESS FLOATING TOP-LEFT OPPONENT PLAQUE + COMPACT UTILITY BUTTONS (1:1 cr_ref_start.png!) ---
+  // No dark full-width top bar — 3D campus arena extends cleanly to y=0!
   {
-    float lx = bx + btnD * 0.5f;
-    float arm = 5.5f;
-    brush_->SetColor(D2D1::ColorF(1, 1, 1, 0.92f));
-    dc_->DrawLine(D2D1::Point2F(lx - arm, topCy - arm), D2D1::Point2F(lx + arm, topCy + arm), brush_.Get(), 1.8f);
-    dc_->DrawLine(D2D1::Point2F(lx + arm, topCy - arm), D2D1::Point2F(lx - arm, topCy + arm), brush_.Get(), 1.8f);
+    std::string oppName = !ui.vsOpponentLabel.empty()
+                              ? ui.vsOpponentLabel
+                              : (ui.matchMode == "bot" ? (std::string("校园 AI · ") + difficultyShortLabel(ui.botDifficulty)) : "联机对手");
+    drawCrestShield(22.0f, 22.0f, 24.0f, false);
+    drawTextOutlined(oppName, makeRect(38.0f, 7.0f, 210.0f, 27.0f), fmtHeading_.Get(),
+                     colorFromHex(0xfef08a), D2D1::ColorF(0.03f, 0.02f, 0.06f, 0.96f), DWRITE_TEXT_ALIGNMENT_LEADING, 1.6f);
+    drawTextOutlined("摩登都市校园", makeRect(38.0f, 24.0f, 180.0f, 39.0f), fmtTiny_.Get(),
+                     colorFromHex(0xf1f5f9), D2D1::ColorF(0.03f, 0.04f, 0.08f, 0.94f), DWRITE_TEXT_ALIGNMENT_LEADING, 1.2f);
+
+    float btnD = 28.0f;
+    float btnGap = 6.0f;
+    float bx = 12.0f;
+    float by = 43.0f;
+    float bCy = by + btnD * 0.5f;
+
+    // 1. Mute circle button
+    D2D1_RECT_F muteR = makeRect(bx, by, bx + btnD, by + btnD);
+    fillRoundRect(muteR, btnD * 0.5f,
+                  ui.muted ? colorFromHex(0x475569, 0.78f) : D2D1::ColorF(0.05f, 0.08f, 0.14f, 0.64f),
+                  D2D1::ColorF(1, 1, 1, 0.28f), 1.1f);
+    drawSpeakerIcon(bx + btnD * 0.5f, bCy, 13.5f, ui.muted, D2D1::ColorF(1, 1, 1, 0.95f));
+    addHit(muteR, UiAction::ToggleMute);
+    bx += btnD + btnGap;
+
+    // 2. Infinite Elixir circle button (Bot matches only)
+    if (ui.matchMode == "bot") {
+      bool inf = snap.infiniteElixir;
+      D2D1_RECT_F infR = makeRect(bx, by, bx + btnD, by + btnD);
+      fillRoundRect(infR, btnD * 0.5f,
+                    inf ? colorFromHex(0x9333ea, 0.92f) : D2D1::ColorF(0.05f, 0.08f, 0.14f, 0.64f),
+                    inf ? colorFromHex(0xf5d0fe, 0.92f) : D2D1::ColorF(1, 1, 1, 0.28f), inf ? 1.5f : 1.1f);
+      drawText("∞", infR, fmtBody_.Get(), D2D1::ColorF(1, 1, 1, 0.96f), DWRITE_TEXT_ALIGNMENT_CENTER);
+      addHit(infR, UiAction::ToggleInfiniteBattle);
+      bx += btnD + btnGap;
+    }
+
+    // 3. Settings gear circle button (live tray theme / graphics switch mid-battle!)
+    D2D1_RECT_F gearR = makeRect(bx, by, bx + btnD, by + btnD);
+    fillRoundRect(gearR, btnD * 0.5f, D2D1::ColorF(0.05f, 0.08f, 0.14f, 0.64f), D2D1::ColorF(1, 1, 1, 0.28f), 1.1f);
+    drawGearIcon(bx + btnD * 0.5f, bCy, 7.2f, D2D1::ColorF(1, 1, 1, 0.94f));
+    addHit(gearR, UiAction::OpenSettings);
+    bx += btnD + btnGap;
+
+    // 4. Exit circle button
+    D2D1_RECT_F leaveR = makeRect(bx, by, bx + btnD, by + btnD);
+    fillRoundRect(leaveR, btnD * 0.5f, D2D1::ColorF(0.05f, 0.08f, 0.14f, 0.64f), D2D1::ColorF(1, 1, 1, 0.28f), 1.1f);
+    {
+      float lx = bx + btnD * 0.5f;
+      float arm = 4.6f;
+      brush_->SetColor(D2D1::ColorF(1, 1, 1, 0.94f));
+      dc_->DrawLine(D2D1::Point2F(lx - arm, bCy - arm), D2D1::Point2F(lx + arm, bCy + arm), brush_.Get(), 1.7f);
+      dc_->DrawLine(D2D1::Point2F(lx + arm, bCy - arm), D2D1::Point2F(lx - arm, bCy + arm), brush_.Get(), 1.7f);
+    }
+    addHit(leaveR, UiAction::LeaveMatch);
   }
-  addHit(leaveR, UiAction::LeaveMatch);
-  float leftEnd = leaveR.right + 8.0f;
 
-  // Right: Arena Label / Phase Tag + ZCOOL KuaiLe Timer ("02:58")
-  float timerW = 62.0f;
-  D2D1_RECT_F timerR = makeRect(topR - 14.0f - timerW, topT + 6.0f, topR - 12.0f, topT + topH - 6.0f);
-  D2D1_COLOR_F timerCol = (snap.timeRemaining <= 10.0f && snap.phase != "ended")
-                              ? colorFromHex(0xfca5a5)
-                              : D2D1::ColorF(1, 1, 1, 1);
-  drawTextShadowed(formatTimer(snap.timeRemaining), timerR, fmtDisplayNum_.Get(), timerCol,
-                   D2D1::ColorF(0.02f, 0.03f, 0.08f, 0.85f), DWRITE_TEXT_ALIGNMENT_TRAILING, 1.4f);
+  // --- BORDERLESS FLOATING TOP-RIGHT TIMER PLAQUE + GLOWING ×2 ELIXIR DROP BELOW (1:1 cr_ref_victory.png!) ---
+  {
+    float pW = 86.0f;
+    float pH = 44.0f;
+    D2D1_RECT_F tr = makeRect(W - 10.0f - pW, 8.0f, W - 10.0f, 8.0f + pH);
+    bool isOT = (snap.phase == "overtime");
+    fillRoundRect(makeRect(tr.left, tr.top + 2.5f, tr.right, tr.bottom + 2.5f), 9.0f,
+                  D2D1::ColorF(0.01f, 0.02f, 0.05f, 0.50f));
+    fillRoundRect(tr, 9.0f, D2D1::ColorF(0.05f, 0.07f, 0.13f, 0.76f),
+                  isOT ? colorFromHex(0xf87171, 0.88f) : D2D1::ColorF(1, 1, 1, 0.24f), 1.3f);
+    drawTextOutlined(isOT ? "加时赛:" : "剩余时间:",
+                     makeRect(tr.left + 2.0f, tr.top + 2.0f, tr.right - 2.0f, tr.top + 17.0f),
+                     fmtTiny_.Get(), isOT ? colorFromHex(0xff6b6b) : colorFromHex(0xfef3c7),
+                     D2D1::ColorF(0.02f, 0.02f, 0.05f, 0.95f), DWRITE_TEXT_ALIGNMENT_CENTER, 1.1f);
+    D2D1_COLOR_F tCol = (snap.timeRemaining <= 10.0f && snap.phase != "ended")
+                            ? colorFromHex(0xff6b6b)
+                            : D2D1::ColorF(1, 1, 1, 1);
+    drawTextOutlined(formatTimer(snap.timeRemaining),
+                     makeRect(tr.left + 2.0f, tr.top + 15.0f, tr.right - 2.0f, tr.bottom - 2.0f),
+                     fmtDisplayNum_.Get(), tCol, D2D1::ColorF(0.02f, 0.02f, 0.06f, 0.96f),
+                     DWRITE_TEXT_ALIGNMENT_CENTER, 1.7f);
 
-  float rightStart = timerR.left - 6.0f;
-  bool compactTop = (W < 455.0f);
-  if (snap.phase == "overtime") {
-    float tagW = compactTop ? 48.0f : 62.0f;
-    D2D1_RECT_F tagR = makeRect(timerR.left - tagW - 6.0f, topCy - 11.0f, timerR.left - 6.0f, topCy + 11.0f);
-    fillRoundRect(tagR, 11.0f, colorFromHex(0xb45309, 0.88f), colorFromHex(0xfde047, 0.85f), 1.1f);
-    drawText(compactTop ? "⚡加时" : "⚡ 加时赛", tagR, fmtTiny_.Get(), colorFromHex(0xfef08a), DWRITE_TEXT_ALIGNMENT_CENTER);
-    rightStart = tagR.left - 6.0f;
-  } else if (snap.doubleElixir) {
-    float tagW = compactTop ? 46.0f : 56.0f;
-    D2D1_RECT_F tagR = makeRect(timerR.left - tagW - 6.0f, topCy - 11.0f, timerR.left - 6.0f, topCy + 11.0f);
-    fillRoundRect(tagR, 11.0f, colorFromHex(0x7e22ce, 0.86f), colorFromHex(0xe879f9, 0.85f), 1.1f);
-    drawText(compactTop ? "2×圣水" : "2× 双倍", tagR, fmtTiny_.Get(), colorFromHex(0xfef08a), DWRITE_TEXT_ALIGNMENT_CENTER);
-    rightStart = tagR.left - 6.0f;
-  } else if (!compactTop) {
-    float lblW = 78.0f;
-    D2D1_RECT_F lblR = makeRect(timerR.left - lblW - 4.0f, topCy - 10.0f, timerR.left - 4.0f, topCy + 10.0f);
-    drawText("摩登都市校园", lblR, fmtSmall_.Get(), colorFromHex(0xcbd5e1, 0.82f), DWRITE_TEXT_ALIGNMENT_TRAILING);
-    rightStart = lblR.left - 6.0f;
+    // Floating glowing magenta ×2 Elixir Teardrop Badge directly beneath timer during Double Elixir!
+    if (snap.doubleElixir || isOT) {
+      float pulse = 1.0f + 0.05f * std::sin(ui.timeSec * 6.5f);
+      float dx = tr.right - 24.0f;
+      float dy = tr.bottom + 23.0f;
+      dc_->SetTransform(D2D1::Matrix3x2F::Scale(pulse, pulse, D2D1::Point2F(dx, dy)));
+      drawElixirDropBadge(dx, dy, 33.0f, "×2", true, true);
+      dc_->SetTransform(D2D1::Matrix3x2F::Identity());
+    }
   }
 
-  // Center Dark Crown Score Capsule: ● myCrowns : enemyCrowns ●
+  // --- RIGHT-EDGE RIVER MIDLINE CROWN COUNTERS (Red Enemy Top / Blue Mine Bottom — cr_gameplay_3crown.mp4!) ---
   int myCrowns = snap.crowns[snap.mySide == 0 ? 0 : 1];
   int enemyCrowns = snap.crowns[snap.mySide == 0 ? 1 : 0];
-  float crCapW = std::min(104.0f, std::max(78.0f, rightStart - leftEnd - 8.0f));
-  float crCapH = 30.0f;
-  float midCx = (leftEnd + rightStart) * 0.5f;
-  D2D1_RECT_F capR = makeRect(midCx - crCapW * 0.5f, topCy - crCapH * 0.5f, midCx + crCapW * 0.5f, topCy + crCapH * 0.5f);
-  fillRoundRect(capR, 15.0f, D2D1::ColorF(0.05f, 0.08f, 0.15f, 0.80f),
-                (ui.myCrownBounce > 0.05f || ui.enemyCrownBounce > 0.05f) ? colorFromHex(0xfacc15, 0.90f)
-                                                                          : D2D1::ColorF(1, 1, 1, 0.14f),
-                1.1f);
+  float crX = W - 26.0f;
+  float riverY = H * 0.435f;
+  float enCrY = riverY - 24.0f;
+  float myCrY = riverY + 24.0f;
+  {
+    auto drawMiniCrownCounter = [&](float cx, float cy, int count, bool isBlue, float bounce) {
+      float sc = 1.0f + bounce * 0.34f;
+      dc_->SetTransform(D2D1::Matrix3x2F::Scale(sc, sc, D2D1::Point2F(cx, cy)));
+      D2D1_RECT_F box = makeRect(cx - 17.0f, cy - 17.0f, cx + 17.0f, cy + 17.0f);
+      fillRoundRect(box, 9.0f,
+                    isBlue ? colorFromHex(0x133b8a, 0.86f) : colorFromHex(0x881337, 0.86f),
+                    isBlue ? colorFromHex(0x60a5fa, 0.88f) : colorFromHex(0xfb7185, 0.88f), 1.4f);
+      drawVectorCrown(cx, cy - 5.5f, 15.0f, true, 0.0f, isBlue);
+      drawTextOutlined(std::to_string(count), makeRect(box.left, cy + 1.0f, box.right, box.bottom + 1.0f),
+                       fmtDisplayCost_.Get(), D2D1::ColorF(1, 1, 1, 1),
+                       D2D1::ColorF(0.03f, 0.03f, 0.08f, 0.96f), DWRITE_TEXT_ALIGNMENT_CENTER, 1.2f);
+      dc_->SetTransform(D2D1::Matrix3x2F::Identity());
+    };
+    drawMiniCrownCounter(crX, enCrY, enemyCrowns, false, ui.enemyCrownBounce);
+    drawMiniCrownCounter(crX, myCrY, myCrowns, true, ui.myCrownBounce);
+  }
 
-  // Blue dot + Blue crown count
-  float blueDotX = capR.left + 13.0f;
-  float redDotX = capR.right - 13.0f;
-  brush_->SetColor(colorFromHex(0x3b82f6));
-  dc_->FillEllipse(D2D1::Ellipse(D2D1::Point2F(blueDotX, topCy), 4.2f, 4.2f), brush_.Get());
-  brush_->SetColor(colorFromHex(0xef4444));
-  dc_->FillEllipse(D2D1::Ellipse(D2D1::Point2F(redDotX, topCy), 4.2f, 4.2f), brush_.Get());
-
-  float myScale = 1.0f + ui.myCrownBounce * 0.30f;
-  float myNumX = midCx - 16.0f;
-  dc_->SetTransform(D2D1::Matrix3x2F::Scale(myScale, myScale, D2D1::Point2F(myNumX, topCy)));
-  drawTextShadowed(std::to_string(myCrowns), makeRect(myNumX - 16.0f, topCy - 14.0f, myNumX + 16.0f, topCy + 14.0f),
-                   fmtDisplayNum_.Get(), colorFromHex(0x60a5fa), D2D1::ColorF(0.03f, 0.06f, 0.14f, 0.90f),
-                   DWRITE_TEXT_ALIGNMENT_CENTER, 1.2f);
-  dc_->SetTransform(D2D1::Matrix3x2F::Identity());
-
-  drawText(":", makeRect(midCx - 8.0f, topCy - 13.0f, midCx + 8.0f, topCy + 13.0f),
-           fmtHeading_.Get(), colorFromHex(0x94a3b8), DWRITE_TEXT_ALIGNMENT_CENTER);
-
-  float enScale = 1.0f + ui.enemyCrownBounce * 0.30f;
-  float enNumX = midCx + 16.0f;
-  dc_->SetTransform(D2D1::Matrix3x2F::Scale(enScale, enScale, D2D1::Point2F(enNumX, topCy)));
-  drawTextShadowed(std::to_string(enemyCrowns), makeRect(enNumX - 16.0f, topCy - 14.0f, enNumX + 16.0f, topCy + 14.0f),
-                   fmtDisplayNum_.Get(), colorFromHex(0xf87171), D2D1::ColorF(0.14f, 0.03f, 0.03f, 0.90f),
-                   DWRITE_TEXT_ALIGNMENT_CENTER, 1.2f);
-  dc_->SetTransform(D2D1::Matrix3x2F::Identity());
-
-  // --- LAST 10 SECONDS CENTER BIG COUNTDOWN (10..1) ---
+  // --- LAST 10 SECONDS ESCALATING COLORED BIG COUNTDOWN (10 white -> 9..7 gold -> 6..4 orange -> 3..1 red! cr_multi_arenas.mp4 00:22-00:32!) ---
   if (ui.screen == ScreenMode::Battle && snap.phase != "ended" && snap.timeRemaining > 0.0f && snap.timeRemaining <= 10.0f) {
     int sec = std::clamp(static_cast<int>(std::ceil(snap.timeRemaining)), 1, 10);
-    float pop = 1.0f + ui.countdownPop * 0.28f;
-    float alpha = 0.78f + ui.countdownPop * 0.22f;
-    dc_->SetTransform(D2D1::Matrix3x2F::Scale(pop, pop, D2D1::Point2F(W * 0.5f, H * 0.36f)));
-    D2D1_RECT_F cdR = makeRect(W * 0.5f - 90.0f, H * 0.36f - 48.0f, W * 0.5f + 90.0f, H * 0.36f + 48.0f);
-    drawText(std::to_string(sec), makeRect(cdR.left + 3, cdR.top + 4, cdR.right + 3, cdR.bottom + 4),
-             fmtGiantCountdown_.Get(), D2D1::ColorF(0, 0, 0, 0.65f * alpha), DWRITE_TEXT_ALIGNMENT_CENTER);
-    D2D1_COLOR_F cdCol = (sec <= 3) ? colorFromHex(0xff453a, alpha) : colorFromHex(0xfacc15, alpha);
-    drawText(std::to_string(sec), cdR, fmtGiantCountdown_.Get(), cdCol, DWRITE_TEXT_ALIGNMENT_CENTER);
+    uint32_t cdHex = 0xffffff;
+    float baseScale = 1.00f;
+    float popAmp = 0.26f;
+    if (sec <= 3) {
+      cdHex = 0xff3b4e;
+      baseScale = 1.10f;
+      popAmp = 0.44f;
+    } else if (sec <= 6) {
+      cdHex = 0xfb923c;
+      baseScale = 1.05f;
+      popAmp = 0.36f;
+    } else if (sec <= 9) {
+      cdHex = 0xfde047;
+      baseScale = 1.02f;
+      popAmp = 0.31f;
+    }
+    float pop = baseScale + ui.countdownPop * popAmp;
+    float alpha = 0.84f + ui.countdownPop * 0.16f;
+    dc_->SetTransform(D2D1::Matrix3x2F::Scale(pop, pop, D2D1::Point2F(W * 0.5f, H * 0.38f)));
+    D2D1_RECT_F cdR = makeRect(W * 0.5f - 96.0f, H * 0.38f - 52.0f, W * 0.5f + 96.0f, H * 0.38f + 52.0f);
+    drawTextOutlined(std::to_string(sec), cdR, fmtGiantCountdown_.Get(), colorFromHex(cdHex, alpha),
+                     D2D1::ColorF(0.03f, 0.01f, 0.05f, 0.98f * alpha), DWRITE_TEXT_ALIGNMENT_CENTER, 3.4f);
     dc_->SetTransform(D2D1::Matrix3x2F::Identity());
   }
 
-  // --- FLYING CROWNS FROM DESTROYED TOWERS TO SCOREBOARD ---
+  // --- FLYING CROWNS FROM DESTROYED TOWERS TO RIGHT-EDGE SCOREBOARD ---
   for (const auto& fc : ui.flyingCrowns) {
     float t = std::clamp(fc.progress, 0.0f, 1.0f);
     float ease = 1.0f - (1.0f - t) * (1.0f - t) * (1.0f - t);
-    float dstX = fc.forMine ? myNumX : enNumX;
-    float dstY = topCy;
-    float midX = (fc.startX + dstX) * 0.5f + (fc.forMine ? -34.0f : 34.0f);
-    float midY = std::min(fc.startY, dstY) - 70.0f;
+    float dstX = crX;
+    float dstY = fc.forMine ? myCrY : enCrY;
+    float midX = (fc.startX + dstX) * 0.5f - 28.0f;
+    float midY = std::min(fc.startY, dstY) - 66.0f;
     float inv = 1.0f - ease;
     float px = inv * inv * fc.startX + 2.0f * inv * ease * midX + ease * ease * dstX;
     float py = inv * inv * fc.startY + 2.0f * inv * ease * midY + ease * ease * dstY;
-    float sc = 1.35f - ease * 0.50f;
+    float sc = 1.45f - ease * 0.65f;
 
     dc_->SetTransform(D2D1::Matrix3x2F::Scale(sc, sc, D2D1::Point2F(px, py)));
-    D2D1_RECT_F crBox = makeRect(px - 24.0f, py - 21.0f, px + 24.0f, py + 21.0f);
-    fillRoundRect(crBox, 12.0f, fc.forMine ? colorFromHex(0x1d4ed8, 0.92f) : colorFromHex(0xb91c1c, 0.92f),
-                  colorFromHex(0xfacc15, 0.95f), 2.0f);
-    drawText("👑", crBox, fmtBigNum_.Get(), colorFromHex(0xfef08a), DWRITE_TEXT_ALIGNMENT_CENTER);
+    drawVectorCrown(px, py, 34.0f, true, 0.25f, fc.forMine);
     dc_->SetTransform(D2D1::Matrix3x2F::Identity());
   }
 
-  // --- FLOATING DARK GLASS BOTTOM DOCK (1:1 stageA_battle_cr.png) ---
-  float dockW = std::min(W - 20.0f, 520.0f);
-  float dockH = 152.0f;
-  float dockL = (W - dockW) * 0.5f;
-  float dockR = dockL + dockW;
-  float dockT = H - dockH - 10.0f;
-  float dockB = dockT + dockH;
+  // =========================================================================
+  // 3-THEME SUPERCELL BOTTOM DECK TRAY (wood [default] | royal | obsidian)
+  // Layout: Left ~17% = [下一张: + Mini Card] | Right ~83% = Top [4 Tall Cards] + Bottom [Full-Width Magenta Elixir Bar]
+  // =========================================================================
+  float dockH = 148.0f;
+  float dockT = H - dockH;
+  float dockB = H;
 
-  // Dark gradient backing behind dock so bottom terrain blends cleanly into HUD
+  const bool isRoyalTray = (ui.trayTheme == "royal");
+  const bool isObsidianTray = (ui.trayTheme == "obsidian");
+  const bool isWoodTray = (!isRoyalTray && !isObsidianTray);
+
+  struct TrayPalette {
+    uint32_t bgTop, bgMid, bgBot;
+    uint32_t seamDark, bevelMain, bevelHi;
+    uint32_t leftWellTop, leftWellBot;
+    uint32_t divDark, divLight;
+    uint32_t slotRecess, slotRim;
+    uint32_t troughOuter, troughInner, troughRim;
+    uint32_t miniFrameBorder;
+  };
+  const TrayPalette pal =
+      isRoyalTray
+          ? TrayPalette{0x1d63c6, 0x154aa1, 0x0d2f6b, 0x091d45, 0x55adff, 0xbae6fd,
+                        0x143e88, 0x0a2558, 0x081d4a, 0x3b82f6, 0x0b2250, 0x2563eb,
+                        0x051028, 0x0a1634, 0x071535, 0xdbeafe}
+          : (isObsidianTray
+                 ? TrayPalette{0x2b3446, 0x202837, 0x161c28, 0x090c12, 0xdfb256, 0xfef08a,
+                               0x1b2230, 0x10151f, 0x090c12, 0xb88b35, 0x101520, 0x475569,
+                               0x070a10, 0x0f141e, 0x252f42, 0xfde68a}
+                 : TrayPalette{0x6b4c35, 0x553b27, 0x462f1e, 0x251409, 0x9e7452, 0xd4a982,
+                               0x402b1c, 0x2d1d12, 0x221309, 0x8d6344, 0x362215, 0x7b583d,
+                               0x1f1209, 0x28180d, 0x1d1108, 0xf3e5d0});
+
+  // Main Tray Vertical Gradient
   {
-    D2D1_GRADIENT_STOP bkStops[2] = {
-        {0.0f, D2D1::ColorF(0.03f, 0.04f, 0.08f, 0.0f)},
-        {1.0f, D2D1::ColorF(0.03f, 0.04f, 0.08f, 0.88f)},
+    D2D1_GRADIENT_STOP cStops[3] = {
+        {0.00f, colorFromHex(pal.bgTop)},
+        {0.48f, colorFromHex(pal.bgMid)},
+        {1.00f, colorFromHex(pal.bgBot)},
     };
-    ComPtr<ID2D1GradientStopCollection> bkgsc;
-    ComPtr<ID2D1LinearGradientBrush> bkBrush;
-    if (SUCCEEDED(dc_->CreateGradientStopCollection(bkStops, 2, &bkgsc)) &&
+    ComPtr<ID2D1GradientStopCollection> cgsc;
+    ComPtr<ID2D1LinearGradientBrush> clg;
+    if (SUCCEEDED(dc_->CreateGradientStopCollection(cStops, 3, &cgsc)) &&
         SUCCEEDED(dc_->CreateLinearGradientBrush(
-            D2D1::LinearGradientBrushProperties(D2D1::Point2F(0, dockT - 26.0f), D2D1::Point2F(0, H)),
-            bkgsc.Get(), &bkBrush))) {
-      dc_->FillRectangle(makeRect(0, dockT - 26.0f, W, H), bkBrush.Get());
-    }
-  }
-
-  fillRoundRect(makeRect(dockL, dockT, dockR, dockB), 18.0f,
-                D2D1::ColorF(0.055f, 0.072f, 0.120f, 0.92f), D2D1::ColorF(1, 1, 1, 0.16f), 1.3f);
-
-  // Top Row: [3D Purple Elixir Orb] + [10-Segment Glossy Bar] + [下一张 mini PNG 卡名 Pill]
-  float row1Cy = dockT + 24.0f;
-  float nextPillW = (dockW >= 440.0f) ? 148.0f : 122.0f;
-  D2D1_RECT_F nextR = makeRect(dockR - 10.0f - nextPillW, row1Cy - 15.0f, dockR - 10.0f, row1Cy + 15.0f);
-  fillRoundRect(nextR, 15.0f, D2D1::ColorF(0.085f, 0.105f, 0.170f, 0.94f), D2D1::ColorF(1, 1, 1, 0.14f), 1.0f);
-  if (const CardDef* nc = findCard(snap.nextCard)) {
-    drawText("下一张", makeRect(nextR.left + 8.0f, nextR.top, nextR.left + 44.0f, nextR.bottom),
-             fmtTiny_.Get(), colorFromHex(0x94a3b8));
-    D2D1_RECT_F nImg = makeRect(nextR.left + 45.0f, nextR.top + 4.0f, nextR.left + 67.0f, nextR.bottom - 4.0f);
-    if (auto* bmp = getArt(snap.nextCard)) {
-      drawRoundedArt(bmp, nImg, 6.0f, 0.96f);
+            D2D1::LinearGradientBrushProperties(D2D1::Point2F(0, dockT), D2D1::Point2F(0, dockB)),
+            cgsc.Get(), &clg))) {
+      dc_->FillRectangle(makeRect(0.0f, dockT, W, dockB), clg.Get());
     } else {
-      fillRoundRect(nImg, 6.0f, colorFromHex(nc->accentHex, 0.72f));
+      brush_->SetColor(colorFromHex(pal.bgMid));
+      dc_->FillRectangle(makeRect(0.0f, dockT, W, dockB), brush_.Get());
     }
-    fillRoundRect(nImg, 6.0f, D2D1::ColorF(0, 0, 0, 0), D2D1::ColorF(1, 1, 1, 0.22f), 0.9f);
-    drawText(nc->name, makeRect(nImg.right + 6.0f, nextR.top, nextR.right - 6.0f, nextR.bottom),
-             fmtSmall_.Get(), colorFromHex(0xf1f5f9));
   }
 
-  // 10-Segment Glossy Purple Elixir Bar
-  float elxL = dockL + 50.0f;
-  float elxR = nextR.left - 10.0f;
-  float elxH = 12.0f;
-  float elxT = row1Cy - elxH * 0.5f;
+  // Classic Walnut-Oak horizontal wood grain plank texture (1:1 cr_live_match1.mp4 & cr_multi_arenas.mp4!)
+  if (isWoodTray) {
+    for (int g = 0; g < 11; ++g) {
+      float gy = dockT + 10.0f + static_cast<float>(g) * 12.5f;
+      brush_->SetColor((g % 2 == 0) ? D2D1::ColorF(0.14f, 0.07f, 0.03f, 0.18f)
+                                    : D2D1::ColorF(0.95f, 0.78f, 0.58f, 0.06f));
+      dc_->FillRectangle(makeRect(0.0f, gy, W, gy + 2.2f), brush_.Get());
+    }
+  } else if (isObsidianTray) {
+    // Subtle brushed-metal diagonal sheen lines
+    brush_->SetColor(D2D1::ColorF(1.0f, 0.94f, 0.78f, 0.045f));
+    for (int g = 0; g < 8; ++g) {
+      float gy = dockT + 12.0f + static_cast<float>(g) * 17.0f;
+      dc_->FillRectangle(makeRect(0.0f, gy, W, gy + 1.5f), brush_.Get());
+    }
+  }
+
+  // Left ~17% Recessed "Next:" Column Well + Dark Carved Divider Groove
+  float nextColW = std::clamp(W * 0.168f, 68.0f, 84.0f);
+  float divX = nextColW;
+  {
+    D2D1_GRADIENT_STOP wStops[2] = {
+        {0.0f, colorFromHex(pal.leftWellTop, 0.94f)},
+        {1.0f, colorFromHex(pal.leftWellBot, 0.98f)},
+    };
+    ComPtr<ID2D1GradientStopCollection> wgsc;
+    ComPtr<ID2D1LinearGradientBrush> wlg;
+    if (SUCCEEDED(dc_->CreateGradientStopCollection(wStops, 2, &wgsc)) &&
+        SUCCEEDED(dc_->CreateLinearGradientBrush(
+            D2D1::LinearGradientBrushProperties(D2D1::Point2F(0, dockT), D2D1::Point2F(0, dockB)),
+            wgsc.Get(), &wlg))) {
+      dc_->FillRectangle(makeRect(0.0f, dockT + 3.0f, divX - 1.5f, dockB), wlg.Get());
+    }
+  }
+  // Crisp Top Bevel Lip + Dark Mortar Seam (drawn across full width!)
+  brush_->SetColor(colorFromHex(pal.seamDark));
+  dc_->FillRectangle(makeRect(0.0f, dockT - 2.0f, W, dockT), brush_.Get());
+  brush_->SetColor(colorFromHex(pal.bevelMain));
+  dc_->FillRectangle(makeRect(0.0f, dockT, W, dockT + 3.5f), brush_.Get());
+  brush_->SetColor(colorFromHex(pal.bevelHi, 0.55f));
+  dc_->DrawLine(D2D1::Point2F(0.0f, dockT + 0.9f), D2D1::Point2F(W, dockT + 0.9f), brush_.Get(), 1.1f);
+
+  brush_->SetColor(colorFromHex(pal.divDark, 0.92f));
+  dc_->FillRectangle(makeRect(divX - 1.5f, dockT + 3.5f, divX + 1.5f, dockB - 3.0f), brush_.Get());
+  brush_->SetColor(colorFromHex(pal.divLight, 0.55f));
+  dc_->DrawLine(D2D1::Point2F(divX + 2.0f, dockT + 4.0f), D2D1::Point2F(divX + 2.0f, dockB - 3.0f), brush_.Get(), 1.1f);
+
+  drawTextOutlined("下一张:", makeRect(4.0f, dockT + 18.0f, divX - 4.0f, dockT + 36.0f),
+                   fmtTiny_.Get(), D2D1::ColorF(1, 1, 1, 0.96f),
+                   D2D1::ColorF(0.03f, 0.04f, 0.10f, 0.96f), DWRITE_TEXT_ALIGNMENT_CENTER, 1.2f);
+  {
+    float miniW = std::min(52.0f, nextColW - 18.0f);
+    float miniH = 62.0f;
+    float mx = (divX - miniW) * 0.5f;
+    float my = dockT + 41.0f;
+    D2D1_RECT_F miniR = makeRect(mx, my, mx + miniW, my + miniH);
+    fillRoundRect(makeRect(miniR.left - 2.0f, miniR.top - 2.0f, miniR.right + 2.0f, miniR.bottom + 2.5f), 8.5f,
+                  colorFromHex(pal.troughOuter, 0.90f));
+    fillRoundRect(miniR, 7.0f, colorFromHex(pal.slotRecess), colorFromHex(pal.miniFrameBorder, 0.90f), 1.6f);
+    if (const CardDef* nc = findCard(snap.nextCard)) {
+      // 1:1 cr_ref_battle_hud.png: full-bleed crisp art + bottom-center cost teardrop (no cramped label!)
+      D2D1_RECT_F nImg = makeRect(miniR.left + 2.5f, miniR.top + 2.5f, miniR.right - 2.5f, miniR.bottom - 2.5f);
+      if (auto* bmp = getArt(snap.nextCard)) {
+        drawRoundedArt(bmp, nImg, 5.0f, 0.96f);
+      } else {
+        fillRoundRect(nImg, 5.0f, colorFromHex(nc->accentHex, 0.72f));
+      }
+      drawElixirDropBadge((miniR.left + miniR.right) * 0.5f, miniR.bottom + 1.0f, 18.0f, std::to_string(nc->cost), true);
+    }
+  }
+
+  // Right ~83% Main Tray: Top = 4 Tall Hand Cards | Bottom = Full-Width Rich Magenta Elixir Bar!
+  float mainL = divX + 8.0f;
+  float mainR = W - 10.0f;
+  float mainW = mainR - mainL;
+
+  // --- VERY BOTTOM: FULL-WIDTH RICH MAGENTA-PURPLE ELIXIR BAR (NEVER washed out in 2×!) ---
+  bool isDoubleMode = (snap.doubleElixir || snap.phase == "overtime") && !snap.infiniteElixir;
+  bool isFullTen = (!snap.infiniteElixir && snap.elixir >= 9.99f);
+  float elxH = 19.0f;
+  float elxT = dockB - elxH - 10.0f;
+  float elxCy = elxT + elxH * 0.5f;
+  float elxL = mainL + 16.0f;
+  float elxR = mainR - 2.0f;
+
+  // Recessed themed bar trough (golden glowing rim during 2× Double Elixir!)
   D2D1_RECT_F elxTrack = makeRect(elxL, elxT, elxR, elxT + elxH);
-  fillRoundRect(elxTrack, 6.0f, D2D1::ColorF(0.09f, 0.11f, 0.18f, 0.96f), D2D1::ColorF(1, 1, 1, 0.12f), 1.0f);
+  D2D1_COLOR_F trackRim = isDoubleMode
+                              ? colorFromHex(0xfacc15, 0.95f)
+                              : (isFullTen ? D2D1::ColorF(1.0f, 0.85f, 1.0f, 0.72f + 0.25f * std::sin(ui.timeSec * 8.0f))
+                                           : colorFromHex(pal.troughRim, 0.96f));
+  fillRoundRect(makeRect(elxL - 2.0f, elxT - 2.0f, elxR + 2.0f, elxT + elxH + 2.0f), 9.0f,
+                isDoubleMode ? colorFromHex(0xfacc15, 0.30f) : colorFromHex(pal.troughOuter, 0.92f));
+  fillRoundRect(elxTrack, 7.0f, colorFromHex(pal.troughInner, 0.96f), trackRim, isDoubleMode ? 2.2f : 1.5f);
 
   float ratio = snap.infiniteElixir ? 1.0f : std::clamp(snap.elixir / std::max(1.0f, snap.maxElixir), 0.0f, 1.0f);
   if (ratio > 0.004f) {
-    float fw = std::max(8.0f, (elxR - elxL) * ratio);
+    float fw = std::max(10.0f, (elxR - elxL) * ratio);
     D2D1_RECT_F fillR = makeRect(elxL, elxT, std::min(elxR, elxL + fw), elxT + elxH);
+    // ALWAYS lush rich magenta-purple (#EC3AE8 -> #C61FD1 -> #A617B4) even in 2× Double Elixir!
     D2D1_GRADIENT_STOP eStops[3] = {
-        {0.00f, snap.infiniteElixir ? colorFromHex(0xfef08a) : colorFromHex(0xf5a3ff)},
-        {0.48f, snap.infiniteElixir ? colorFromHex(0xf59e0b) : (snap.doubleElixir ? colorFromHex(0xe879f9) : colorFromHex(0xc026d3))},
-        {1.00f, snap.infiniteElixir ? colorFromHex(0xb45309) : colorFromHex(0x7e22ce)},
+        {0.00f, snap.infiniteElixir ? colorFromHex(0xfef08a) : colorFromHex(0xf65cf4)},
+        {0.46f, snap.infiniteElixir ? colorFromHex(0xf59e0b) : colorFromHex(0xd926dc)},
+        {1.00f, snap.infiniteElixir ? colorFromHex(0xb45309) : colorFromHex(0x9b11ab)},
     };
     ComPtr<ID2D1GradientStopCollection> egsc;
     ComPtr<ID2D1LinearGradientBrush> elg;
@@ -1281,94 +1772,231 @@ void UiD2D::drawBattleChrome(const UiViewState& ui, const GameStateSnapshot& sna
         SUCCEEDED(dc_->CreateLinearGradientBrush(
             D2D1::LinearGradientBrushProperties(D2D1::Point2F(elxL, elxT), D2D1::Point2F(elxL, elxT + elxH)),
             egsc.Get(), &elg))) {
-      dc_->FillRoundedRectangle(D2D1::RoundedRect(fillR, 6.0f, 6.0f), elg.Get());
+      dc_->FillRoundedRectangle(D2D1::RoundedRect(fillR, 6.5f, 6.5f), elg.Get());
     } else {
-      fillRoundRect(fillR, 6.0f, colorFromHex(0xc026d3));
+      fillRoundRect(fillR, 6.5f, colorFromHex(0xd926dc));
     }
-    // Crisp white specular top shine
-    fillRoundRect(makeRect(fillR.left + 2.0f, fillR.top + 1.2f, std::max(fillR.left + 4.0f, fillR.right - 2.0f), fillR.top + 4.2f),
-                  2.0f, D2D1::ColorF(1, 1, 1, 0.34f));
+
+    // Crisp white-pink glossy top specular strip (1:1 cr_ref_start.png!)
+    fillRoundRect(makeRect(fillR.left + 2.0f, fillR.top + 1.5f, std::max(fillR.left + 6.0f, fillR.right - 2.0f), fillR.top + 6.5f),
+                  3.0f, D2D1::ColorF(1.0f, 0.86f, 1.0f, 0.44f));
+
+    // Double Elixir (2×): subtle diagonal gold-pink glint sweeping OVER the rich purple bar (never washing it out!)
+    if (isDoubleMode) {
+      dc_->PushAxisAlignedClip(fillR, D2D1_ANTIALIAS_MODE_PER_PRIMITIVE);
+      float shW = 46.0f;
+      float phase = std::fmod(ui.timeSec * 0.90f, 1.0f);
+      float sx = (elxL - shW) + phase * ((elxR - elxL) + shW * 2.0f);
+      D2D1_GRADIENT_STOP shStops[3] = {
+          {0.0f, colorFromHex(0xfef08a, 0.0f)},
+          {0.5f, colorFromHex(0xfef08a, 0.42f)},
+          {1.0f, colorFromHex(0xfef08a, 0.0f)},
+      };
+      ComPtr<ID2D1GradientStopCollection> shgsc;
+      ComPtr<ID2D1LinearGradientBrush> shlg;
+      if (SUCCEEDED(dc_->CreateGradientStopCollection(shStops, 3, &shgsc)) &&
+          SUCCEEDED(dc_->CreateLinearGradientBrush(
+              D2D1::LinearGradientBrushProperties(D2D1::Point2F(sx, elxT), D2D1::Point2F(sx + shW, elxT + elxH)),
+              shgsc.Get(), &shlg))) {
+        dc_->FillRectangle(makeRect(sx, elxT, sx + shW, elxT + elxH), shlg.Get());
+      }
+      dc_->PopAxisAlignedClip();
+    }
+
+    // Integer pip fill flash on newly completed elixir segment
+    if (ui.elixirPipFlash > 0.01f && ui.lastElixirInt >= 1 && ui.lastElixirInt <= 10) {
+      float segW = (elxR - elxL) / 10.0f;
+      float segL = elxL + static_cast<float>(ui.lastElixirInt - 1) * segW;
+      fillRoundRect(makeRect(segL, elxT, segL + segW, elxT + elxH), 4.0f,
+                    D2D1::ColorF(1.0f, 0.92f, 1.0f, ui.elixirPipFlash * 0.48f));
+    }
+
+    // Advancing leading-edge bright gleam (or pulsing right-tip halo at Full 10!)
+    if (isFullTen) {
+      float p = 0.55f + 0.45f * std::sin(ui.timeSec * 8.5f);
+      D2D1_GRADIENT_STOP tipStops[2] = {
+          {0.0f, D2D1::ColorF(1.0f, 0.90f, 1.0f, 0.78f * p)},
+          {1.0f, D2D1::ColorF(0.92f, 0.23f, 0.91f, 0.0f)},
+      };
+      ComPtr<ID2D1GradientStopCollection> tgsc;
+      ComPtr<ID2D1RadialGradientBrush> tRad;
+      if (SUCCEEDED(dc_->CreateGradientStopCollection(tipStops, 2, &tgsc)) &&
+          SUCCEEDED(dc_->CreateRadialGradientBrush(
+              D2D1::RadialGradientBrushProperties(D2D1::Point2F(elxR - 4.0f, elxCy), D2D1::Point2F(0, 0), 20.0f, 14.0f),
+              tgsc.Get(), &tRad))) {
+        dc_->FillEllipse(D2D1::Ellipse(D2D1::Point2F(elxR - 4.0f, elxCy), 20.0f, 14.0f), tRad.Get());
+      }
+    } else if (ratio < 0.99f) {
+      brush_->SetColor(D2D1::ColorF(1.0f, 0.92f, 1.0f, 0.72f));
+      dc_->FillRectangle(makeRect(fillR.right - 2.5f, elxT + 1.0f, fillR.right, elxT + elxH - 1.0f), brush_.Get());
+    }
   }
-  brush_->SetColor(D2D1::ColorF(0.03f, 0.04f, 0.08f, 0.55f));
+
+  // 9 Crisp Dark Vertical Pip Dividers (10 segments!)
+  brush_->SetColor(D2D1::ColorF(0.03f, 0.04f, 0.12f, 0.68f));
   for (int i = 1; i < 10; ++i) {
     float tx = elxL + (elxR - elxL) * (static_cast<float>(i) / 10.0f);
-    dc_->DrawLine(D2D1::Point2F(tx, elxT + 1.0f), D2D1::Point2F(tx, elxT + elxH - 1.0f), brush_.Get(), 1.2f);
+    dc_->DrawLine(D2D1::Point2F(tx, elxT + 1.0f), D2D1::Point2F(tx, elxT + elxH - 1.0f), brush_.Get(), 1.4f);
   }
 
-  // Left 3D Glossy Purple Elixir Orb
-  std::string elxStr = snap.infiniteElixir ? "∞" : std::to_string(static_cast<int>(std::floor(snap.elixir)));
-  drawElixirOrb(dockL + 27.0f, row1Cy, 16.5f, elxStr, snap.infiniteElixir);
+  // Overlapping Large 3D Glossy Purple Elixir Teardrop on LEFT of Bar + "最大: 10" (1:1 cr_ref_start.png!)
+  {
+    std::string elxStr = snap.infiniteElixir ? "∞" : std::to_string(static_cast<int>(std::floor(snap.elixir)));
+    float dropCx = elxL - 3.0f;
+    float dropCy = elxCy - 2.0f;
+    if (isFullTen) {
+      float p1 = std::fmod(ui.timeSec * 1.45f, 1.0f);
+      float r1 = 16.0f + p1 * 12.0f;
+      brush_->SetColor(D2D1::ColorF(1.0f, 0.84f, 1.0f, (1.0f - p1) * 0.78f));
+      dc_->DrawEllipse(D2D1::Ellipse(D2D1::Point2F(dropCx, dropCy), r1, r1), brush_.Get(), 2.2f);
+    }
+    drawElixirDropBadge(dropCx, dropCy, 27.5f, elxStr, true, isDoubleMode || isFullTen);
+    drawTextOutlined(snap.infiniteElixir ? "无限圣水" : "最大: 10",
+                     makeRect(elxL + 18.0f, elxT + 3.0f, elxL + 88.0f, elxT + elxH),
+                     fmtTiny_.Get(), D2D1::ColorF(1.0f, 0.94f, 1.0f, 0.94f),
+                     D2D1::ColorF(0.06f, 0.02f, 0.14f, 0.94f), DWRITE_TEXT_ALIGNMENT_LEADING, 1.1f);
 
-  // Bottom Row: 4 Polished Hand Cards with CR Pour Curtain + 3D Teardrop Cost Badge
-  float cardsTop = dockT + 46.0f;
-  float cardH = 98.0f;
-  float gap = 8.0f;
-  float startX = dockL + 10.0f;
-  float cardW = (dockW - 20.0f - gap * 3.0f) / 4.0f;
+    // Authentic CR Full 10-Elixir Center-Bar Pulsing Alert "圣水已满!" (cr_live_match1.mp4 00:25, cr_multi_arenas.mp4 01:55!)
+    if (isFullTen) {
+      float pulse = 0.72f + 0.28f * std::sin(ui.timeSec * 8.0f);
+      float sc = 1.0f + 0.04f * std::sin(ui.timeSec * 8.0f);
+      float fCx = (elxL + 72.0f + elxR) * 0.5f;
+      dc_->SetTransform(D2D1::Matrix3x2F::Scale(sc, sc, D2D1::Point2F(fCx, elxCy)));
+      drawTextOutlined("圣水已满!", makeRect(elxL + 72.0f, elxT - 1.0f, elxR - 4.0f, elxT + elxH + 1.0f),
+                       fmtSmall_.Get(), D2D1::ColorF(1.0f, 1.0f, 1.0f, pulse),
+                       D2D1::ColorF(0.14f, 0.01f, 0.22f, 0.98f * pulse), DWRITE_TEXT_ALIGNMENT_CENTER, 1.5f);
+      dc_->SetTransform(D2D1::Matrix3x2F::Identity());
+    }
+  }
+
+  // --- TOP OF RIGHT TRAY: 4 TALL VERTICAL HAND CARDS WITH CARVED RECESSED SLOTS & BOTTOM-CENTER PURPLE TEARDROP! ---
+  float cardsTop = dockT + 8.0f;
+  float cardH = 97.0f;
+  float gap = 7.0f;
+  float cardW = (mainW - gap * 3.0f) / 4.0f;
 
   for (int i = 0; i < 4; ++i) {
-    float cxL = startX + static_cast<float>(i) * (cardW + gap);
+    float cxL = mainL + static_cast<float>(i) * (cardW + gap);
+    // Carved recessed dark card well underneath each slot (visible during card slide-in / opening deal — cr_live_match1.mp4 00:16!)
+    D2D1_RECT_F wellR = makeRect(cxL, cardsTop, cxL + cardW, cardsTop + cardH);
+    fillRoundRect(wellR, 9.5f, colorFromHex(pal.slotRecess, 0.94f), colorFromHex(pal.slotRim, 0.45f), 1.2f);
+    fillRoundRect(makeRect(wellR.left + 2.0f, wellR.top + 2.0f, wellR.right - 2.0f, wellR.top + 8.0f), 6.0f,
+                  D2D1::ColorF(0.0f, 0.0f, 0.0f, 0.26f));
+
+    if (ui.cardDealDelay[static_cast<size_t>(i)] > 0.001f) {
+      continue;  // Waiting its staggered 0.06s opening deal flip!
+    }
+
     bool selected = (ui.selectedSlot == i);
     float readyFlash = ui.cardReadyFlash[static_cast<size_t>(i)];
-    float lift = (selected ? -9.0f : 0.0f) - readyFlash * 5.0f;
+    float cycleRem = ui.cardCycleSlide[static_cast<size_t>(i)];
+    float lift = (selected ? -10.0f : 0.0f) - readyFlash * 5.0f;
     D2D1_RECT_F r = makeRect(cxL, cardsTop + lift, cxL + cardW, cardsTop + cardH + lift);
 
     std::string cid = (static_cast<size_t>(i) < snap.hand.size()) ? snap.hand[static_cast<size_t>(i)] : "";
     const CardDef* card = findCard(cid);
     bool affordable = card && (snap.infiniteElixir || snap.elixir + 0.001f >= static_cast<float>(card->cost));
 
-    if (selected) {
-      fillRoundRect(makeRect(r.left - 2.0f, r.top - 2.0f, r.right + 2.0f, r.bottom + 2.0f), 13.0f,
-                    colorFromHex(0x38bdf8, 0.24f));
+    // Elastic Card Cycle Slide-In (0.24s from left "下一张" slot!) & Supercell press squash (0.955)!
+    float cardScale = 1.0f;
+    float slideDx = 0.0f;
+    float slideDy = 0.0f;
+    if (cycleRem > 0.005f) {
+      float u = 1.0f - std::clamp(cycleRem, 0.0f, 1.0f);
+      float ease = 1.0f - (1.0f - u) * (1.0f - u) * (1.0f - u);
+      slideDx = -(1.0f - ease) * (cxL - 22.0f) * 0.55f;
+      slideDy = (1.0f - ease) * 16.0f;
+      cardScale = (u < 0.72f) ? (0.76f + 0.28f * (u / 0.72f)) : (1.04f - 0.04f * ((u - 0.72f) / 0.28f));
+    }
+    if (ui.pressedAction == UiAction::HandSlotDown && ui.pressedIndex == i && ui.pressAnim > 0.01f) {
+      cardScale *= (1.0f - 0.045f * ui.pressAnim);
+    }
+    bool hasCardXform = (std::fabs(cardScale - 1.0f) > 0.002f || std::fabs(slideDx) > 0.2f);
+    if (hasCardXform) {
+      D2D1_POINT_2F cPt = D2D1::Point2F((r.left + r.right) * 0.5f, (r.top + r.bottom) * 0.5f);
+      dc_->SetTransform(D2D1::Matrix3x2F::Scale(cardScale, cardScale, cPt) *
+                        D2D1::Matrix3x2F::Translation(slideDx, slideDy));
     }
 
+    // Selected card bright gold-white outer halo (1:1 cr_ref_battle_hud.png Bomb Tower 4!)
+    if (selected) {
+      fillRoundRect(makeRect(r.left - 3.5f, r.top - 3.5f, r.right + 3.5f, r.bottom + 3.5f), 13.0f,
+                    colorFromHex(0xfef08a, 0.55f), D2D1::ColorF(1, 1, 1, 0.92f), 1.6f);
+    }
+
+    // Card drop shadow onto cobalt tray
+    fillRoundRect(makeRect(r.left, r.top + 3.0f, r.right, r.bottom + 3.5f), 10.0f,
+                  D2D1::ColorF(0.02f, 0.06f, 0.18f, 0.62f));
+
+    // Bright Silver/Gold Supercell Beveled Card Frame
+    uint32_t frameHex = 0xe2e8f0;
+    if (card) {
+      if (card->rarity == CardRarity::Legendary) frameHex = 0xfacc15;
+      else if (card->rarity == CardRarity::Epic) frameHex = 0xd8b4fe;
+      else if (card->rarity == CardRarity::Rare) frameHex = 0xfbbf24;
+      else frameHex = 0xe2e8f0;
+    }
     D2D1_COLOR_F border = selected
-                              ? colorFromHex(0x38bdf8)
+                              ? D2D1::ColorF(1, 1, 1, 1)
                               : (readyFlash > 0.05f
                                      ? colorFromHex(0xfef08a)
-                                     : (card ? colorFromHex(rarityHex(card->rarity), affordable ? 0.85f : 0.28f)
-                                             : D2D1::ColorF(1, 1, 1, 0.14f)));
-    fillRoundRect(r, 11.0f, D2D1::ColorF(0.09f, 0.12f, 0.19f, 0.96f), border, (selected || readyFlash > 0.05f) ? 2.2f : 1.4f);
+                                     : (affordable ? colorFromHex(frameHex, 0.96f) : colorFromHex(0x64748b, 0.72f)));
+    fillRoundRect(r, 9.5f, affordable ? colorFromHex(0x162442) : colorFromHex(0x282f3c),
+                  border, (selected || readyFlash > 0.05f) ? 2.6f : 2.2f);
 
     if (card) {
-      D2D1_RECT_F imgR = makeRect(r.left + 3.0f, r.top + 3.0f, r.right - 3.0f, r.bottom - 22.0f);
+      D2D1_RECT_F imgR = makeRect(r.left + 2.5f, r.top + 2.5f, r.right - 2.5f, r.bottom - 2.5f);
       if (auto* bmp = getArt(cid)) {
-        drawRoundedArt(bmp, imgR, 8.0f, affordable ? 1.0f : 0.48f);
+        drawRoundedArt(bmp, imgR, 7.2f, affordable ? 1.0f : 0.42f);
       } else {
-        fillRoundRect(imgR, 8.0f, colorFromHex(card->accentHex, affordable ? 0.65f : 0.25f));
+        fillRoundRect(imgR, 7.2f, colorFromHex(card->accentHex, affordable ? 0.65f : 0.25f));
       }
 
-      // Dark bottom nameplate strip
-      D2D1_RECT_F nameStrip = makeRect(r.left + 2.0f, r.bottom - 22.0f, r.right - 2.0f, r.bottom - 2.0f);
-      fillRoundRect(nameStrip, 8.0f, D2D1::ColorF(0.05f, 0.07f, 0.12f, 0.90f));
-      drawText(card->name, nameStrip, fmtSmall_.Get(),
-               affordable ? D2D1::ColorF(1, 1, 1, 0.98f) : colorFromHex(0x94a3b8), DWRITE_TEXT_ALIGNMENT_CENTER);
-
-      // CR Elixir Pour Curtain shrinking bottom-to-top as elixir fills up to card->cost
+      // Unaffordable Grayscale Wash + Bottom-to-Top Rising Liquid Charge Curtain (cr_gameplay_3crown.mp4 00:34-00:49!)
       if (!affordable && card->cost > 0) {
         float fillPct = std::clamp(snap.elixir / static_cast<float>(card->cost), 0.0f, 1.0f);
-        float curtainH = (r.bottom - r.top - 4.0f) * (1.0f - fillPct);
-        if (curtainH > 1.5f) {
-          D2D1_RECT_F curtR = makeRect(r.left + 2.0f, r.top + 2.0f, r.right - 2.0f, r.top + 2.0f + curtainH);
-          fillRoundRect(curtR, 9.0f, D2D1::ColorF(0.03f, 0.04f, 0.09f, 0.56f));
-          brush_->SetColor(colorFromHex(0xd8b4fe, 0.85f));
-          dc_->DrawLine(D2D1::Point2F(curtR.left + 3.0f, curtR.bottom),
-                        D2D1::Point2F(curtR.right - 3.0f, curtR.bottom), brush_.Get(), 1.8f);
+        float innerH = imgR.bottom - imgR.top;
+        float chargedH = innerH * fillPct;
+        float lineY = imgR.bottom - chargedH;
+        // Darker desaturated shadow over UNFILLED top portion
+        if (lineY > imgR.top + 1.0f) {
+          fillRoundRect(makeRect(imgR.left, imgR.top, imgR.right, lineY), 6.0f,
+                        D2D1::ColorF(0.08f, 0.10f, 0.16f, 0.64f));
+        }
+        // Lighter rising translucent violet-cool liquid curtain on CHARGED bottom portion + crisp waterline!
+        if (chargedH > 1.5f) {
+          fillRoundRect(makeRect(imgR.left, lineY, imgR.right, imgR.bottom), 6.0f,
+                        colorFromHex(0xd946ef, 0.22f));
+          brush_->SetColor(colorFromHex(0xf5d0fe, 0.96f));
+          dc_->DrawLine(D2D1::Point2F(imgR.left + 1.0f, lineY),
+                        D2D1::Point2F(imgR.right - 1.0f, lineY), brush_.Get(), 2.0f);
         }
       }
 
+      // Compact Card Name tucked cleanly ABOVE bottom-center teardrop tip (ZERO overlap!)
+      D2D1_RECT_F nameStrip = makeRect(r.left + 2.5f, r.bottom - 29.0f, r.right - 2.5f, r.bottom - 13.5f);
+      fillRoundRect(nameStrip, 4.0f, D2D1::ColorF(0.03f, 0.05f, 0.10f, 0.74f));
+      drawText(card->name, nameStrip, fmtTiny_.Get(),
+               affordable ? D2D1::ColorF(1, 1, 1, 0.98f) : colorFromHex(0xcbd5e1), DWRITE_TEXT_ALIGNMENT_CENTER);
+
+      // Ready-Pop Full-Color Activation White-Gold Flash (0.25s!)
       if (readyFlash > 0.02f) {
-        fillRoundRect(r, 11.0f, D2D1::ColorF(1.0f, 0.98f, 0.80f, readyFlash * 0.26f));
+        fillRoundRect(r, 9.5f, D2D1::ColorF(1.0f, 0.98f, 0.80f, readyFlash * 0.36f),
+                      colorFromHex(0xfef08a, readyFlash), 2.5f);
       }
 
-      // 3D Glossy Purple Elixir Teardrop Cost Badge (1:1 stageA_battle_cr.png)
-      drawElixirDropBadge(r.left + 12.5f, r.top + 13.5f, 20.5f, std::to_string(card->cost), affordable);
+      // Ultra-subtle micro hotkey (1-4) top-right
+      drawTextOutlined(std::to_string(i + 1), makeRect(r.right - 17.0f, r.top + 2.0f, r.right - 4.0f, r.top + 15.0f),
+                       fmtTiny_.Get(), D2D1::ColorF(1, 1, 1, 0.65f),
+                       D2D1::ColorF(0.02f, 0.03f, 0.08f, 0.80f), DWRITE_TEXT_ALIGNMENT_TRAILING, 1.0f);
 
-      // Subtle micro hotkey (1-4) top-right
-      drawText(std::to_string(i + 1), makeRect(r.right - 18.0f, r.top + 3.0f, r.right - 5.0f, r.top + 17.0f),
-               fmtTiny_.Get(), D2D1::ColorF(1, 1, 1, 0.56f), DWRITE_TEXT_ALIGNMENT_TRAILING);
+      // AUTHENTIC CR BOTTOM-CENTER PURPLE ELIXIR TEARDROP COST BADGE protruding past bottom card rim!
+      drawElixirDropBadge((r.left + r.right) * 0.5f, r.bottom - 1.0f, 20.0f, std::to_string(card->cost), affordable);
 
       addHit(r, UiAction::HandSlotDown, cid, i);
+    }
+    if (hasCardXform) {
+      dc_->SetTransform(D2D1::Matrix3x2F::Identity());
     }
   }
 
@@ -1377,13 +2005,219 @@ void UiD2D::drawBattleChrome(const UiViewState& ui, const GameStateSnapshot& sna
     if (const CardDef* dc = findCard(ui.dragCardId)) {
       float gw = 74.0f, gh = 88.0f;
       D2D1_RECT_F gr = makeRect(ui.mouseX - gw * 0.5f, ui.mouseY - gh - 14.0f, ui.mouseX + gw * 0.5f, ui.mouseY - 14.0f);
-      fillRoundRect(gr, 10.0f, D2D1::ColorF(0.08f, 0.12f, 0.22f, 0.88f), colorFromHex(0x5ac8fa), 2.0f);
+      fillRoundRect(gr, 10.0f, colorFromHex(0x162442, 0.90f), colorFromHex(0xfef08a), 2.2f);
       if (auto* bmp = getArt(ui.dragCardId)) {
-        drawRoundedArt(bmp, makeRect(gr.left + 4, gr.top + 4, gr.right - 4, gr.bottom - 20), 7.0f, 0.92f);
+        drawRoundedArt(bmp, makeRect(gr.left + 3, gr.top + 3, gr.right - 3, gr.bottom - 18), 7.0f, 0.94f);
       }
-      drawText(dc->name, makeRect(gr.left + 2, gr.bottom - 19, gr.right - 2, gr.bottom - 2),
+      drawText(dc->name, makeRect(gr.left + 2, gr.bottom - 18, gr.right - 2, gr.bottom - 2),
                fmtTiny_.Get(), D2D1::ColorF(1, 1, 1, 1), DWRITE_TEXT_ALIGNMENT_CENTER);
     }
+  }
+}
+
+void UiD2D::drawVsIntroBanner(const UiViewState& ui, float W, float H) {
+  if (ui.vsBannerTimer <= 0.0f) return;
+  // Strictly non-blocking 3-Stage Opening Ceremony (1:1 cr_live_match1.mp4 00:12-00:17 — ZERO addHit!)
+  // Stage 1 (0.00..0.48s): ⚔ 摩登都市校园 · 一阶竞技场
+  // Stage 2 (0.38..1.16s): Red/Blue Folded Swallowtail VS Ribbons + VS
+  // Stage 3 (1.06..1.68s): Bold Outlined "开战!" (FIGHT!) while 4 starting hand cards deal in (0.06s stagger)
+  constexpr float kDur = 1.68f;
+  float elapsed = kDur - std::clamp(ui.vsBannerTimer, 0.0f, kDur);
+  float cx = W * 0.5f;
+  float cy = H * 0.42f;
+
+  // Stage 1: Arena Title Splash ("⚔ 摩登都市校园 · 一阶竞技场")
+  if (elapsed < 0.50f) {
+    float inE = 1.0f - std::pow(1.0f - std::clamp(elapsed / 0.14f, 0.0f, 1.0f), 3.0f);
+    float outE = std::clamp((elapsed - 0.34f) / 0.16f, 0.0f, 1.0f);
+    float alpha = std::clamp(inE * (1.0f - outE), 0.0f, 1.0f);
+    if (alpha > 0.01f) {
+      float sc = 1.28f - 0.28f * inE;
+      dc_->PushLayer(
+          D2D1::LayerParameters1(makeRect(0, 0, W, H), nullptr, D2D1_ANTIALIAS_MODE_PER_PRIMITIVE, D2D1::IdentityMatrix(), alpha),
+          nullptr);
+      dc_->SetTransform(D2D1::Matrix3x2F::Scale(sc, sc, D2D1::Point2F(cx, cy)));
+      drawCrossedSwordsIcon(cx, cy - 42.0f, 32.0f, true);
+      drawTextOutlined("摩登都市校园", makeRect(cx - 180.0f, cy - 18.0f, cx + 180.0f, cy + 24.0f),
+                       fmtHeroTitle_.Get(), colorFromHex(0xfef08a),
+                       D2D1::ColorF(0.05f, 0.02f, 0.08f, 0.98f), DWRITE_TEXT_ALIGNMENT_CENTER, 2.8f);
+      drawTextOutlined("一阶竞技场", makeRect(cx - 120.0f, cy + 22.0f, cx + 120.0f, cy + 46.0f),
+                       fmtHeading_.Get(), D2D1::ColorF(1, 1, 1, 1),
+                       D2D1::ColorF(0.03f, 0.03f, 0.08f, 0.96f), DWRITE_TEXT_ALIGNMENT_CENTER, 1.8f);
+      dc_->SetTransform(D2D1::Matrix3x2F::Identity());
+      dc_->PopLayer();
+    }
+  }
+
+  // Stage 2: Twin Crimson/Blue Folded Swallowtail VS Ribbons + VS
+  if (elapsed >= 0.38f && elapsed < 1.18f) {
+    float s2 = elapsed - 0.38f;
+    float inEase = 1.0f - std::pow(1.0f - std::clamp(s2 / 0.18f, 0.0f, 1.0f), 3.0f);
+    float outFrac = std::clamp((s2 - 0.58f) / 0.22f, 0.0f, 1.0f);
+    float alpha = std::clamp(inEase * (1.0f - outFrac), 0.0f, 1.0f);
+    if (alpha > 0.01f) {
+      float slideIn = (1.0f - inEase) * W * 0.65f;
+      float slideOut = outFrac * outFrac * W * 0.78f;
+      float ribW = std::min(W - 86.0f, 326.0f);
+
+      dc_->SetTransform(D2D1::Matrix3x2F::Translation(slideIn + slideOut, 0.0f));
+      drawSwallowtailRibbon(cx, cy - 52.0f, ribW, 44.0f, false);
+      std::string opp = ui.vsOpponentLabel.empty() ? "校园对手" : ui.vsOpponentLabel;
+      drawTextOutlined(opp, makeRect(cx - ribW * 0.45f, cy - 72.0f, cx + ribW * 0.45f, cy - 32.0f),
+                       fmtHeading_.Get(), D2D1::ColorF(1, 1, 1, alpha),
+                       D2D1::ColorF(0.18f, 0.02f, 0.04f, 0.96f * alpha), DWRITE_TEXT_ALIGNMENT_CENTER, 1.6f);
+
+      dc_->SetTransform(D2D1::Matrix3x2F::Translation(-(slideIn + slideOut), 0.0f));
+      drawSwallowtailRibbon(cx, cy + 52.0f, ribW, 44.0f, true);
+      std::string me = "校园战术家 · 🏆 " + formatNumberCommas(ui.record.trophies);
+      drawTextOutlined(me, makeRect(cx - ribW * 0.45f, cy + 32.0f, cx + ribW * 0.45f, cy + 72.0f),
+                       fmtHeading_.Get(), D2D1::ColorF(1, 1, 1, alpha),
+                       D2D1::ColorF(0.02f, 0.06f, 0.20f, 0.96f * alpha), DWRITE_TEXT_ALIGNMENT_CENTER, 1.6f);
+
+      float vsU = std::clamp(s2 / 0.22f, 0.0f, 1.0f);
+      float vsScale = (vsU < 0.65f) ? (1.85f + (0.94f - 1.85f) * (vsU / 0.65f))
+                                    : (0.94f + (1.0f - 0.94f) * ((vsU - 0.65f) / 0.35f));
+      vsScale *= (1.0f - outFrac * 0.35f);
+      dc_->SetTransform(D2D1::Matrix3x2F::Scale(vsScale, vsScale, D2D1::Point2F(cx, cy)));
+      drawTextOutlined("VS", makeRect(cx - 64.0f, cy - 28.0f, cx + 64.0f, cy + 28.0f),
+                       fmtHeroTitle_.Get(), colorFromHex(0xfde047, alpha),
+                       D2D1::ColorF(0.05f, 0.02f, 0.08f, 0.96f * alpha), DWRITE_TEXT_ALIGNMENT_CENTER, 2.8f);
+      dc_->SetTransform(D2D1::Matrix3x2F::Identity());
+    }
+  }
+
+  // Stage 3: Authentic CR "开战!" (FIGHT!) Punch!
+  if (elapsed >= 1.06f) {
+    float ft = (elapsed - 1.06f) / 0.62f;
+    float inP = std::clamp(ft / 0.26f, 0.0f, 1.0f);
+    float outP = std::clamp((ft - 0.68f) / 0.32f, 0.0f, 1.0f);
+    float alpha = std::clamp(inP * (1.0f - outP), 0.0f, 1.0f);
+    float sc = (inP < 1.0f) ? (1.75f + (0.96f - 1.75f) * (1.0f - (1.0f - inP) * (1.0f - inP)))
+                            : (0.96f + 0.06f * ((ft - 0.26f) / 0.74f));
+    dc_->SetTransform(D2D1::Matrix3x2F::Scale(sc, sc, D2D1::Point2F(cx, cy)));
+    drawTextOutlined("开战!", makeRect(cx - 130.0f, cy - 36.0f, cx + 130.0f, cy + 36.0f),
+                     fmtHeroTitle_.Get(), D2D1::ColorF(1.0f, 0.99f, 0.92f, alpha),
+                     D2D1::ColorF(0.03f, 0.03f, 0.08f, 0.98f * alpha), DWRITE_TEXT_ALIGNMENT_CENTER, 3.0f);
+    dc_->SetTransform(D2D1::Matrix3x2F::Identity());
+  }
+}
+
+void UiD2D::drawPhaseBanner(const UiViewState& ui, float W, float H) {
+  if (ui.centerBannerTimer <= 0.0f || ui.centerBannerKind == CenterBannerKind::None) return;
+  // Strictly borderless thick-outlined Supercell announcements (ZERO dark boxes — cr_gameplay_match.mp4 00:42-00:59!)
+  float cy = H * 0.40f;
+  float cx = W * 0.5f;
+
+  if (ui.centerBannerKind == CenterBannerKind::SixtySec) {
+    constexpr float kTotal = 2.20f;
+    float elapsed = kTotal - std::clamp(ui.centerBannerTimer, 0.0f, kTotal);
+    if (elapsed < 0.95f) {
+      // Stage 1: Giant magenta-pink "60" + white "秒剩余"
+      float u = elapsed / 0.95f;
+      float inE = 1.0f - std::pow(1.0f - std::clamp(u / 0.22f, 0.0f, 1.0f), 3.0f);
+      float outE = std::clamp((u - 0.78f) / 0.22f, 0.0f, 1.0f);
+      float alpha = inE * (1.0f - outE);
+      float sc = 1.35f - 0.35f * inE;
+      dc_->SetTransform(D2D1::Matrix3x2F::Scale(sc, sc, D2D1::Point2F(cx, cy)));
+      drawTextOutlined("60", makeRect(cx - 120.0f, cy - 36.0f, cx - 10.0f, cy + 34.0f),
+                       fmtGiantCountdown_.Get(), colorFromHex(0xf472b6, alpha),
+                       D2D1::ColorF(0.03f, 0.01f, 0.07f, 0.98f * alpha), DWRITE_TEXT_ALIGNMENT_TRAILING, 3.0f);
+      drawTextOutlined("秒剩余", makeRect(cx - 4.0f, cy - 22.0f, cx + 130.0f, cy + 28.0f),
+                       fmtHeroTitle_.Get(), D2D1::ColorF(1, 1, 1, alpha),
+                       D2D1::ColorF(0.03f, 0.02f, 0.07f, 0.98f * alpha), DWRITE_TEXT_ALIGNMENT_LEADING, 2.6f);
+      dc_->SetTransform(D2D1::Matrix3x2F::Identity());
+    } else {
+      // Stage 2: Glowing Purple Elixir Teardrop + Golden "双倍圣水 2×"
+      float u = (elapsed - 0.95f) / 1.25f;
+      float inE = 1.0f - std::pow(1.0f - std::clamp(u / 0.22f, 0.0f, 1.0f), 3.0f);
+      float outE = std::clamp((u - 0.76f) / 0.24f, 0.0f, 1.0f);
+      float alpha = inE * (1.0f - outE);
+      float sc = 1.28f - 0.28f * inE;
+      dc_->SetTransform(D2D1::Matrix3x2F::Scale(sc, sc, D2D1::Point2F(cx, cy)));
+      drawElixirDropBadge(cx - 106.0f, cy, 36.0f, "", true, true);
+      drawTextOutlined("双倍圣水 2×", makeRect(cx - 82.0f, cy - 30.0f, cx + 148.0f, cy + 30.0f),
+                       fmtHeroTitle_.Get(), colorFromHex(0xfde047, alpha),
+                       D2D1::ColorF(0.05f, 0.01f, 0.12f, 0.98f * alpha), DWRITE_TEXT_ALIGNMENT_LEADING, 2.8f);
+      dc_->SetTransform(D2D1::Matrix3x2F::Identity());
+    }
+  } else if (ui.centerBannerKind == CenterBannerKind::ThirtySec) {
+    constexpr float kTotal = 1.15f;
+    float u = (kTotal - std::clamp(ui.centerBannerTimer, 0.0f, kTotal)) / kTotal;
+    float inE = 1.0f - std::pow(1.0f - std::clamp(u / 0.24f, 0.0f, 1.0f), 3.0f);
+    float outE = std::clamp((u - 0.74f) / 0.26f, 0.0f, 1.0f);
+    float alpha = inE * (1.0f - outE);
+    float sc = 1.32f - 0.32f * inE;
+    dc_->SetTransform(D2D1::Matrix3x2F::Scale(sc, sc, D2D1::Point2F(cx, cy)));
+    drawTextOutlined("30", makeRect(cx - 120.0f, cy - 36.0f, cx - 10.0f, cy + 34.0f),
+                     fmtGiantCountdown_.Get(), colorFromHex(0xfde047, alpha),
+                     D2D1::ColorF(0.05f, 0.02f, 0.01f, 0.98f * alpha), DWRITE_TEXT_ALIGNMENT_TRAILING, 3.0f);
+    drawTextOutlined("秒剩余", makeRect(cx - 4.0f, cy - 22.0f, cx + 130.0f, cy + 28.0f),
+                     fmtHeroTitle_.Get(), D2D1::ColorF(1, 1, 1, alpha),
+                     D2D1::ColorF(0.03f, 0.02f, 0.07f, 0.98f * alpha), DWRITE_TEXT_ALIGNMENT_LEADING, 2.6f);
+    dc_->SetTransform(D2D1::Matrix3x2F::Identity());
+  } else if (ui.centerBannerKind == CenterBannerKind::EndingSoon) {
+    // Authentic CR "Battle ends in..." (12s warning — cr_multi_arenas.mp4 00:21 & 02:29!)
+    constexpr float kTotal = 1.65f;
+    float u = (kTotal - std::clamp(ui.centerBannerTimer, 0.0f, kTotal)) / kTotal;
+    float inE = 1.0f - std::pow(1.0f - std::clamp(u / 0.20f, 0.0f, 1.0f), 3.0f);
+    float outE = std::clamp((u - 0.76f) / 0.24f, 0.0f, 1.0f);
+    float alpha = inE * (1.0f - outE);
+    float sc = 1.25f - 0.25f * inE;
+    dc_->SetTransform(D2D1::Matrix3x2F::Scale(sc, sc, D2D1::Point2F(cx, cy)));
+    drawTextOutlined("比赛即将结束...", makeRect(cx - 190.0f, cy - 28.0f, cx + 190.0f, cy + 28.0f),
+                     fmtHeroTitle_.Get(), D2D1::ColorF(1, 1, 1, alpha),
+                     D2D1::ColorF(0.03f, 0.02f, 0.08f, 0.98f * alpha), DWRITE_TEXT_ALIGNMENT_CENTER, 2.8f);
+    dc_->SetTransform(D2D1::Matrix3x2F::Identity());
+  } else if (ui.centerBannerKind == CenterBannerKind::SuddenDeath) {
+    constexpr float kTotal = 2.00f;
+    float u = (kTotal - std::clamp(ui.centerBannerTimer, 0.0f, kTotal)) / kTotal;
+    float inE = 1.0f - std::pow(1.0f - std::clamp(u / 0.20f, 0.0f, 1.0f), 3.0f);
+    float outE = std::clamp((u - 0.78f) / 0.22f, 0.0f, 1.0f);
+    float alpha = inE * (1.0f - outE);
+    float sc = 1.38f - 0.38f * inE;
+    dc_->SetTransform(D2D1::Matrix3x2F::Scale(sc, sc, D2D1::Point2F(cx, cy)));
+    drawTextOutlined("突然死亡!", makeRect(cx - 160.0f, cy - 36.0f, cx + 160.0f, cy + 12.0f),
+                     fmtHeroTitle_.Get(), colorFromHex(0xff5252, alpha),
+                     D2D1::ColorF(0.08f, 0.01f, 0.02f, 0.98f * alpha), DWRITE_TEXT_ALIGNMENT_CENTER, 3.0f);
+    drawTextOutlined("再拿一冠即获胜!", makeRect(cx - 150.0f, cy + 12.0f, cx + 150.0f, cy + 40.0f),
+                     fmtHeading_.Get(), colorFromHex(0xfef08a, alpha),
+                     D2D1::ColorF(0.04f, 0.02f, 0.06f, 0.96f * alpha), DWRITE_TEXT_ALIGNMENT_CENTER, 2.0f);
+    dc_->SetTransform(D2D1::Matrix3x2F::Identity());
+  }
+}
+
+void UiD2D::drawMidfieldCrownRow(const UiViewState& ui, float W, float H) {
+  if (ui.crownRowTimer <= 0.0f) return;
+  // Authentic CR midfield 3-crown progress pop on tower destroy (cr_gameplay_3crown.mp4 00:56 & 01:12!)
+  constexpr float kDur = 1.50f;
+  float elapsed = kDur - std::clamp(ui.crownRowTimer, 0.0f, kDur);
+  float inE = 1.0f - std::pow(1.0f - std::clamp(elapsed / 0.20f, 0.0f, 1.0f), 3.0f);
+  float outE = std::clamp((elapsed - 1.18f) / 0.32f, 0.0f, 1.0f);
+  float alpha = std::clamp(inE * (1.0f - outE), 0.0f, 1.0f);
+  if (alpha <= 0.01f) return;
+
+  float cx = W * 0.5f;
+  float cy = ui.crownRowForMine ? (H * 0.56f) : (H * 0.29f);
+  std::string name = ui.crownRowName.empty() ? (ui.crownRowForMine ? "校园战术家" : "对手") : ui.crownRowName;
+
+  drawTextOutlined(name, makeRect(cx - 140.0f, cy - 36.0f, cx + 140.0f, cy - 12.0f),
+                   fmtHeading_.Get(), ui.crownRowForMine ? colorFromHex(0x93c5fd, alpha) : colorFromHex(0xfca5a5, alpha),
+                   D2D1::ColorF(0.02f, 0.03f, 0.08f, 0.96f * alpha), DWRITE_TEXT_ALIGNMENT_CENTER, 1.8f);
+
+  const float offsets[3] = {-36.0f, 0.0f, 36.0f};
+  int cnt = std::clamp(ui.crownRowCount, 1, 3);
+  for (int i = 0; i < 3; ++i) {
+    float kx = cx + offsets[i];
+    bool earned = (i < cnt);
+    bool isNewest = (i == cnt - 1);
+    float sc = 1.0f;
+    if (isNewest && elapsed < 0.30f) {
+      float p = elapsed / 0.30f;
+      sc = (p < 0.65f) ? (1.90f + (0.92f - 1.90f) * (p / 0.65f)) : (0.92f + 0.08f * ((p - 0.65f) / 0.35f));
+    }
+    dc_->SetTransform(D2D1::Matrix3x2F::Scale(sc, sc, D2D1::Point2F(kx, cy + 8.0f)));
+    drawVectorCrown(kx, cy + 8.0f, 30.0f, earned, isNewest ? std::max(0.0f, 1.0f - elapsed * 2.5f) : 0.0f, ui.crownRowForMine);
+    dc_->SetTransform(D2D1::Matrix3x2F::Identity());
   }
 }
 
@@ -2122,6 +2956,11 @@ void UiD2D::drawLobby(const UiViewState& ui, float W, float H) {
     float tx = navDock.left + navPad + static_cast<float>(i) * (tabW + navGap);
     D2D1_RECT_F tr = makeRect(tx, navDock.top + navPad, tx + tabW, navDock.bottom - navPad);
     bool active = (static_cast<int>(ui.lobbyTab) == i);
+    bool tabPressed = (ui.pressedAction == UiAction::SwitchTab && ui.pressedIndex == i && ui.pressAnim > 0.01f);
+    if (tabPressed) {
+      float sc = 1.0f - 0.045f * ui.pressAnim;
+      dc_->SetTransform(D2D1::Matrix3x2F::Scale(sc, sc, D2D1::Point2F((tr.left + tr.right) * 0.5f, (tr.top + tr.bottom) * 0.5f)));
+    }
     if (active) {
       // Soft royal-blue glow + 3D bottom lip + vertical glossy blue gradient (1:1 lobby.png!)
       fillRoundRect(makeRect(tr.left - 1.0f, tr.top + 2.0f, tr.right + 1.0f, tr.bottom + 3.0f),
@@ -2153,6 +2992,9 @@ void UiD2D::drawLobby(const UiViewState& ui, float W, float H) {
     drawNavIcon(i, cx, tr.top + 20.0f, 21.0f);
     drawText(tabLabels[i], makeRect(tr.left, tr.bottom - 21.0f, tr.right, tr.bottom - 3.0f),
              fmtSmall_.Get(), active ? D2D1::ColorF(1, 1, 1, 1) : colorFromHex(0x94a3b8), DWRITE_TEXT_ALIGNMENT_CENTER);
+    if (tabPressed) {
+      dc_->SetTransform(D2D1::Matrix3x2F::Identity());
+    }
     addHit(tr, UiAction::SwitchTab, {}, i);
   }
 
@@ -2285,6 +3127,12 @@ void UiD2D::drawLobbyBattleTab(const UiViewState& ui, const D2D1_RECT_F& area) {
   // =========================================================================
   float ctaH = std::clamp(availH * 0.088f, 50.0f, 62.0f);
   D2D1_RECT_F ctaOuter = makeRect(area.left, y, area.right, y + ctaH);
+  bool ctaPressed = (ui.pressedAction == UiAction::StartBot && ui.pressAnim > 0.01f);
+  if (ctaPressed) {
+    float sc = 1.0f - 0.045f * ui.pressAnim;
+    dc_->SetTransform(D2D1::Matrix3x2F::Scale(sc, sc, D2D1::Point2F((ctaOuter.left + ctaOuter.right) * 0.5f, (ctaOuter.top + ctaOuter.bottom) * 0.5f)) *
+                      D2D1::Matrix3x2F::Translation(0.0f, 2.0f * ui.pressAnim));
+  }
   // Warm golden drop glow
   fillRoundRect(makeRect(ctaOuter.left + 2.0f, ctaOuter.top + 6.0f, ctaOuter.right - 2.0f, ctaOuter.bottom + 6.0f),
                 16.0f, colorFromHex(0xf59e0b, 0.28f));
@@ -2342,6 +3190,9 @@ void UiD2D::drawLobbyBattleTab(const UiViewState& ui, const D2D1_RECT_F& area) {
   D2D1_RECT_F badgePill = makeRect(ctaCx + 46.0f, ctaCy - 11.5f, ctaCx + 116.0f, ctaCy + 11.5f);
   fillRoundRect(badgePill, 11.5f, colorFromHex(0x78350f, 0.34f), D2D1::ColorF(1, 1, 1, 0.32f), 1.0f);
   drawText(botBadge, badgePill, fmtTiny_.Get(), colorFromHex(0xfef9c3), DWRITE_TEXT_ALIGNMENT_CENTER);
+  if (ctaPressed) {
+    dc_->SetTransform(D2D1::Matrix3x2F::Identity());
+  }
   addHit(ctaOuter, UiAction::StartBot);
 
   y = ctaOuter.bottom + 7.0f;
@@ -2762,7 +3613,7 @@ void UiD2D::drawSettingsModal(const UiViewState& ui, float W, float H) {
   addHit(full, UiAction::CloseSettings);
 
   float mw = std::min(W - 22.0f, 444.0f);
-  float mh = std::min(H - 28.0f, 448.0f);
+  float mh = std::min(H - 22.0f, 492.0f);
   D2D1_RECT_F box = makeRect((W - mw) * 0.5f, (H - mh) * 0.5f, (W + mw) * 0.5f, (H + mh) * 0.5f);
   fillRoundRect(box, 18.0f, colorFromHex(0x0d1428, 0.98f), colorFromHex(0x60a5fa, 0.65f), 1.5f);
   addHit(box, UiAction::ModalBackdrop);
@@ -2837,6 +3688,31 @@ void UiD2D::drawSettingsModal(const UiViewState& ui, float W, float H) {
                  {"精简省电", 0, !ui.graphics.fullParticles}},
                 UiAction::ToggleGfxParticles);
 
+  // Bottom Deck Tray Theme Selector (Default: 经典橡木 wood | 皇家钴蓝 royal | 曜石金边 obsidian)
+  {
+    drawText("底栏托盘", makeRect(left, y, left + 74.0f, y + rowH), fmtSmall_.Get(), colorFromHex(0xe2e8f0));
+    float startX = left + 78.0f;
+    float gap = 6.0f;
+    struct ThemeOpt { const char* id; const char* label; uint32_t activeBg; uint32_t activeRim; };
+    const ThemeOpt tOpts[3] = {
+        {"wood", "经典橡木", 0x7c5335, 0xd4a982},
+        {"royal", "皇家钴蓝", 0x1d63c6, 0x7dd3fc},
+        {"obsidian", "曜石金边", 0x334155, 0xdfb256},
+    };
+    float ow = (right - startX - gap * 2.0f) / 3.0f;
+    for (int i = 0; i < 3; ++i) {
+      float ox = startX + static_cast<float>(i) * (ow + gap);
+      D2D1_RECT_F r = makeRect(ox, y + 1.5f, ox + ow, y + rowH - 1.5f);
+      bool sel = (ui.trayTheme == tOpts[i].id);
+      fillRoundRect(r, 8.0f,
+                    sel ? colorFromHex(tOpts[i].activeBg, 0.96f) : colorFromHex(0x1a2440, 0.86f),
+                    sel ? colorFromHex(tOpts[i].activeRim) : D2D1::ColorF(1, 1, 1, 0.14f), sel ? 1.5f : 1.0f);
+      drawText(tOpts[i].label, r, fmtSmall_.Get(), D2D1::ColorF(1, 1, 1, 1), DWRITE_TEXT_ALIGNMENT_CENTER);
+      addHit(r, UiAction::SetTrayTheme, tOpts[i].id, i);
+    }
+    y += rowH + 10.0f;
+  }
+
   // Hairline section separator
   y += 4.0f;
   brush_->SetColor(D2D1::ColorF(1, 1, 1, 0.12f));
@@ -2910,40 +3786,258 @@ void UiD2D::drawWaitingModal(const UiViewState& ui, float W, float H) {
 }
 
 void UiD2D::drawResultModal(const UiViewState& ui, float W, float H) {
+  // 1:1 AUTHENTIC CLASH ROYALE RESULT SCREEN (cr_ref_victory.png & cr_live_match1.mp4 03:01-03:05!)
+  // Phase 0 (0.65s live match end): Borderless "比赛结束!" (Match Over!) punch before unfolding ribbons!
+  if (ui.matchOverIntroTimer > 0.0f) {
+    constexpr float kIntroDur = 0.65f;
+    float elapsed = kIntroDur - std::clamp(ui.matchOverIntroTimer, 0.0f, kIntroDur);
+    float inE = 1.0f - std::pow(1.0f - std::clamp(elapsed / 0.16f, 0.0f, 1.0f), 3.0f);
+    float outE = std::clamp((elapsed - 0.48f) / 0.17f, 0.0f, 1.0f);
+    float alpha = std::clamp(inE * (1.0f - outE), 0.0f, 1.0f);
+    brush_->SetColor(D2D1::ColorF(0.02f, 0.04f, 0.09f, 0.24f * inE));
+    dc_->FillRectangle(makeRect(0, 0, W, H), brush_.Get());
+    float sc = 1.55f - 0.55f * inE;
+    float cx = W * 0.5f, cy = H * 0.44f;
+    dc_->SetTransform(D2D1::Matrix3x2F::Scale(sc, sc, D2D1::Point2F(cx, cy)));
+    drawTextOutlined("比赛结束!", makeRect(cx - 170.0f, cy - 36.0f, cx + 170.0f, cy + 36.0f),
+                     fmtHeroTitle_.Get(), D2D1::ColorF(1, 1, 1, alpha),
+                     D2D1::ColorF(0.03f, 0.02f, 0.08f, 0.98f * alpha), DWRITE_TEXT_ALIGNMENT_CENTER, 3.2f);
+    dc_->SetTransform(D2D1::Matrix3x2F::Identity());
+    return;
+  }
+
+  // NO dark rectangular popup box! Live dimmed 3D arena + fluttering confetti + Twin Folded Swallowtail Ribbons + 3 Quilted Velvet Crown Pillows!
   D2D1_RECT_F full = makeRect(0, 0, W, H);
-  brush_->SetColor(D2D1::ColorF(0.02f, 0.04f, 0.08f, 0.70f));
+  brush_->SetColor(D2D1::ColorF(0.02f, 0.04f, 0.09f, 0.54f));
   dc_->FillRectangle(full, brush_.Get());
   addHit(full, UiAction::ModalBackdrop);
 
-  float mw = std::min(W - 28.0f, 396.0f), mh = 254.0f;
-  D2D1_RECT_F box = makeRect((W - mw) * 0.5f, (H - mh) * 0.5f, (W + mw) * 0.5f, (H + mh) * 0.5f);
-
   bool isDraw = (ui.resultWinner == "draw");
   bool isWin = (!isDraw && ui.resultWinner == std::to_string(ui.resultMySide));
-  uint32_t accent = isDraw ? 0x94a3b8 : (isWin ? 0xfacc15 : 0xf87171);
+  int myC = std::clamp(ui.resultCrowns[ui.resultMySide == 0 ? 0 : 1], 0, 3);
+  int enC = std::clamp(ui.resultCrowns[ui.resultMySide == 0 ? 1 : 0], 0, 3);
+  float cx = W * 0.5f;
 
-  fillRoundRect(box, 18.0f, D2D1::ColorF(0.06f, 0.08f, 0.14f, 0.96f), colorFromHex(accent, 0.85f), 2.0f);
-  drawText(isDraw ? "平局！" : (isWin ? "🏆 胜利！" : "惜败"),
-           makeRect(box.left + 14, box.top + 18, box.right - 14, box.top + 66),
-           fmtBigNum_.Get(), colorFromHex(accent), DWRITE_TEXT_ALIGNMENT_CENTER);
+  // 1. Falling Fluttering Confetti Streamers (Blue/Cyan/Gold on Victory, Crimson/Rose on Defeat)
+  {
+    const uint32_t winCols[4] = {0x38bdf8, 0x2563eb, 0xfacc15, 0x67e8f9};
+    const uint32_t loseCols[4] = {0xf43f5e, 0xe11d48, 0xfda4af, 0x94a3b8};
+    const uint32_t* pal = isWin ? winCols : loseCols;
+    for (int i = 0; i < 34; ++i) {
+      float seed = static_cast<float>(i) * 37.41f;
+      float speed = 55.0f + std::fmod(seed * 13.7f, 65.0f);
+      float py = std::fmod(seed * 23.0f + (ui.timeSec + ui.resultElapsed) * speed, H + 40.0f) - 20.0f;
+      float baseX = std::fmod(seed * 41.3f, W - 24.0f) + 12.0f;
+      float sway = std::sin((ui.timeSec + seed) * 2.8f) * 14.0f;
+      float px = baseX + sway;
+      float ang = std::fmod((ui.timeSec * 120.0f + seed * 5.0f), 360.0f);
+      float cw = 8.0f + std::fmod(seed, 5.0f);
+      float ch = 4.2f + std::fmod(seed * 1.7f, 3.0f);
+      dc_->SetTransform(D2D1::Matrix3x2F::Rotation(ang, D2D1::Point2F(px, py)));
+      brush_->SetColor(colorFromHex(pal[i % 4], isDraw ? 0.45f : 0.88f));
+      dc_->FillRectangle(makeRect(px - cw * 0.5f, py - ch * 0.5f, px + cw * 0.5f, py + ch * 0.5f), brush_.Get());
+    }
+    dc_->SetTransform(D2D1::Matrix3x2F::Identity());
+  }
 
-  int myC = ui.resultCrowns[ui.resultMySide == 0 ? 0 : 1];
-  int enC = ui.resultCrowns[ui.resultMySide == 0 ? 1 : 0];
-  drawText("己方 👑 " + std::to_string(myC) + "  :  " + std::to_string(enC) + " 👑 对手",
-           makeRect(box.left + 14, box.top + 74, box.right - 14, box.top + 110),
-           fmtTitle_.Get(), D2D1::ColorF(1, 1, 1, 1), DWRITE_TEXT_ALIGNMENT_CENTER);
-  drawText(ui.resultReason, makeRect(box.left + 18, box.top + 114, box.right - 18, box.top + 158),
-           fmtBody_.Get(), colorFromHex(0xcbd5e1), DWRITE_TEXT_ALIGNMENT_CENTER);
+  // 2. Lightweight Borderless Victory / Defeat / Draw Celebratory Title
+  float titleY = H * 0.19f;
+  std::string headTitle = isDraw ? "平局！" : (isWin ? "胜利！" : "惜败");
+  uint32_t titleHex = isDraw ? 0xe2e8f0 : (isWin ? 0xfde047 : 0xfb7185);
+  drawTextOutlined(headTitle, makeRect(cx - 160.0f, titleY - 26.0f, cx + 160.0f, titleY + 26.0f),
+                   fmtHeroTitle_.Get(), colorFromHex(titleHex),
+                   D2D1::ColorF(0.04f, 0.02f, 0.08f, 0.98f), DWRITE_TEXT_ALIGNMENT_CENTER, 3.0f);
+  if (!ui.resultReason.empty()) {
+    drawTextOutlined(ui.resultReason, makeRect(cx - 190.0f, titleY + 26.0f, cx + 190.0f, titleY + 48.0f),
+                     fmtSmall_.Get(), D2D1::ColorF(1, 1, 1, 0.95f),
+                     D2D1::ColorF(0.03f, 0.03f, 0.08f, 0.96f), DWRITE_TEXT_ALIGNMENT_CENTER, 1.5f);
+  }
 
-  D2D1_RECT_F againR = makeRect(box.left + 22, box.bottom - 64, box.left + mw * 0.5f - 6, box.bottom - 20);
-  fillRoundRect(againR, 11.0f, colorFromHex(0x2563eb, 0.95f), colorFromHex(0x93c5fd, 0.8f));
-  drawText("再来一局", againR, fmtBody_.Get(), D2D1::ColorF(1, 1, 1, 1), DWRITE_TEXT_ALIGNMENT_CENTER);
+  // Responsive ribbon sizing (fits cleanly at both 420×700 and 500×880!)
+  float ribW = std::min(W - 86.0f, 344.0f);
+  float ribH = 62.0f;
+  float pillowW = (ribW - 22.0f) / 3.0f;
+  float pillowH = 30.0f;
+  float pillowSpacing = pillowW + 4.0f;
+
+  // =========================================================================
+  // 3. UPPER RIBBON (Enemy — Rose-Crimson Swallowtail + 3 Quilted Red Velvet Pillows)
+  // =========================================================================
+  float topRibY = H * 0.385f;
+  float topPillowY = topRibY - ribH * 0.5f - pillowH * 0.30f;
+
+  for (int i = 0; i < 3; ++i) {
+    float px = cx + static_cast<float>(i - 1) * pillowSpacing;
+    float py = topPillowY + (i == 1 ? -4.0f : 0.0f);
+    drawVelvetPillow(px, py, pillowW, pillowH, false);
+  }
+  drawSwallowtailRibbon(cx, topRibY, ribW, ribH, false);
+
+  // Enemy earned crowns stamped onto red velvet pillows
+  for (int i = 0; i < enC; ++i) {
+    float kx = cx + static_cast<float>(i - 1) * pillowSpacing;
+    float ky = topPillowY + (i == 1 ? -14.0f : -10.0f);
+    float delay = 0.14f + static_cast<float>(i) * 0.22f;
+    if (ui.resultElapsed >= delay) {
+      float localT = ui.resultElapsed - delay;
+      float u = std::clamp(localT / 0.24f, 0.0f, 1.0f);
+      float sc = (u < 0.62f) ? (1.95f + (0.92f - 1.95f) * (u / 0.62f)) : (0.92f + 0.08f * ((u - 0.62f) / 0.38f));
+      dc_->SetTransform(D2D1::Matrix3x2F::Scale(sc, sc, D2D1::Point2F(kx, ky)));
+      drawVectorCrown(kx, ky, (i == 1) ? 54.0f : 48.0f, true, std::max(0.0f, 1.0f - localT * 3.0f), false);
+      dc_->SetTransform(D2D1::Matrix3x2F::Identity());
+    }
+  }
+
+  // Enemy Shield Crest + Bold White Outlined Name inside Red Ribbon
+  {
+    float l = cx - ribW * 0.5f;
+    drawCrestShield(l + 28.0f, topRibY, 32.0f, false);
+    std::string oppName = !ui.vsOpponentLabel.empty()
+                              ? ui.vsOpponentLabel
+                              : (ui.matchMode == "bot" ? (std::string("校园 AI · ") + difficultyShortLabel(ui.botDifficulty)) : "联机对手");
+    drawTextOutlined(oppName, makeRect(cx - ribW * 0.34f, topRibY - 22.0f, cx + ribW * 0.34f, topRibY + 4.0f),
+                     fmtHeading_.Get(), D2D1::ColorF(1, 1, 1, 1),
+                     D2D1::ColorF(0.18f, 0.02f, 0.05f, 0.96f), DWRITE_TEXT_ALIGNMENT_CENTER, 1.8f);
+    drawTextOutlined("敌方阵营 · " + std::to_string(enC) + " 皇冠",
+                     makeRect(cx - ribW * 0.34f, topRibY + 4.0f, cx + ribW * 0.34f, topRibY + 24.0f),
+                     fmtSmall_.Get(), colorFromHex(0xfecdd3),
+                     D2D1::ColorF(0.18f, 0.02f, 0.05f, 0.94f), DWRITE_TEXT_ALIGNMENT_CENTER, 1.3f);
+  }
+
+  // =========================================================================
+  // 4. CENTER VS EMBLEM BETWEEN THE TWO RIBBONS (cr_ref_victory.png!)
+  // =========================================================================
+  float midY = H * 0.488f;
+  drawTextOutlined("VS", makeRect(cx - 46.0f, midY - 18.0f, cx + 46.0f, midY + 18.0f),
+                   fmtBigNum_.Get(), colorFromHex(0xfef08a),
+                   D2D1::ColorF(0.04f, 0.03f, 0.08f, 0.98f), DWRITE_TEXT_ALIGNMENT_CENTER, 2.4f);
+
+  // =========================================================================
+  // 5. LOWER RIBBON (Player — Royal Blue Swallowtail + 3 Quilted Blue Velvet Pillows + Oversized Cyan-Band Crowns!)
+  // =========================================================================
+  float botRibY = H * 0.625f;
+  float botPillowY = botRibY - ribH * 0.5f - pillowH * 0.30f;
+
+  for (int i = 0; i < 3; ++i) {
+    float px = cx + static_cast<float>(i - 1) * pillowSpacing;
+    float py = botPillowY + (i == 1 ? -4.0f : 0.0f);
+    drawVelvetPillow(px, py, pillowW, pillowH, true);
+  }
+  drawSwallowtailRibbon(cx, botRibY, ribW, ribH, true);
+
+  // Sequential 3-Crown Stamp onto Blue Velvet Pillows (0.28s stagger, 2.2 -> 0.90 -> 1.0 + Golden Starburst Rays!)
+  for (int i = 0; i < myC; ++i) {
+    float kx = cx + static_cast<float>(i - 1) * pillowSpacing;
+    float ky = botPillowY + (i == 1 ? -18.0f : -13.0f);
+    float cSz = (i == 1) ? 66.0f : 58.0f;
+    float delay = 0.20f + static_cast<float>(i) * 0.28f;
+    if (ui.resultElapsed >= delay) {
+      float localT = ui.resultElapsed - delay;
+      float u = std::clamp(localT / 0.26f, 0.0f, 1.0f);
+      float stampScale = 1.0f;
+      if (u < 0.62f) {
+        float p = u / 0.62f;
+        float e = 1.0f - (1.0f - p) * (1.0f - p);
+        stampScale = 2.20f + (0.90f - 2.20f) * e;
+      } else {
+        float p = (u - 0.62f) / 0.38f;
+        stampScale = 0.90f + (1.0f - 0.90f) * p;
+      }
+      float flash = (u >= 0.55f) ? std::clamp(1.0f - (localT - 0.14f) / 0.32f, 0.0f, 1.0f) : 0.0f;
+
+      // Golden starburst radial rays on stamp impact!
+      if (u >= 0.52f && localT < 0.85f) {
+        float rayA = std::clamp(1.0f - (localT - 0.14f) / 0.70f, 0.0f, 1.0f);
+        float rayR0 = cSz * 0.42f;
+        float rayR1 = cSz * (0.80f + (1.0f - rayA) * 0.34f);
+        brush_->SetColor(colorFromHex(0xfef08a, rayA * 0.90f));
+        for (int rIdx = 0; rIdx < 10; ++rIdx) {
+          float ang = static_cast<float>(rIdx) * (kTwoPi / 10.0f) + ui.timeSec * 0.4f;
+          dc_->DrawLine(
+              D2D1::Point2F(kx + std::cos(ang) * rayR0, ky + std::sin(ang) * rayR0),
+              D2D1::Point2F(kx + std::cos(ang) * rayR1, ky + std::sin(ang) * rayR1),
+              brush_.Get(), 2.4f * rayA);
+        }
+      }
+
+      // Soft golden halo behind stamped earned crown
+      {
+        D2D1_GRADIENT_STOP gStops[2] = {
+            {0.0f, colorFromHex(0xfacc15, 0.36f + flash * 0.38f)},
+            {1.0f, D2D1::ColorF(0, 0, 0, 0)},
+        };
+        ComPtr<ID2D1GradientStopCollection> ggsc;
+        ComPtr<ID2D1RadialGradientBrush> gRad;
+        if (SUCCEEDED(dc_->CreateGradientStopCollection(gStops, 2, &ggsc)) &&
+            SUCCEEDED(dc_->CreateRadialGradientBrush(
+                D2D1::RadialGradientBrushProperties(D2D1::Point2F(kx, ky), D2D1::Point2F(0, 0), cSz * 0.88f, cSz * 0.88f),
+                ggsc.Get(), &gRad))) {
+          dc_->FillEllipse(D2D1::Ellipse(D2D1::Point2F(kx, ky), cSz * 0.88f, cSz * 0.88f), gRad.Get());
+        }
+      }
+
+      dc_->SetTransform(D2D1::Matrix3x2F::Scale(stampScale, stampScale, D2D1::Point2F(kx, ky)));
+      drawVectorCrown(kx, ky, cSz, true, flash, true);  // Authentic cyan-blue jewel band!
+      dc_->SetTransform(D2D1::Matrix3x2F::Identity());
+    }
+  }
+
+  // Inside Blue Ribbon: Left Blue Crest + Name/Level + Right-Embedded Trophy Medal Badge (🏆 +30 / -18 / +0)!
+  {
+    float l = cx - ribW * 0.5f;
+    float r = cx + ribW * 0.5f;
+    drawCrestShield(l + 28.0f, botRibY, 32.0f, true);
+    drawTextOutlined("校园战术家", makeRect(l + 50.0f, botRibY - 22.0f, r - 98.0f, botRibY + 4.0f),
+                     fmtHeading_.Get(), D2D1::ColorF(1, 1, 1, 1),
+                     D2D1::ColorF(0.03f, 0.08f, 0.24f, 0.96f), DWRITE_TEXT_ALIGNMENT_LEADING, 1.8f);
+    drawTextOutlined("Lv." + std::to_string(ui.record.level()) + " · " + formatNumberCommas(ui.record.trophies) + " 奖杯",
+                     makeRect(l + 50.0f, botRibY + 4.0f, r - 98.0f, botRibY + 24.0f),
+                     fmtTiny_.Get(), colorFromHex(0xbae6fd),
+                     D2D1::ColorF(0.03f, 0.08f, 0.24f, 0.94f), DWRITE_TEXT_ALIGNMENT_LEADING, 1.2f);
+
+    // Right-Embedded Trophy Delta Medal (1:1 cr_ref_victory.png "+28" badge!)
+    float deltaPop = 1.0f;
+    if (ui.resultElapsed > 0.36f && ui.resultElapsed < 0.72f) {
+      float p = (ui.resultElapsed - 0.36f) / 0.36f;
+      deltaPop = 1.0f + std::sin(p * kPi) * 0.14f;
+    }
+    D2D1_RECT_F badgeR = makeRect(r - 92.0f, botRibY - 19.0f, r - 10.0f, botRibY + 19.0f);
+    dc_->SetTransform(D2D1::Matrix3x2F::Scale(deltaPop, deltaPop, D2D1::Point2F((badgeR.left + badgeR.right) * 0.5f, botRibY)));
+    uint32_t dRim = (ui.resultTrophyDelta > 0) ? 0xfbbf24 : ((ui.resultTrophyDelta < 0) ? 0xf87171 : 0x94a3b8);
+    uint32_t dCol = (ui.resultTrophyDelta > 0) ? 0x4ade80 : ((ui.resultTrophyDelta < 0) ? 0xfca5a5 : 0xf1f5f9);
+    fillRoundRect(badgeR, 12.0f, colorFromHex(0x0c1b42, 0.92f), colorFromHex(dRim, 0.92f), 1.7f);
+    drawTrophyIcon(badgeR.left + 17.0f, botRibY, 17.0f);
+    std::string deltaStr = (ui.resultTrophyDelta > 0)
+                               ? ("+" + std::to_string(ui.resultTrophyDelta))
+                               : ((ui.resultTrophyDelta < 0) ? std::to_string(ui.resultTrophyDelta) : "+0");
+    drawTextOutlined(deltaStr, makeRect(badgeR.left + 28.0f, badgeR.top, badgeR.right - 6.0f, badgeR.bottom),
+                     fmtDisplayNum_.Get(), colorFromHex(dCol),
+                     D2D1::ColorF(0.03f, 0.04f, 0.10f, 0.96f), DWRITE_TEXT_ALIGNMENT_CENTER, 1.5f);
+    dc_->SetTransform(D2D1::Matrix3x2F::Identity());
+  }
+
+  // =========================================================================
+  // 6. BOTTOM SUPERCELL 3D BEVELED ACTION BUTTONS ("再来一局" | "确定")
+  // =========================================================================
+  float btnY = H * 0.745f;
+  float btnH = 48.0f;
+  float btnW = std::min(148.0f, (W - 56.0f) * 0.48f);
+
+  D2D1_RECT_F againR = makeRect(cx - btnW - 8.0f, btnY, cx - 8.0f, btnY + btnH);
+  fillRoundRect(makeRect(againR.left, againR.top + 4.0f, againR.right, againR.bottom + 4.0f), 13.0f, colorFromHex(0x16429e));
+  fillRoundRect(againR, 13.0f, colorFromHex(0x3b82f6), colorFromHex(0x93c5fd, 0.90f), 1.6f);
+  fillRoundRect(makeRect(againR.left + 4.0f, againR.top + 2.5f, againR.right - 4.0f, againR.top + 18.0f), 9.0f, D2D1::ColorF(1, 1, 1, 0.24f));
+  drawTextOutlined("再来一局", againR, fmtHeading_.Get(), D2D1::ColorF(1, 1, 1, 1),
+                   D2D1::ColorF(0.05f, 0.14f, 0.38f, 0.96f), DWRITE_TEXT_ALIGNMENT_CENTER, 1.6f);
   addHit(againR, UiAction::PlayAgain);
 
-  D2D1_RECT_F lobbyR = makeRect(box.left + mw * 0.5f + 6, box.bottom - 64, box.right - 22, box.bottom - 20);
-  fillRoundRect(lobbyR, 11.0f, colorFromHex(0x334155, 0.92f), D2D1::ColorF(1, 1, 1, 0.25f));
-  drawText("返回大厅", lobbyR, fmtBody_.Get(), D2D1::ColorF(1, 1, 1, 1), DWRITE_TEXT_ALIGNMENT_CENTER);
-  addHit(lobbyR, UiAction::BackToLobby);
+  D2D1_RECT_F okR = makeRect(cx + 8.0f, btnY, cx + btnW + 8.0f, btnY + btnH);
+  fillRoundRect(makeRect(okR.left, okR.top + 4.0f, okR.right, okR.bottom + 4.0f), 13.0f, colorFromHex(0x92400e));
+  fillRoundRect(okR, 13.0f, colorFromHex(0xf59e0b), colorFromHex(0xfef08a, 0.90f), 1.6f);
+  fillRoundRect(makeRect(okR.left + 4.0f, okR.top + 2.5f, okR.right - 4.0f, okR.top + 18.0f), 9.0f, D2D1::ColorF(1, 1, 1, 0.28f));
+  drawTextOutlined("确定", okR, fmtHeading_.Get(), D2D1::ColorF(1, 1, 1, 1),
+                   colorFromHex(0x78350f, 0.96f), DWRITE_TEXT_ALIGNMENT_CENTER, 1.6f);
+  addHit(okR, UiAction::BackToLobby);
 }
 
 void UiD2D::drawReconnectBanner(const UiViewState& ui, float W) {
@@ -2994,7 +4088,12 @@ void UiD2D::render(
 
   if (snap && (ui.screen == ScreenMode::Battle || ui.screen == ScreenMode::Result)) {
     drawWorldHud(ui, *snap, renderer);
-    drawBattleChrome(ui, *snap, width, height);
+    if (ui.screen == ScreenMode::Battle) {
+      drawBattleChrome(ui, *snap, width, height);
+      drawVsIntroBanner(ui, width, height);
+      drawPhaseBanner(ui, width, height);
+      drawMidfieldCrownRow(ui, width, height);
+    }
     drawOuterPhoneRim(width, height);
   } else if (snap && ui.screen == ScreenMode::Replay) {
     drawWorldHud(ui, *snap, renderer);

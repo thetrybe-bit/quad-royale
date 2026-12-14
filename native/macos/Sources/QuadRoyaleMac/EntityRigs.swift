@@ -64,6 +64,11 @@ private func makeContactShadowNode(radiusX: Double, radiusZ: Double, opacity: CG
 
 // MARK: - Tower Rig (6 GLB Towers + Procedural Fallback + Recoil/Sleep/Smoke)
 
+struct TowerUpdateResult: Sendable {
+    let justDestroyed: Bool
+    let justWokeUp: Bool
+}
+
 @MainActor
 final class TowerRig {
     let rootNode = SCNNode()
@@ -88,7 +93,10 @@ final class TowerRig {
     private var baseTurretY: Double = 2.68
     private var lastHp: Double
     private(set) var trailHp: Double
+    private var drainHoldTimer: Double = 0.0
     private(set) var wasDestroyed: Bool
+    private var wasAwake: Bool
+    private var wakeBounceTimer: Double = 0.0
     private var recoil: Double = 0.0
     private var hitFlashTimer: Double = 0.0
     private var isHitFlashing: Bool = false
@@ -119,6 +127,7 @@ final class TowerRig {
         self.lastHp = tower.hp
         self.trailHp = tower.hp
         self.wasDestroyed = tower.destroyed
+        self.wasAwake = tower.awake
         self.baseFacingYaw = initialFacingYaw
         self.turretYaw = initialFacingYaw
         self.fallbackMuzzleFlash = flash
@@ -301,16 +310,30 @@ final class TowerRig {
         dt: Double,
         timeSec: Double,
         onSmoke: ((SCNVector3) -> Void)?
-    ) -> Bool {
+    ) -> TowerUpdateResult {
         let justDestroyed = !wasDestroyed && tower.destroyed
+        let justWokeUp = (role == .king) && !wasAwake && tower.awake && !tower.destroyed
         wasDestroyed = tower.destroyed
+        wasAwake = tower.awake
+
+        if justWokeUp {
+            wakeBounceTimer = 0.50
+        }
 
         if tower.hp < lastHp && !tower.destroyed {
             recoil = 1.0
             hitFlashTimer = 0.08
+            drainHoldTimer = 0.12
         }
         lastHp = tower.hp
-        trailHp += (tower.hp - trailHp) * (1.0 - exp(-4.5 * dt))
+        if tower.hp > trailHp {
+            trailHp = tower.hp
+            drainHoldTimer = 0.0
+        } else if drainHoldTimer > 0 {
+            drainHoldTimer = max(0.0, drainHoldTimer - dt)
+        } else {
+            trailHp += (tower.hp - trailHp) * (1.0 - exp(-6.5 * dt))
+        }
         recoil = max(0.0, recoil - dt * 5.0)
         hitFlashTimer = max(0.0, hitFlashTimer - dt)
 
@@ -318,7 +341,18 @@ final class TowerRig {
 
         intactNode.isHidden = tower.destroyed
         rubbleNode.isHidden = !tower.destroyed
-        guard !tower.destroyed else { return justDestroyed }
+        guard !tower.destroyed else {
+            return TowerUpdateResult(justDestroyed: justDestroyed, justWokeUp: false)
+        }
+
+        var wakeOvershootY = 0.0
+        var wakeRingBoost = 0.0
+        if wakeBounceTimer > 0 {
+            wakeBounceTimer = max(0.0, wakeBounceTimer - dt)
+            let p = 1.0 - (wakeBounceTimer / 0.50)
+            wakeOvershootY = sin(p * Double.pi) * 0.28
+            wakeRingBoost = sin(p * Double.pi) * 0.28
+        }
 
         let shake = recoil * 0.06
         intactNode.position = SCNVector3(
@@ -330,7 +364,7 @@ final class TowerRig {
         if role == .king, let awakeRing = awakeRingNode {
             awakeRing.isHidden = !tower.awake
             if tower.awake {
-                let pulse = CGFloat(1.0 + sin(timeSec * 5.0) * 0.04)
+                let pulse = CGFloat(1.0 + sin(timeSec * 5.0) * 0.04 + wakeRingBoost)
                 awakeRing.scale = SCNVector3(pulse, CGFloat(1.0), pulse)
             }
         }
@@ -347,12 +381,13 @@ final class TowerRig {
             turretYaw = lerpAngle(turretYaw, idleScan, min(1.0, dt * 3.0))
         }
 
+        let riseRate = (wakeBounceTimer > 0) ? 14.5 : 8.0
         if let rig = glbRig {
             if role == .king, let turret = rig.turret {
                 let restY = Double(rig.restPoses["turret"]?.position.y ?? 2.82)
-                let targetY = tower.awake ? restY : (restY - 0.72)
+                let targetY = tower.awake ? (restY + wakeOvershootY) : (restY - 0.72)
                 let curY = Double(turret.position.y)
-                let nextY = curY + (targetY - curY) * min(1.0, dt * 8.0)
+                let nextY = curY + (targetY - curY) * min(1.0, dt * riseRate)
                 turret.position.y = CGFloat(nextY)
                 turret.isHidden = !(tower.awake || nextY > restY - 0.62)
             }
@@ -367,9 +402,9 @@ final class TowerRig {
             glbMuzzleFlash?.isHidden = !(tower.attackAnim > 0.12)
         } else {
             if role == .king {
-                let targetY = tower.awake ? baseTurretY : (baseTurretY - 0.85)
+                let targetY = tower.awake ? (baseTurretY + wakeOvershootY) : (baseTurretY - 0.85)
                 let curY = Double(turretPivot.position.y)
-                let nextY = curY + (targetY - curY) * min(1.0, dt * 8.0)
+                let nextY = curY + (targetY - curY) * min(1.0, dt * riseRate)
                 turretPivot.position.y = CGFloat(nextY)
                 turretPivot.isHidden = !(tower.awake || nextY > baseTurretY - 0.75)
             }
@@ -391,7 +426,7 @@ final class TowerRig {
                 onSmoke(smokePos)
             }
         }
-        return justDestroyed
+        return TowerUpdateResult(justDestroyed: justDestroyed, justWokeUp: justWokeUp)
     }
 
     private func setHitFlashing(_ active: Bool) {
@@ -513,18 +548,23 @@ final class UnitRig {
     private var stunRing: SCNNode?
     private var teslaArcs: [SCNNode] = []
     private let materials: MaterialBank
+    private let contactShadowNode: SCNNode
     private var glbFlashTargets: [(node: SCNNode, original: SCNGeometry, flash: SCNGeometry)] = []
     private var fallbackFlashTargets: [(geom: SCNGeometry, originalMaterials: [SCNMaterial])] = []
 
     let kind: UnitKind
     let owner: Side
     let isMine: Bool
+    private let isHeavyUnit: Bool
     private(set) var visX: Double
     private(set) var visY: Double
     private var currentYaw: Double
     private var glbTurretYaw: Double
     private var lastHp: Double
     private(set) var trailHp: Double
+    private var drainHoldTimer: Double = 0.0
+    private var dropAge: Double
+    private var didLandImpact: Bool
     private var walkPhase: Double = Double.random(in: 0...(Double.pi * 2.0))
     private var hitFlash: Double = 0.0
     private var isHitFlashing: Bool = false
@@ -539,10 +579,13 @@ final class UnitRig {
         self.kind = unit.kind
         self.owner = unit.owner
         self.isMine = isMine
+        self.isHeavyUnit = (unit.kind == .peJuggernaut || unit.kind == .discoZombie || unit.kind == .buyiKennel)
         self.visX = unit.x
         self.visY = unit.y
         self.lastHp = unit.hp
         self.trailHp = unit.hp
+        self.dropAge = (unit.deployTimer > 0.01) ? 0.0 : 1.0
+        self.didLandImpact = (unit.deployTimer <= 0.01)
         self.currentYaw = atan2(cos(unit.facing), sin(unit.facing))
         self.glbTurretYaw = (unit.owner == 0) ? Double.pi : 0.0
 
@@ -559,6 +602,7 @@ final class UnitRig {
             opacity: unit.kind == .clubDrone ? 0.34 : 0.48,
             yOffset: 0.014
         )
+        self.contactShadowNode = shadow
         rootNode.addChildNode(shadow)
 
         // Ground Team Identification Ring
@@ -677,7 +721,12 @@ final class UnitRig {
         }
     }
 
-    func update(unit: UnitSnapshot, dt: Double, timeSec: Double) {
+    func update(
+        unit: UnitSnapshot,
+        dt: Double,
+        timeSec: Double,
+        onLandImpact: ((SCNVector3, Bool) -> Void)? = nil
+    ) {
         let lerpAlpha = 1.0 - exp(-18.0 * dt)
         let jump = hypot(unit.x - visX, unit.y - visY)
         if jump > 4.0 {
@@ -693,9 +742,17 @@ final class UnitRig {
 
         if unit.hp < lastHp {
             hitFlash = 0.08
+            drainHoldTimer = 0.12
         }
         lastHp = unit.hp
-        trailHp += (unit.hp - trailHp) * (1.0 - exp(-5.0 * dt))
+        if unit.hp > trailHp {
+            trailHp = unit.hp
+            drainHoldTimer = 0.0
+        } else if drainHoldTimer > 0 {
+            drainHoldTimer = max(0.0, drainHoldTimer - dt)
+        } else {
+            trailHp += (unit.hp - trailHp) * (1.0 - exp(-6.5 * dt))
+        }
         hitFlash = max(0.0, hitFlash - dt)
         setHitFlashing(hitFlash > 0)
 
@@ -711,8 +768,68 @@ final class UnitRig {
             bodyGroup.eulerAngles.y = CGFloat(owner == 0 ? Double.pi : 0.0)
         }
 
-        let deployScale = unit.deployTimer > 0
-            ? (0.55 + 0.45 * (1.0 - unit.deployTimer / max(0.1, unit.maxDeployTime)))
+        // Clash Royale Drop-In Slam (Y + 1.8 gravity drop over 0.22s + 0.20s squash-and-stretch + shadow expansion)
+        if dropAge < 0.65 {
+            dropAge += dt
+        }
+        var dropOffsetY = 0.0
+        var dropOffsetX = 0.0
+        var squashY = 1.0
+        var squashXZ = 1.0
+        var shadowScale = 1.0
+
+        if kind == .clubDrone {
+            let swoopDur = 0.35
+            if dropAge < swoopDur {
+                let p = max(0.0, min(1.0, dropAge / swoopDur))
+                let inv = 1.0 - p
+                let ease = inv * inv * inv
+                dropOffsetY = 1.65 * ease
+                dropOffsetX = (isMine ? -1.1 : 1.1) * ease
+                shadowScale = 0.45 + 0.55 * (1.0 - ease)
+            } else {
+                didLandImpact = true
+            }
+        } else {
+            let dropDur = 0.22
+            let squashDur = 0.20
+            if dropAge < dropDur {
+                let p = max(0.0, min(1.0, dropAge / dropDur))
+                dropOffsetY = 1.8 * (1.0 - p * p)
+                squashY = 1.0 + 0.10 * (1.0 - p)
+                squashXZ = 1.0 - 0.05 * (1.0 - p)
+                shadowScale = 0.38 + 0.62 * (p * p)
+            } else {
+                if !didLandImpact {
+                    didLandImpact = true
+                    onLandImpact?(rootNode.position, isHeavyUnit)
+                }
+                let sqAge = dropAge - dropDur
+                if sqAge < squashDur {
+                    let q = max(0.0, min(1.0, sqAge / squashDur))
+                    if q < 0.40 {
+                        let t = q / 0.40
+                        let s = sin(t * Double.pi * 0.5)
+                        squashY = 1.0 - 0.16 * s     // 1.0 -> 0.84
+                        squashXZ = 1.0 + 0.12 * s    // 1.0 -> 1.12
+                    } else if q < 0.75 {
+                        let t = (q - 0.40) / 0.35
+                        let s = 0.5 - 0.5 * cos(t * Double.pi)
+                        squashY = 0.84 + 0.22 * s    // 0.84 -> 1.06
+                        squashXZ = 1.12 - 0.15 * s   // 1.12 -> 0.97
+                    } else {
+                        let t = (q - 0.75) / 0.25
+                        let s = 0.5 - 0.5 * cos(t * Double.pi)
+                        squashY = 1.06 - 0.06 * s    // 1.06 -> 1.00
+                        squashXZ = 0.97 + 0.03 * s   // 0.97 -> 1.00
+                    }
+                    shadowScale = 1.0 + max(0.0, squashXZ - 1.0) * 1.4
+                }
+            }
+        }
+
+        let deployScale = (unit.deployTimer > 0 && dropAge >= 0.22)
+            ? (0.94 + 0.06 * (1.0 - unit.deployTimer / max(0.1, unit.maxDeployTime)))
             : 1.0
         let hitScale = (hitFlash > 0) ? 1.09 : 1.0
         let baseScale: Double
@@ -725,8 +842,11 @@ final class UnitRig {
         } else {
             baseScale = 1.0
         }
-        let s = CGFloat(baseScale * deployScale * hitScale)
-        bodyGroup.scale = SCNVector3(s, s, s)
+        let sXZ = CGFloat(baseScale * deployScale * hitScale * squashXZ)
+        let sY = CGFloat(baseScale * deployScale * hitScale * squashY)
+        bodyGroup.scale = SCNVector3(sXZ, sY, sXZ)
+        let shScale = CGFloat(shadowScale)
+        contactShadowNode.scale = SCNVector3(shScale, shScale, CGFloat(1.0))
 
         stunRing?.isHidden = !(unit.stunTimer > 0)
         if let stun = stunRing, !stun.isHidden {
@@ -743,6 +863,8 @@ final class UnitRig {
         } else {
             updateProceduralAnimation(unit: unit, dt: dt, timeSec: timeSec, atkWave: atkWave, isMoving: isMoving, legSwing: legSwing, groundY: groundY)
         }
+        bodyGroup.position.x = CGFloat(dropOffsetX)
+        bodyGroup.position.y += CGFloat(dropOffsetY)
     }
 
     private func updateGLBAnimation(
@@ -898,6 +1020,7 @@ final class UnitRig {
                 radar.scale = SCNVector3(pulse, CGFloat(1.0), pulse)
             }
         case .campusTesla:
+            bodyGroup.position.y = 0
             for (idx, arc) in teslaArcs.enumerated() {
                 let angle = timeSec * 7.0 + Double(idx) * 2.1
                 arc.position = SCNVector3(

@@ -23,6 +23,28 @@ private func safeLobbyRoundedPath(rect: CGRect, radius: CGFloat) -> CGPath {
     return CGPath(roundedRect: rect, cornerWidth: clamped, cornerHeight: clamped, transform: nil)
 }
 
+private func makeLobbyCenteredScaleTransform(scale: CGFloat, bounds: CGRect) -> CATransform3D {
+    let cx = bounds.midX
+    let cy = bounds.midY
+    var t = CATransform3DMakeTranslation(cx, cy, 0.0)
+    t = CATransform3DScale(t, scale, scale, 1.0)
+    t = CATransform3DTranslate(t, -cx, -cy, 0.0)
+    return t
+}
+
+@MainActor
+private func animateLobbyPressScale(layer: CALayer?, bounds: CGRect, pressed: Bool) {
+    guard let layer, bounds.width > 4.0, bounds.height > 4.0 else { return }
+    let target = pressed ? makeLobbyCenteredScaleTransform(scale: 0.955, bounds: bounds) : CATransform3DIdentity
+    let anim = CABasicAnimation(keyPath: "transform")
+    anim.fromValue = NSValue(caTransform3D: layer.presentation()?.transform ?? layer.transform)
+    anim.toValue = NSValue(caTransform3D: target)
+    anim.duration = pressed ? 0.07 : 0.14
+    anim.timingFunction = CAMediaTimingFunction(name: .easeOut)
+    layer.transform = target
+    layer.add(anim, forKey: "tactilePressScale")
+}
+
 private func makeTeardropCGPath(in rect: CGRect, inset: CGFloat) -> CGPath {
     let w = max(2.0, rect.width - inset * 2.0)
     let h = max(2.0, rect.height - inset * 2.0)
@@ -329,12 +351,16 @@ final class GoldenBattleCTAButton: NSView {
 
     override func mouseExited(with event: NSEvent) {
         isHovered = false
-        isPressed = false
+        if isPressed {
+            isPressed = false
+            animateLobbyPressScale(layer: layer, bounds: bounds, pressed: false)
+        }
         needsDisplay = true
     }
 
     override func mouseDown(with event: NSEvent) {
         isPressed = true
+        animateLobbyPressScale(layer: layer, bounds: bounds, pressed: true)
         needsDisplay = true
     }
 
@@ -342,6 +368,7 @@ final class GoldenBattleCTAButton: NSView {
         let local = convert(event.locationInWindow, from: nil)
         let inside = bounds.contains(local)
         isPressed = false
+        animateLobbyPressScale(layer: layer, bounds: bounds, pressed: false)
         needsDisplay = true
         if inside {
             onTap?()
@@ -657,6 +684,7 @@ final class LobbyNavTabButton: NSView {
     private var titleText: String
     private var isSelected: Bool = false
     private var isHovered: Bool = false
+    private var isPressed: Bool = false
     private var trackingRef: NSTrackingArea?
 
     init(icon: String, title: String) {
@@ -705,11 +733,28 @@ final class LobbyNavTabButton: NSView {
 
     override func mouseExited(with event: NSEvent) {
         isHovered = false
+        if isPressed {
+            isPressed = false
+            animateLobbyPressScale(layer: layer, bounds: bounds, pressed: false)
+        }
         needsDisplay = true
     }
 
     override func mouseDown(with event: NSEvent) {
-        onTap?()
+        isPressed = true
+        animateLobbyPressScale(layer: layer, bounds: bounds, pressed: true)
+    }
+
+    override func mouseUp(with event: NSEvent) {
+        let local = convert(event.locationInWindow, from: nil)
+        let inside = bounds.contains(local)
+        if isPressed {
+            isPressed = false
+            animateLobbyPressScale(layer: layer, bounds: bounds, pressed: false)
+        }
+        if inside {
+            onTap?()
+        }
     }
 
     override func draw(_ dirtyRect: NSRect) {
@@ -793,6 +838,7 @@ final class LobbyNavTabButton: NSView {
 private final class ClickableModeCardView: NSView {
     var onTap: (() -> Void)?
     private var isHovered: Bool = false
+    private var isPressed: Bool = false
     private var trackingRef: NSTrackingArea?
 
     override init(frame frameRect: NSRect) {
@@ -833,6 +879,10 @@ private final class ClickableModeCardView: NSView {
 
     override func mouseExited(with event: NSEvent) {
         isHovered = false
+        if isPressed {
+            isPressed = false
+            animateLobbyPressScale(layer: layer, bounds: bounds, pressed: false)
+        }
         applyPalette()
     }
 
@@ -843,7 +893,20 @@ private final class ClickableModeCardView: NSView {
     }
 
     override func mouseDown(with event: NSEvent) {
-        onTap?()
+        isPressed = true
+        animateLobbyPressScale(layer: layer, bounds: bounds, pressed: true)
+    }
+
+    override func mouseUp(with event: NSEvent) {
+        let local = convert(event.locationInWindow, from: nil)
+        let inside = bounds.contains(local)
+        if isPressed {
+            isPressed = false
+            animateLobbyPressScale(layer: layer, bounds: bounds, pressed: false)
+        }
+        if inside {
+            onTap?()
+        }
     }
 }
 
@@ -961,6 +1024,13 @@ final class StyledActionButton: NSButton {
     override func mouseExited(with event: NSEvent) {
         isHovered = false
         applyVisualStyle()
+    }
+
+    override func mouseDown(with event: NSEvent) {
+        guard isEnabled else { return }
+        animateLobbyPressScale(layer: layer, bounds: bounds, pressed: true)
+        super.mouseDown(with: event)
+        animateLobbyPressScale(layer: layer, bounds: bounds, pressed: false)
     }
 
     private func applyVisualStyle() {

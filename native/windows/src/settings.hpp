@@ -77,10 +77,17 @@ struct AppSettings {
   std::vector<std::string> deck = {
       DEFAULT_DECK_IDS.begin(), DEFAULT_DECK_IDS.end()};
   std::string botDifficulty = "normal";
+  std::string trayTheme = "wood";  // wood (default classic walnut-oak) | royal | obsidian
   bool muted = false;
   GraphicsSettings graphics = makeGraphicsPreset("high");
   PlayerRecord record;
 };
+
+inline void sanitizeTrayTheme(std::string& theme) {
+  if (theme != "wood" && theme != "royal" && theme != "obsidian") {
+    theme = "wood";
+  }
+}
 
 inline json::Value settingsToJson(const AppSettings& s) {
   json::Object root;
@@ -90,6 +97,7 @@ inline json::Value settingsToJson(const AppSettings& s) {
   for (const auto& c : s.deck) deckArr.emplace_back(c);
   root["deck"] = std::move(deckArr);
   root["botDifficulty"] = s.botDifficulty;
+  root["trayTheme"] = s.trayTheme;
   root["muted"] = s.muted;
 
   json::Object gfx;
@@ -131,6 +139,10 @@ inline AppSettings settingsFromJson(const json::Value& v) {
   if (v.has("botDifficulty") && v["botDifficulty"].isString()) {
     const std::string& d = v["botDifficulty"].asString();
     if (d == "easy" || d == "normal" || d == "hard") s.botDifficulty = d;
+  }
+  if (v.has("trayTheme") && v["trayTheme"].isString()) {
+    s.trayTheme = v["trayTheme"].asString();
+    sanitizeTrayTheme(s.trayTheme);
   }
   if (v.has("muted") && v["muted"].isBool()) {
     s.muted = v["muted"].asBool();

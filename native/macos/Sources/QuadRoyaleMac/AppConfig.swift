@@ -123,6 +123,21 @@ enum DefaultsKey {
     static let muted = "quadRoyale.muted"
     static let graphicsSettings = "quadRoyale.graphicsQualityV1"
     static let playerRecord = "quadRoyale.playerRecordV1"
+    static let trayTheme = "qr_tray_theme"
+}
+
+enum BattleTrayTheme: String, CaseIterable, Codable, Hashable, Sendable {
+    case wood
+    case royal
+    case obsidian
+
+    var displayName: String {
+        switch self {
+        case .wood: return "经典橡木"
+        case .royal: return "皇家钴蓝"
+        case .obsidian: return "曜石金边"
+        }
+    }
 }
 
 // MARK: - Player-Controllable Graphics Quality Settings (Default: .high 100% lossless)
@@ -359,6 +374,18 @@ enum ClientStorage {
         if let data = try? JSONEncoder().encode(settings) {
             UserDefaults.standard.set(data, forKey: DefaultsKey.graphicsSettings)
         }
+    }
+
+    static func loadTrayTheme() -> BattleTrayTheme {
+        guard let raw = UserDefaults.standard.string(forKey: DefaultsKey.trayTheme),
+              let parsed = BattleTrayTheme(rawValue: raw) else {
+            return .wood
+        }
+        return parsed
+    }
+
+    static func saveTrayTheme(_ theme: BattleTrayTheme) {
+        UserDefaults.standard.set(theme.rawValue, forKey: DefaultsKey.trayTheme)
     }
 
     static func loadPlayerRecord() -> PlayerRecord {

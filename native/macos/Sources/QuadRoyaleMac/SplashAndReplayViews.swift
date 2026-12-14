@@ -1316,15 +1316,21 @@ final class ReplayControlBarView: NSView {
 @MainActor
 final class GraphicsSettingsModalView: NSView, NSTextFieldDelegate {
     var onSettingsChanged: ((GraphicsQualitySettings) -> Void)?
+    var onTrayThemeChanged: ((BattleTrayTheme) -> Void)?
     var onReconnectServer: ((String) -> Void)?
     var onToggleInfiniteElixir: (() -> Void)?
     var onEnterSandboxPreview: (() -> Void)?
     var onClose: (() -> Void)?
 
     private var settings: GraphicsQualitySettings
+    private var trayTheme: BattleTrayTheme
     private var infiniteElixirEnabled: Bool = false
     private let modalCard = NSView()
     private let closeBtn: StyledActionButton
+
+    private let trayWoodBtn: StyledActionButton
+    private let trayRoyalBtn: StyledActionButton
+    private let trayObsidianBtn: StyledActionButton
 
     private let presetUltraBtn: StyledActionButton
     private let presetHighBtn: StyledActionButton
@@ -1355,12 +1361,18 @@ final class GraphicsSettingsModalView: NSView, NSTextFieldDelegate {
     init(
         initialSettings: GraphicsQualitySettings,
         initialServer: String = "127.0.0.1:3000",
-        initialInfinite: Bool = false
+        initialInfinite: Bool = false,
+        initialTrayTheme: BattleTrayTheme = .wood
     ) {
         self.settings = initialSettings
+        self.trayTheme = initialTrayTheme
         self.infiniteElixirEnabled = initialInfinite
         let optBg = NSColor(hex: 0x1E293B)
         self.closeBtn = StyledActionButton(title: "完成", bgColor: NSColor(hex: 0x2563EB), fontSize: 12.5, cornerRadius: 8.0)
+
+        self.trayWoodBtn = StyledActionButton(title: "经典橡木", bgColor: optBg, fontSize: 11.0, cornerRadius: 7.0)
+        self.trayRoyalBtn = StyledActionButton(title: "皇家钴蓝", bgColor: optBg, fontSize: 11.0, cornerRadius: 7.0)
+        self.trayObsidianBtn = StyledActionButton(title: "曜石金边", bgColor: optBg, fontSize: 11.0, cornerRadius: 7.0)
 
         self.presetUltraBtn = StyledActionButton(title: "极致", bgColor: optBg, fontSize: 10.5, cornerRadius: 7.0)
         self.presetHighBtn = StyledActionButton(title: "高(默认)", bgColor: NSColor(hex: 0x2563EB), fontSize: 10.5, cornerRadius: 7.0)
@@ -1416,7 +1428,12 @@ final class GraphicsSettingsModalView: NSView, NSTextFieldDelegate {
         }
     }
 
-    func present(with current: GraphicsQualitySettings, serverAddress: String? = nil, infiniteElixir: Bool? = nil) {
+    func present(
+        with current: GraphicsQualitySettings,
+        serverAddress: String? = nil,
+        infiniteElixir: Bool? = nil,
+        trayTheme: BattleTrayTheme? = nil
+    ) {
         self.settings = current
         if let addr = serverAddress, !addr.isEmpty {
             serverField.stringValue = addr
@@ -1424,6 +1441,9 @@ final class GraphicsSettingsModalView: NSView, NSTextFieldDelegate {
         if let inf = infiniteElixir {
             infiniteElixirEnabled = inf
             updateInfiniteButton()
+        }
+        if let theme = trayTheme {
+            self.trayTheme = theme
         }
         refreshButtonHighlights()
         isHidden = false
@@ -1594,6 +1614,7 @@ final class GraphicsSettingsModalView: NSView, NSTextFieldDelegate {
         let rows: [NSView] = [
             serverCard,
             makeRow(title: "对战调试与沙盒", sub: "人机无限圣水默认关闭", buttons: [infiniteToggleBtn, sandboxPreviewBtn]),
+            makeRow(title: "底栏托盘样式", sub: "大厅与战中实时切换 (默认橡木)", buttons: [trayWoodBtn, trayRoyalBtn, trayObsidianBtn]),
             makeRow(title: "画质预设", sub: "Metal 渲染与 UI 档位", buttons: [presetUltraBtn, presetHighBtn, presetMediumBtn, presetLowBtn, presetCustomBtn]),
             makeRow(title: "实时阴影", sub: "方向光阴影分辨率 (默认 2048²)", buttons: [shadowHighBtn, shadowMediumBtn, shadowOffBtn]),
             makeRow(title: "抗锯齿 (MSAA)", sub: "硬件多重采样边缘平滑", buttons: [aaOnBtn, aaOffBtn]),
@@ -1649,6 +1670,10 @@ final class GraphicsSettingsModalView: NSView, NSTextFieldDelegate {
         infiniteToggleBtn.target = self; infiniteToggleBtn.action = #selector(onInfiniteTapped)
         sandboxPreviewBtn.target = self; sandboxPreviewBtn.action = #selector(onSandboxTapped)
 
+        trayWoodBtn.target = self; trayWoodBtn.action = #selector(onTrayWood)
+        trayRoyalBtn.target = self; trayRoyalBtn.action = #selector(onTrayRoyal)
+        trayObsidianBtn.target = self; trayObsidianBtn.action = #selector(onTrayObsidian)
+
         presetUltraBtn.target = self; presetUltraBtn.action = #selector(onPresetUltra)
         presetHighBtn.target = self; presetHighBtn.action = #selector(onPresetHigh)
         presetMediumBtn.target = self; presetMediumBtn.action = #selector(onPresetMedium)
@@ -1694,6 +1719,10 @@ final class GraphicsSettingsModalView: NSView, NSTextFieldDelegate {
         func style(_ btn: StyledActionButton, active: Bool, accent: NSColor = onBg) {
             btn.updatePalette(bgColor: active ? accent : offBg, borderColor: active ? onBorder : offBorder)
         }
+
+        style(trayWoodBtn, active: trayTheme == .wood, accent: NSColor(hex: 0x8B5A3C))
+        style(trayRoyalBtn, active: trayTheme == .royal, accent: NSColor(hex: 0x2563EB))
+        style(trayObsidianBtn, active: trayTheme == .obsidian, accent: NSColor(hex: 0xB45309))
 
         style(presetUltraBtn, active: settings.preset == .ultra, accent: NSColor(hex: 0x7C3AED))
         style(presetHighBtn, active: settings.preset == .high)
@@ -1748,6 +1777,17 @@ final class GraphicsSettingsModalView: NSView, NSTextFieldDelegate {
         dismiss()
         onEnterSandboxPreview?()
     }
+
+    private func emitTrayTheme(_ next: BattleTrayTheme) {
+        trayTheme = next
+        ClientStorage.saveTrayTheme(next)
+        refreshButtonHighlights()
+        onTrayThemeChanged?(next)
+    }
+
+    @objc private func onTrayWood() { emitTrayTheme(.wood) }
+    @objc private func onTrayRoyal() { emitTrayTheme(.royal) }
+    @objc private func onTrayObsidian() { emitTrayTheme(.obsidian) }
 
     @objc private func onPresetUltra() { emitUpdate(.forPreset(.ultra)) }
     @objc private func onPresetHigh() { emitUpdate(.forPreset(.high)) }

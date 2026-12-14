@@ -76,6 +76,7 @@ enum class UiAction {
   SetGfxScale,
   ToggleGfxMsaa,
   ToggleGfxParticles,
+  SetTrayTheme,
   CancelWaiting,
   ToggleMute,
   ToggleInfiniteBattle,
@@ -100,6 +101,33 @@ struct FlyingCrownAnim {
   float progress = 0.0f;  // 0..1 over ~0.75s
 };
 
+enum class CenterBannerKind {
+  None = 0,
+  SixtySec,
+  ThirtySec,
+  EndingSoon,
+  SuddenDeath
+};
+
+struct DeployFloat {
+  float worldX = 9.0f;
+  float worldY = 16.0f;
+  float elev = 1.6f;
+  float age = 0.0f;
+  float maxAge = 0.95f;
+  std::string cardName;
+  int cost = 0;
+};
+
+struct LocalCallout {
+  float worldX = 9.0f;
+  float worldY = 16.0f;
+  float ttl = 1.4f;
+  float maxTtl = 1.4f;
+  std::string text;
+  uint32_t colorHex = 0xfde047;
+};
+
 struct UiViewState {
   ScreenMode screen = ScreenMode::Lobby;
   LobbyTab lobbyTab = LobbyTab::Battle;
@@ -112,6 +140,7 @@ struct UiViewState {
   std::string roomCodeInput;
   bool infiniteElixirPref = false;  // Default OFF!
   std::string botDifficulty = "normal";
+  std::string trayTheme = "wood";  // wood | royal | obsidian
   bool muted = false;
   GraphicsSettings graphics = makeGraphicsPreset("high");
   PlayerRecord record;
@@ -142,17 +171,42 @@ struct UiViewState {
 
   // CR HUD juice states
   std::array<float, 4> cardReadyFlash = {0, 0, 0, 0};
+  std::array<float, 4> cardCycleSlide = {0, 0, 0, 0};  // 1..0 over 0.24s from Next Card
+  std::array<float, 4> cardDealDelay = {0, 0, 0, 0};   // Opening ceremony staggered 0.06s card deal
   std::vector<FlyingCrownAnim> flyingCrowns;
+  std::vector<LocalCallout> localCallouts;
+  std::vector<DeployFloat> deployFloats;
   float myCrownBounce = 0.0f;
   float enemyCrownBounce = 0.0f;
   float countdownPop = 0.0f;
   int lastCountdownSec = -1;
+  float elixirPipFlash = 0.0f;
+  int lastElixirInt = 0;
 
-  // Result state
+  // Non-blocking Match-Start VS banner (1.4s with FIGHT!), borderless center callouts & midfield 3-crown row
+  float vsBannerTimer = 0.0f;
+  std::string vsOpponentLabel;
+  CenterBannerKind centerBannerKind = CenterBannerKind::None;
+  float centerBannerTimer = 0.0f;
+  float crownRowTimer = 0.0f;
+  bool crownRowForMine = true;
+  int crownRowCount = 0;
+  std::string crownRowName;
+
+  // Tactile Supercell button press squash (scale 0.955 -> 1.0)
+  UiAction pressedAction = UiAction::None;
+  int pressedIndex = -1;
+  float pressAnim = 0.0f;
+
+  // Result state (with 3-crown sequential stamp & trophy delta!)
   std::string resultWinner;
   int resultCrowns[2] = {0, 0};
   std::string resultReason;
   int resultMySide = 0;
+  float resultElapsed = 0.0f;
+  float matchOverIntroTimer = 0.0f;  // 0.65s "比赛结束!" punch before revealing twin ribbons
+  int resultTrophyDelta = 0;
+  int resultCrownsStamped = 0;
 
   // Opening splash state (strictly no skip button, 1:1 Web parity)
   SplashStage splashStage = SplashStage::None;
@@ -231,21 +285,29 @@ class UiD2D {
   void fillRoundRect(const D2D1_RECT_F& r, float radius, D2D1_COLOR_F fill, D2D1_COLOR_F border = D2D1::ColorF(0, 0, 0, 0), float strokeW = 1.0f);
   void drawText(const std::string& utf8, const D2D1_RECT_F& r, IDWriteTextFormat* fmt, D2D1_COLOR_F col, DWRITE_TEXT_ALIGNMENT align = DWRITE_TEXT_ALIGNMENT_LEADING);
   void drawTextShadowed(const std::string& utf8, const D2D1_RECT_F& r, IDWriteTextFormat* fmt, D2D1_COLOR_F col, D2D1_COLOR_F shadowCol, DWRITE_TEXT_ALIGNMENT align = DWRITE_TEXT_ALIGNMENT_CENTER, float dy = 2.0f);
+  void drawTextOutlined(const std::string& utf8, const D2D1_RECT_F& r, IDWriteTextFormat* fmt, D2D1_COLOR_F col, D2D1_COLOR_F outlineCol, DWRITE_TEXT_ALIGNMENT align = DWRITE_TEXT_ALIGNMENT_CENTER, float thickness = 2.0f);
   void drawGlassPill(float cx, float cy, const std::string& text, D2D1_COLOR_F textCol, D2D1_COLOR_F bg, D2D1_COLOR_F border, float fontSize = 11.0f, float height = 18.0f);
-  void drawElixirDropBadge(float cx, float cy, float size, const std::string& label, bool active = true);
-  void drawElixirOrb(float cx, float cy, float radius, const std::string& label, bool infinite);
+  void drawElixirDropBadge(float cx, float cy, float size, const std::string& label, bool active = true, bool goldenGlow = false);
+  void drawElixirOrb(float cx, float cy, float radius, const std::string& label, bool infinite, bool fullPulse = false, bool doubleMode = false, float timeSec = 0.0f);
+  void drawVectorCrown(float cx, float cy, float size, bool earned, float flashAlpha = 0.0f, bool blueBand = false);
+  void drawSwallowtailRibbon(float cx, float cy, float bodyW, float bodyH, bool isBlue);
+  void drawVelvetPillow(float cx, float cy, float w, float h, bool isBlue);
+  void drawCrestShield(float cx, float cy, float size, bool isBlue);
   void drawCrossedSwordsIcon(float cx, float cy, float size, bool colored);
   void drawTrophyIcon(float cx, float cy, float size);
   void drawGearIcon(float cx, float cy, float radius, D2D1_COLOR_F col);
   void drawSpeakerIcon(float cx, float cy, float size, bool muted, D2D1_COLOR_F col);
   void drawNavIcon(int tabIndex, float cx, float cy, float size);
   void drawOuterPhoneRim(float W, float H);
-  void drawHpBar(float cx, float y, float w, float h, float hp, float trailHp, float maxHp, bool isMine, bool showNumber);
-  void drawDeployClock(float cx, float cy, float radius, float progressRemaining);
+  void drawHpBar(float cx, float y, float w, float h, float hp, float trailHp, float maxHp, bool isMine, bool showNumber, int badgeLevel = 1);
+  void drawDeployClock(float cx, float cy, float radius, float progressRemaining, bool isMine = true);
   void drawWifiDisconnectIcon(float cx, float cy, float timeSec);
 
   void drawWorldHud(const UiViewState& ui, const GameStateSnapshot& snap, const Renderer3D& renderer);
   void drawBattleChrome(const UiViewState& ui, const GameStateSnapshot& snap, float W, float H);
+  void drawVsIntroBanner(const UiViewState& ui, float W, float H);
+  void drawPhaseBanner(const UiViewState& ui, float W, float H);
+  void drawMidfieldCrownRow(const UiViewState& ui, float W, float H);
   void drawReplayHud(const UiViewState& ui, const GameStateSnapshot& snap, float W, float H);
   void drawSplashOverlay(const UiViewState& ui, float W, float H);
   void ensureEmblemMaskBitmap();

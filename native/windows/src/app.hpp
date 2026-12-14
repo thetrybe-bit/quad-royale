@@ -26,6 +26,7 @@ struct LaunchOptions {
   bool smokeTest = false;
   bool smokeBattleView = false;
   bool smokeReplayView = false;
+  bool smokeResultView = false;
   std::string splashStage;  // "logo" or "loading" for --smoke-test --screenshot
 };
 
@@ -90,9 +91,20 @@ class App {
   // SFX & CR animation edge detection
   std::unordered_map<std::string, float> prevTowerAtk_;
   std::unordered_map<std::string, bool> prevTowerDestroyed_;
+  std::unordered_map<std::string, bool> prevTowerAwake_;
   std::unordered_set<std::string> playedVfxIds_;
+  bool hasSeenInitialSnapshot_ = false;
+  std::unordered_set<std::string> knownUnitIds_;
+  std::unordered_set<std::string> knownTrapIds_;
+  std::unordered_set<std::string> knownProjIds_;
   std::array<bool, 4> prevCardAffordable_ = {false, false, false, false};
+  std::array<std::string, 4> prevHandIds_ = {"", "", "", ""};
   int prevCrownsTotal_ = 0;
+  int prevElixirInt_ = 0;
+  bool elixirFullSfxPlayed_ = false;
+  bool prevDoubleElixir_ = false;
+  bool thirtySecAnnounced_ = false;
+  bool endingSoonAnnounced_ = false;
   bool overtimeBgmSwitched_ = false;
   bool splashBarkTriggered_ = false;
   bool splashIsReplay_ = false;
@@ -103,6 +115,7 @@ class App {
   float mouseDownX_ = 0.0f;
   float mouseDownY_ = 0.0f;
   bool pointerDownOnHand_ = false;
+  bool pointerDownButton_ = false;
 };
 
 }  // namespace qr

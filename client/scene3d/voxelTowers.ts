@@ -47,20 +47,29 @@ export class VoxelTowerRig {
   private ownedMats: THREE.Material[] = [];
   private baseFacingYaw: number;
   private teamMain: number;
+  private teamDark: number;
 
   public readonly role: TowerSnapshot['role'];
   public readonly worldX: number;
   public readonly worldY: number;
   public wasDestroyed: boolean;
+  public visualCollapsed = false;
   private isMine: boolean;
   private currentAwake: boolean;
+  private wakeSpringAge = -1;
   private turretYaw = 0;
   private baseTurretY = 2.65;
   private lastHp: number;
-  public trailHp: number;
+  public drainHp: number;
+  private drainHoldTimer = 0;
+  public get trailHp(): number {
+    return this.drainHp;
+  }
   private hitFlash = 0;
   private recoil = 0;
   private smokeTimer = 0;
+  private rubbleSmokeRemaining = 0;
+  private rubbleSmokeTimer = 0;
 
   constructor(tower: TowerSnapshot, isMine: boolean) {
     this.role = tower.role;
@@ -70,7 +79,7 @@ export class VoxelTowerRig {
     this.isMine = isMine;
     this.currentAwake = tower.awake;
     this.lastHp = tower.hp;
-    this.trailHp = tower.hp;
+    this.drainHp = tower.hp;
 
     worldToThreeInto(tower.x, tower.y, 0, this.group.position);
     this.group.scale.setScalar(TOWER_VISUAL_SCALE);
@@ -141,6 +150,7 @@ export class VoxelTowerRig {
     const teamLight = isMine ? PALETTE.blueLight : PALETTE.redLight;
     const roofTileHighlight = isMine ? PALETTE.roofTileBlueLight : PALETTE.roofTileRedLight;
     this.teamMain = teamMain;
+    this.teamDark = teamDark;
 
     // Custom GLB Container facing center river
     this.glbContainer.rotation.y = this.baseFacingYaw;
@@ -259,7 +269,23 @@ export class VoxelTowerRig {
   private ensureRubbleBuilt(): void {
     if (this.rubbleBuilt) return;
     this.rubbleBuilt = true;
-    this.buildRubble(this.teamMain);
+    this.buildRubble(this.teamMain, this.teamDark);
+  }
+
+  /**
+   * Visual-only cascade collapse for surviving Princess Towers when their King Tower explodes.
+   */
+  public forceVisualCollapse(): void {
+    if (this.visualCollapsed) return;
+    this.visualCollapsed = true;
+    this.wasDestroyed = true;
+    this.ensureRubbleBuilt();
+    setJointRigHitFlash(this.glbRig, false);
+    this.setFallbackHitFlash(false);
+    this.intactGroup.visible = false;
+    this.rubbleGroup.visible = true;
+    this.rubbleSmokeRemaining = 4.2;
+    this.rubbleSmokeTimer = 0.08;
   }
 
   private setFallbackHitFlash(active: boolean): void {
@@ -497,20 +523,80 @@ export class VoxelTowerRig {
     b.add(0, 3.01, 0, 0.36, 0.08, 0.36, PALETTE.goldDark);
   }
 
-  private buildRubble(teamMain: number): void {
+  private buildRubble(teamMain: number, teamDark: number): void {
     const rb = new VoxelBatcher();
-    rb.add(0, 0.1, 0, 2.35, 0.2, 2.35, PALETTE.slate);
-    const blocks: [number, number, number, number, number][] = [
-      [-0.6, 0.28, -0.45, 0.42, PALETTE.stoneWall],
-      [0.48, 0.26, 0.38, 0.38, PALETTE.creamShade],
-      [-0.12, 0.3, 0.52, 0.34, teamMain],
-      [0.54, 0.22, -0.5, 0.32, PALETTE.slate],
-      [-0.45, 0.22, 0.22, 0.28, PALETTE.pebbleGray],
-      [0.14, 0.24, -0.35, 0.28, PALETTE.stoneTrim]
+    const isKing = this.role === 'king';
+    const scale = isKing ? 1.22 : 1.0;
+
+    // 1. Charred scorched crater footprint + cracked stone foundation slab
+    rb.add(0, 0.06, 0, 2.86 * scale, 0.08, 2.86 * scale, PALETTE.charcoal, {
+      roughness: 0.96,
+      castShadow: false
+    });
+    rb.add(0, 0.13, 0, 2.52 * scale, 0.16, 2.52 * scale, PALETTE.plinthDark, { roughness: 0.95 });
+    rb.add(0, 0.18, 0, 2.18 * scale, 0.14, 2.18 * scale, PALETTE.slate, { roughness: 0.94 });
+
+    // 2. Uneven shattered masonry corner stumps & broken parapet walls
+    const stumps: [number, number, number, number, number, number, number, number][] = [
+      [-0.88, 0.38, -0.84, 0.56, 0.48, 0.52, PALETTE.stoneWall, 0.12],
+      [0.86, 0.34, -0.82, 0.52, 0.4, 0.48, PALETTE.creamShade, -0.18],
+      [-0.84, 0.32, 0.86, 0.48, 0.36, 0.54, PALETTE.stoneWall, -0.15],
+      [0.84, 0.42, 0.84, 0.58, 0.54, 0.5, PALETTE.plinthStone, 0.22],
+      [0.04, 0.3, -0.92, 0.78, 0.28, 0.32, PALETTE.stoneTrim, 0.08],
+      [-0.12, 0.28, 0.92, 0.72, 0.24, 0.34, PALETTE.stoneWall, -0.1]
     ];
-    for (const [x, y, z, s, col] of blocks) {
-      rb.add(x, y, z, s, s * 0.7, s, col, { rotY: x + z });
+    for (const [x, y, z, w, h, d, col, ry] of stumps) {
+      rb.add(x * scale, y, z * scale, w * scale, h * scale, d * scale, col, { rotY: ry });
     }
+
+    // 3. Central mound of tumbled masonry blocks, shattered team roof shards & charred timber
+    const debris: [number, number, number, number, number, number, number, number][] = [
+      [-0.36, 0.34, -0.28, 0.52, 0.34, 0.46, PALETTE.stoneWall, 0.48],
+      [0.34, 0.38, 0.24, 0.48, 0.38, 0.44, PALETTE.creamShade, -0.62],
+      [-0.08, 0.42, 0.42, 0.54, 0.26, 0.42, teamMain, 0.35],
+      [0.44, 0.3, -0.36, 0.46, 0.24, 0.38, teamDark, -0.45],
+      [-0.56, 0.28, 0.26, 0.42, 0.28, 0.38, PALETTE.pebbleGray, 0.88],
+      [0.18, 0.36, -0.14, 0.44, 0.3, 0.36, PALETTE.slate, -0.3],
+      [-0.24, 0.28, 0.08, 0.68, 0.16, 0.2, PALETTE.barkDark, 0.72],
+      [0.32, 0.26, -0.02, 0.62, 0.15, 0.18, PALETTE.barkWood, -0.92],
+      [-0.48, 0.24, -0.58, 0.36, 0.22, 0.34, PALETTE.stoneTrim, 0.54],
+      [0.58, 0.24, 0.56, 0.38, 0.22, 0.32, teamMain, -0.78]
+    ];
+    for (const [x, y, z, w, h, d, col, ry] of debris) {
+      rb.add(x * scale, y, z * scale, w * scale, h * scale, d * scale, col, { rotY: ry });
+    }
+
+    // 4. Outer spilled rubble stones & pebble chunks breaking outside the plinth edge
+    const pebbles: [number, number, number, number, number][] = [
+      [-1.34, 0.14, -0.42, 0.34, PALETTE.stoneWall],
+      [1.36, 0.14, 0.38, 0.32, PALETTE.pebbleGray],
+      [-0.52, 0.13, 1.38, 0.3, PALETTE.creamShade],
+      [0.48, 0.13, -1.36, 0.32, PALETTE.stoneTrim],
+      [-1.24, 0.12, 1.12, 0.28, PALETTE.slate],
+      [1.26, 0.12, -1.14, 0.26, PALETTE.stoneWall],
+      [0.14, 0.11, 1.48, 0.24, teamDark],
+      [-1.44, 0.11, 0.28, 0.22, PALETTE.pebbleGray]
+    ];
+    for (const [x, y, z, s, col] of pebbles) {
+      rb.add(x * scale, y, z * scale, s * scale, s * 0.62 * scale, s * 0.9 * scale, col, {
+        rotY: x * 1.3 + z
+      });
+    }
+
+    // 5. Subtle glowing scorched embers nestled inside the crater center
+    rb.add(-0.08 * scale, 0.27, -0.06 * scale, 0.24, 0.1, 0.22, 0xf97316, {
+      emissive: 0xf97316,
+      emissiveIntensity: 0.7,
+      roughness: 0.4,
+      castShadow: false
+    });
+    rb.add(0.24 * scale, 0.25, 0.14 * scale, 0.18, 0.08, 0.18, PALETTE.goldDark, {
+      emissive: 0xea580c,
+      emissiveIntensity: 0.55,
+      roughness: 0.4,
+      castShadow: false
+    });
+
     rb.build(this.rubbleGroup);
   }
 
@@ -518,26 +604,68 @@ export class VoxelTowerRig {
     tower: TowerSnapshot,
     dt: number,
     timeSec: number,
-    onSmoke?: (worldPos: THREE.Vector3) => void
+    onSmoke?: (worldPos: THREE.Vector3) => void,
+    onKingWake?: (tower: TowerSnapshot) => void
   ): void {
+    const justWoke = this.role === 'king' && !this.currentAwake && tower.awake;
     this.currentAwake = tower.awake;
+    if (justWoke) {
+      this.wakeSpringAge = 0;
+      onKingWake?.(tower);
+    }
+
+    // White damage drain: hold pre-hit HP chunk for 0.12s, then drain smoothly down
     if (tower.hp < this.lastHp) {
+      if (this.drainHp < this.lastHp) {
+        this.drainHp = this.lastHp;
+      }
+      this.drainHoldTimer = 0.12;
       this.hitFlash = 0.08;
       this.recoil = 1.0;
+    } else if (tower.hp > this.drainHp) {
+      this.drainHp = tower.hp;
+      this.drainHoldTimer = 0;
     }
     this.lastHp = tower.hp;
-    this.trailHp += (tower.hp - this.trailHp) * (1 - Math.exp(-4.5 * dt));
+
+    if (this.drainHoldTimer > 0) {
+      this.drainHoldTimer = Math.max(0, this.drainHoldTimer - dt);
+    } else if (this.drainHp > tower.hp) {
+      const rate = Math.max(tower.maxHp * 0.55, (this.drainHp - tower.hp) * 6.0);
+      this.drainHp = Math.max(tower.hp, this.drainHp - rate * dt);
+    }
+
     this.hitFlash = Math.max(0, this.hitFlash - dt);
     this.recoil = Math.max(0, this.recoil - dt * 5);
 
-    if (tower.destroyed) {
+    const collapsed = tower.destroyed || this.visualCollapsed;
+    if (collapsed) {
+      if (!this.rubbleBuilt) {
+        this.rubbleSmokeRemaining = 4.2;
+        this.rubbleSmokeTimer = 0.08;
+      }
       this.ensureRubbleBuilt();
       setJointRigHitFlash(this.glbRig, false);
       this.setFallbackHitFlash(false);
     }
-    this.intactGroup.visible = !tower.destroyed;
-    this.rubbleGroup.visible = tower.destroyed;
-    if (tower.destroyed) return;
+    this.intactGroup.visible = !collapsed;
+    this.rubbleGroup.visible = collapsed;
+    if (collapsed) {
+      if (this.rubbleSmokeRemaining > 0 && onSmoke) {
+        this.rubbleSmokeRemaining = Math.max(0, this.rubbleSmokeRemaining - dt);
+        this.rubbleSmokeTimer -= dt;
+        if (this.rubbleSmokeTimer <= 0) {
+          this.rubbleSmokeTimer = 0.28;
+          tmpSmokePos.set(
+            this.group.position.x + (Math.random() - 0.5) * 0.85,
+            0.48 * TOWER_VISUAL_SCALE,
+            this.group.position.z + (Math.random() - 0.5) * 0.85
+          );
+          onSmoke(tmpSmokePos);
+        }
+      }
+      return;
+    }
 
     // Zero-clone pure-white hit flash on damage
     if (this.glbRig) {
@@ -556,8 +684,11 @@ export class VoxelTowerRig {
     if (this.role === 'king' && this.awakeRing) {
       this.awakeRing.visible = tower.awake;
       if (tower.awake) {
-        const s = 1 + Math.sin(timeSec * 5) * 0.04;
-        this.awakeRing.scale.set(s, 1, s);
+        const wakePulse =
+          this.wakeSpringAge >= 0 && this.wakeSpringAge < 0.65
+            ? 1 + Math.sin((this.wakeSpringAge / 0.65) * Math.PI) * 0.18
+            : 1 + Math.sin(timeSec * 5) * 0.04;
+        this.awakeRing.scale.set(wakePulse, 1, wakePulse);
       }
     }
 
@@ -573,12 +704,37 @@ export class VoxelTowerRig {
       this.turretYaw = lerpAngle(this.turretYaw, idleScan, Math.min(1, dt * 3));
     }
 
+    // Advance spring-overshoot rise timer when King Tower wakes up
+    const WAKE_SPRING_DUR = 0.65;
+    let springNorm = -1;
+    let springPopScale = 1.0;
+    if (this.wakeSpringAge >= 0) {
+      this.wakeSpringAge += dt;
+      if (this.wakeSpringAge >= WAKE_SPRING_DUR) {
+        this.wakeSpringAge = -1;
+      } else {
+        const u = this.wakeSpringAge / WAKE_SPRING_DUR;
+        // Underdamped spring: rises briskly past 1.0 (~1.24 overshoot) and settles cleanly
+        springNorm = 1 - Math.exp(-7.2 * u) * Math.cos(u * Math.PI * 2.5);
+        springPopScale = 1 + Math.sin(Math.min(1, u * 2.4) * Math.PI) * 0.12 * (1 - u);
+      }
+    }
+
     if (this.glbRig) {
       if (this.role === 'king' && this.glbRig.turret) {
         const restY = this.glbRig.rest.turret?.pos.y ?? 2.82;
-        const targetY = tower.awake ? restY : restY - 0.72;
-        this.glbRig.turret.position.y += (targetY - this.glbRig.turret.position.y) * Math.min(1, dt * 8);
-        this.glbRig.turret.visible = tower.awake || this.glbRig.turret.position.y > restY - 0.62;
+        if (springNorm >= 0 && tower.awake) {
+          this.glbRig.turret.position.y = restY - 0.72 + 0.72 * springNorm;
+          this.glbRig.turret.scale.setScalar(springPopScale);
+          this.glbRig.turret.visible = true;
+        } else {
+          const targetY = tower.awake ? restY : restY - 0.72;
+          this.glbRig.turret.position.y +=
+            (targetY - this.glbRig.turret.position.y) * Math.min(1, dt * 8);
+          this.glbRig.turret.scale.setScalar(1);
+          this.glbRig.turret.visible =
+            tower.awake || this.glbRig.turret.position.y > restY - 0.62;
+        }
       }
 
       if (this.glbRig.turret) {
@@ -595,9 +751,18 @@ export class VoxelTowerRig {
       }
     } else if (this.fallbackBuilt) {
       if (this.role === 'king') {
-        const targetY = tower.awake ? this.baseTurretY : this.baseTurretY - 0.85;
-        this.turretPivot.position.y += (targetY - this.turretPivot.position.y) * Math.min(1, dt * 8);
-        this.turretPivot.visible = tower.awake || this.turretPivot.position.y > this.baseTurretY - 0.75;
+        if (springNorm >= 0 && tower.awake) {
+          this.turretPivot.position.y = this.baseTurretY - 0.85 + 0.85 * springNorm;
+          this.turretPivot.scale.setScalar(springPopScale);
+          this.turretPivot.visible = true;
+        } else {
+          const targetY = tower.awake ? this.baseTurretY : this.baseTurretY - 0.85;
+          this.turretPivot.position.y +=
+            (targetY - this.turretPivot.position.y) * Math.min(1, dt * 8);
+          this.turretPivot.scale.setScalar(1);
+          this.turretPivot.visible =
+            tower.awake || this.turretPivot.position.y > this.baseTurretY - 0.75;
+        }
       }
 
       this.turretPivot.rotation.y = this.turretYaw;
