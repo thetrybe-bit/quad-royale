@@ -1243,12 +1243,23 @@ void Renderer3D::addOptimisticDeployRing(float wx, float wy, float radius, bool 
 void Renderer3D::updateCamera(int mySide, float dt) {
   float aspect = static_cast<float>(width_) / static_cast<float>(std::max(1u, height_));
   float sign = (mySide == 0) ? 1.0f : -1.0f;
-  float portraitFactor = std::max(1.0f, (9.0f / 16.0f) / std::max(0.35f, aspect));
-  float landscapeScale = (aspect > 1.05f) ? 1.14f : 1.04f;
-  float distScale = portraitFactor * landscapeScale;
 
+  // 9:16 Clash Royale portrait framing (aligned with client/scene3d/renderer3d.ts):
+  // - At 500x880 (aspect ~0.568) & 420x700 (aspect 0.60): red tracks hug left/right edges with
+  //   zero wasted sky margins, far sakura wall sits cleanly below top bar, and bottom corners
+  //   (0.7, 31) / (17.3, 31) stay clearly exposed above the bottom card dock.
+  float distScale = 1.0f;
   float targetZ = 1.65f * sign;
-  camPos_ = {0.0f, 48.6f * distScale, targetZ + 37.6f * sign * distScale};
+  if (aspect <= 0.82f) {
+    distScale = std::max(1.30f, 0.75f / std::max(0.38f, aspect));
+    targetZ = 3.05f * sign;
+  } else {
+    float t = std::clamp((aspect - 0.82f) / 0.48f, 0.0f, 1.0f);
+    distScale = 1.30f + (1.08f - 1.30f) * t;
+    targetZ = (3.05f + (1.65f - 3.05f) * t) * sign;
+  }
+
+  camPos_ = {0.0f, 52.0f * distScale, 38.6f * sign * distScale};
 
   if (shakeTimer_ > 0.0f) {
     shakeTimer_ = std::max(0.0f, shakeTimer_ - dt);
@@ -1262,7 +1273,7 @@ void Renderer3D::updateCamera(int mySide, float dt) {
   XMVECTOR target = XMVectorSet(0.0f, 0.0f, targetZ, 1.0f);
   XMVECTOR up = XMVectorSet(0.0f, 1.0f, 0.0f, 0.0f);
   XMMATRIX view = XMMatrixLookAtRH(eye, target, up);
-  XMMATRIX proj = XMMatrixPerspectiveFovRH(XMConvertToRadians(26.0f), aspect, 0.5f, 260.0f);
+  XMMATRIX proj = XMMatrixPerspectiveFovRH(XMConvertToRadians(25.0f), aspect, 0.5f, 260.0f);
   XMMATRIX vp = XMMatrixMultiply(view, proj);
 
   XMStoreFloat4x4(&viewMat_, view);

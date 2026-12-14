@@ -28,21 +28,21 @@ protocol BattleHUDDelegate: AnyObject {
 final class BattleTopBarView: NSView {
     weak var delegate: BattleHUDDelegate?
 
-    private let leftPill = NSView()
-    private let centerPill = NSView()
+    private let topBarPill = NSView()
     private let muteBtn: StyledActionButton
     private let infiniteBtn: StyledActionButton
     private let leaveBtn: StyledActionButton
 
     private let blueCrownLabel = NSTextField(labelWithString: "👑 0")
+    private let crownColonLabel = NSTextField(labelWithString: ":")
     private let timerLabel = NSTextField(labelWithString: "03:00")
     private let phasePill = NSTextField(labelWithString: "")
     private let redCrownLabel = NSTextField(labelWithString: "0 👑")
 
     override init(frame frameRect: NSRect) {
-        self.muteBtn = StyledActionButton(title: "🔊", bgColor: NSColor(hex: 0x1E293B), fontSize: 13.0, cornerRadius: 8.0)
-        self.infiniteBtn = StyledActionButton(title: "∞", bgColor: NSColor(hex: 0x1E293B), fontSize: 15.0, weight: .heavy, cornerRadius: 8.0)
-        self.leaveBtn = StyledActionButton(title: "退出", bgColor: NSColor(hex: 0x991B1B, alpha: 0.9), fontSize: 12.0, cornerRadius: 8.0)
+        self.muteBtn = StyledActionButton(title: "🔊", bgColor: NSColor(hex: 0x1E293B), fontSize: 12.0, cornerRadius: 7.0)
+        self.infiniteBtn = StyledActionButton(title: "∞", bgColor: NSColor(hex: 0x1E293B), fontSize: 14.0, weight: .heavy, cornerRadius: 7.0)
+        self.leaveBtn = StyledActionButton(title: "退出", bgColor: NSColor(hex: 0x991B1B, alpha: 0.9), fontSize: 11.0, cornerRadius: 7.0)
         super.init(frame: frameRect)
         setupViews()
     }
@@ -55,20 +55,17 @@ final class BattleTopBarView: NSView {
     override func hitTest(_ point: NSPoint) -> NSView? {
         guard !isHidden else { return nil }
         let local = convert(point, from: superview)
-        if leftPill.frame.contains(local) || centerPill.frame.contains(local) {
-            return super.hitTest(point)
-        }
-        return nil
+        return topBarPill.frame.contains(local) ? super.hitTest(point) : nil
     }
 
     private func setupViews() {
-        leftPill.translatesAutoresizingMaskIntoConstraints = false
-        leftPill.wantsLayer = true
-        leftPill.layer?.backgroundColor = NSColor(hex: 0x0B1120, alpha: 0.82).cgColor
-        leftPill.layer?.cornerRadius = 12.0
-        leftPill.layer?.borderWidth = 1.0
-        leftPill.layer?.borderColor = NSColor(white: 1.0, alpha: 0.14).cgColor
-        addSubview(leftPill)
+        topBarPill.translatesAutoresizingMaskIntoConstraints = false
+        topBarPill.wantsLayer = true
+        topBarPill.layer?.backgroundColor = NSColor(hex: 0x0B1120, alpha: 0.86).cgColor
+        topBarPill.layer?.cornerRadius = 13.0
+        topBarPill.layer?.borderWidth = 1.0
+        topBarPill.layer?.borderColor = NSColor(white: 1.0, alpha: 0.16).cgColor
+        addSubview(topBarPill)
 
         muteBtn.target = self
         muteBtn.action = #selector(onMute)
@@ -80,68 +77,69 @@ final class BattleTopBarView: NSView {
         let leftStack = NSStackView(views: [muteBtn, infiniteBtn, leaveBtn])
         leftStack.translatesAutoresizingMaskIntoConstraints = false
         leftStack.orientation = .horizontal
-        leftStack.spacing = 6
-        leftPill.addSubview(leftStack)
+        leftStack.spacing = 4
+        topBarPill.addSubview(leftStack)
 
-        muteBtn.widthAnchor.constraint(equalToConstant: 34).isActive = true
-        muteBtn.heightAnchor.constraint(equalToConstant: 28).isActive = true
-        infiniteBtn.widthAnchor.constraint(equalToConstant: 34).isActive = true
-        infiniteBtn.heightAnchor.constraint(equalToConstant: 28).isActive = true
-        leaveBtn.widthAnchor.constraint(equalToConstant: 52).isActive = true
-        leaveBtn.heightAnchor.constraint(equalToConstant: 28).isActive = true
+        muteBtn.widthAnchor.constraint(equalToConstant: 28).isActive = true
+        muteBtn.heightAnchor.constraint(equalToConstant: 26).isActive = true
+        infiniteBtn.widthAnchor.constraint(equalToConstant: 28).isActive = true
+        infiniteBtn.heightAnchor.constraint(equalToConstant: 26).isActive = true
+        leaveBtn.widthAnchor.constraint(equalToConstant: 42).isActive = true
+        leaveBtn.heightAnchor.constraint(equalToConstant: 26).isActive = true
 
-        centerPill.translatesAutoresizingMaskIntoConstraints = false
-        centerPill.wantsLayer = true
-        centerPill.layer?.backgroundColor = NSColor(hex: 0x0B1120, alpha: 0.86).cgColor
-        centerPill.layer?.cornerRadius = 14.0
-        centerPill.layer?.borderWidth = 1.0
-        centerPill.layer?.borderColor = NSColor(white: 1.0, alpha: 0.16).cgColor
-        addSubview(centerPill)
-
-        blueCrownLabel.font = NSFont.monospacedDigitSystemFont(ofSize: 15.0, weight: .heavy)
+        blueCrownLabel.font = NSFont.monospacedDigitSystemFont(ofSize: 14.5, weight: .heavy)
         blueCrownLabel.textColor = NSColor(hex: 0x60A5FA)
-        timerLabel.font = NSFont.monospacedDigitSystemFont(ofSize: 17.0, weight: .heavy)
-        timerLabel.textColor = .white
-        redCrownLabel.font = NSFont.monospacedDigitSystemFont(ofSize: 15.0, weight: .heavy)
+        crownColonLabel.font = NSFont.monospacedDigitSystemFont(ofSize: 13.5, weight: .bold)
+        crownColonLabel.textColor = NSColor(hex: 0x94A3B8)
+        redCrownLabel.font = NSFont.monospacedDigitSystemFont(ofSize: 14.5, weight: .heavy)
         redCrownLabel.textColor = NSColor(hex: 0xF87171)
 
-        phasePill.font = NSFont.systemFont(ofSize: 10.5, weight: .bold)
+        let crownStack = NSStackView(views: [blueCrownLabel, crownColonLabel, redCrownLabel])
+        crownStack.translatesAutoresizingMaskIntoConstraints = false
+        crownStack.orientation = .horizontal
+        crownStack.alignment = .centerY
+        crownStack.spacing = 6
+        topBarPill.addSubview(crownStack)
+
+        timerLabel.font = NSFont.monospacedDigitSystemFont(ofSize: 14.5, weight: .heavy)
+        timerLabel.textColor = .white
+        timerLabel.alignment = .right
+
+        phasePill.font = NSFont.systemFont(ofSize: 9.5, weight: .bold)
         phasePill.textColor = .white
         phasePill.alignment = .center
         phasePill.wantsLayer = true
-        phasePill.layer?.cornerRadius = 8.0
+        phasePill.layer?.cornerRadius = 6.0
         phasePill.isHidden = true
 
         let timerStack = NSStackView(views: [timerLabel, phasePill])
+        timerStack.translatesAutoresizingMaskIntoConstraints = false
         timerStack.orientation = .vertical
-        timerStack.alignment = .centerX
+        timerStack.alignment = .trailing
         timerStack.spacing = 1
-
-        let centerStack = NSStackView(views: [blueCrownLabel, timerStack, redCrownLabel])
-        centerStack.translatesAutoresizingMaskIntoConstraints = false
-        centerStack.orientation = .horizontal
-        centerStack.alignment = .centerY
-        centerStack.spacing = 20
-        centerPill.addSubview(centerStack)
+        topBarPill.addSubview(timerStack)
 
         NSLayoutConstraint.activate([
-            leftPill.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 14),
-            leftPill.topAnchor.constraint(equalTo: topAnchor, constant: 10),
-            leftPill.heightAnchor.constraint(equalToConstant: 40),
+            topBarPill.centerXAnchor.constraint(equalTo: centerXAnchor),
+            topBarPill.topAnchor.constraint(equalTo: topAnchor, constant: 6),
+            topBarPill.leadingAnchor.constraint(greaterThanOrEqualTo: leadingAnchor, constant: 8),
+            topBarPill.trailingAnchor.constraint(lessThanOrEqualTo: trailingAnchor, constant: -8),
+            topBarPill.widthAnchor.constraint(lessThanOrEqualToConstant: 484),
+            topBarPill.widthAnchor.constraint(equalTo: widthAnchor, constant: -16).withHudPriority(.defaultHigh),
+            topBarPill.heightAnchor.constraint(equalToConstant: 42),
 
-            leftStack.leadingAnchor.constraint(equalTo: leftPill.leadingAnchor, constant: 6),
-            leftStack.trailingAnchor.constraint(equalTo: leftPill.trailingAnchor, constant: -6),
-            leftStack.centerYAnchor.constraint(equalTo: leftPill.centerYAnchor),
+            leftStack.leadingAnchor.constraint(equalTo: topBarPill.leadingAnchor, constant: 6),
+            leftStack.centerYAnchor.constraint(equalTo: topBarPill.centerYAnchor),
 
-            centerPill.centerXAnchor.constraint(equalTo: centerXAnchor),
-            centerPill.topAnchor.constraint(equalTo: topAnchor, constant: 8),
-            centerPill.heightAnchor.constraint(equalToConstant: 46),
+            crownStack.centerXAnchor.constraint(equalTo: topBarPill.centerXAnchor),
+            crownStack.centerYAnchor.constraint(equalTo: topBarPill.centerYAnchor),
+            crownStack.leadingAnchor.constraint(greaterThanOrEqualTo: leftStack.trailingAnchor, constant: 6),
 
-            centerStack.leadingAnchor.constraint(equalTo: centerPill.leadingAnchor, constant: 18),
-            centerStack.trailingAnchor.constraint(equalTo: centerPill.trailingAnchor, constant: -18),
-            centerStack.centerYAnchor.constraint(equalTo: centerPill.centerYAnchor),
+            timerStack.trailingAnchor.constraint(equalTo: topBarPill.trailingAnchor, constant: -8),
+            timerStack.centerYAnchor.constraint(equalTo: topBarPill.centerYAnchor),
+            timerStack.leadingAnchor.constraint(greaterThanOrEqualTo: crownStack.trailingAnchor, constant: 6),
 
-            phasePill.widthAnchor.constraint(greaterThanOrEqualToConstant: 62)
+            phasePill.widthAnchor.constraint(greaterThanOrEqualToConstant: 52)
         ])
     }
 
@@ -162,8 +160,7 @@ final class BattleTopBarView: NSView {
     }
 
     func applyGlassBlur(_ enabled: Bool) {
-        leftPill.layer?.backgroundColor = NSColor(hex: 0x0B1120, alpha: enabled ? 0.80 : 0.97).cgColor
-        centerPill.layer?.backgroundColor = NSColor(hex: 0x0B1120, alpha: enabled ? 0.84 : 0.98).cgColor
+        topBarPill.layer?.backgroundColor = NSColor(hex: 0x0B1120, alpha: enabled ? 0.84 : 0.98).cgColor
     }
 
     /// Converts the blue (mine) or red (enemy) crown counter center into the target view's coordinate space
@@ -284,37 +281,40 @@ final class HandCardSlotView: NSView {
         addSubview(imageView)
 
         costBadge.translatesAutoresizingMaskIntoConstraints = false
-        costBadge.font = NSFont.monospacedDigitSystemFont(ofSize: 12.0, weight: .heavy)
+        costBadge.font = NSFont.monospacedDigitSystemFont(ofSize: 11.0, weight: .heavy)
         costBadge.textColor = .white
         costBadge.alignment = .center
         costBadge.wantsLayer = true
         costBadge.layer?.backgroundColor = NSColor(hex: 0x9333EA).cgColor
-        costBadge.layer?.cornerRadius = 10.0
+        costBadge.layer?.cornerRadius = 9.0
         costBadge.layer?.borderWidth = 1.0
         costBadge.layer?.borderColor = NSColor(hex: 0xF3E8FF, alpha: 0.8).cgColor
         addSubview(costBadge)
 
         keyBadge.translatesAutoresizingMaskIntoConstraints = false
         keyBadge.stringValue = "\(slotIndex + 1)"
-        keyBadge.font = NSFont.monospacedDigitSystemFont(ofSize: 9.5, weight: .bold)
+        keyBadge.font = NSFont.monospacedDigitSystemFont(ofSize: 9.0, weight: .bold)
         keyBadge.textColor = NSColor(hex: 0xCBD5E1)
         keyBadge.alignment = .center
         keyBadge.wantsLayer = true
         keyBadge.layer?.backgroundColor = NSColor(hex: 0x0F172A, alpha: 0.78).cgColor
-        keyBadge.layer?.cornerRadius = 5.0
+        keyBadge.layer?.cornerRadius = 4.5
         addSubview(keyBadge)
 
         nameLabel.translatesAutoresizingMaskIntoConstraints = false
-        nameLabel.font = NSFont.systemFont(ofSize: 11.0, weight: .bold)
+        nameLabel.font = NSFont.systemFont(ofSize: 10.5, weight: .bold)
         nameLabel.textColor = .white
         nameLabel.alignment = .center
         nameLabel.lineBreakMode = .byTruncatingTail
+        nameLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
         addSubview(nameLabel)
 
         tagLabel.translatesAutoresizingMaskIntoConstraints = false
-        tagLabel.font = NSFont.systemFont(ofSize: 9.5, weight: .semibold)
+        tagLabel.font = NSFont.systemFont(ofSize: 8.5, weight: .semibold)
         tagLabel.textColor = NSColor(hex: 0x7DD3FC)
         tagLabel.alignment = .center
+        tagLabel.lineBreakMode = .byTruncatingTail
+        tagLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
         addSubview(tagLabel)
 
         pourCurtainView.translatesAutoresizingMaskIntoConstraints = false
@@ -332,28 +332,28 @@ final class HandCardSlotView: NSView {
         self.pourCurtainHeightConstraint = curtainH
 
         NSLayoutConstraint.activate([
-            imageView.topAnchor.constraint(equalTo: topAnchor, constant: 5),
+            imageView.topAnchor.constraint(equalTo: topAnchor, constant: 4),
             imageView.centerXAnchor.constraint(equalTo: centerXAnchor),
-            imageView.widthAnchor.constraint(equalToConstant: 66),
-            imageView.heightAnchor.constraint(equalToConstant: 64),
+            imageView.widthAnchor.constraint(equalToConstant: 54),
+            imageView.heightAnchor.constraint(equalToConstant: 50),
 
-            costBadge.topAnchor.constraint(equalTo: topAnchor, constant: 4),
-            costBadge.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 4),
-            costBadge.widthAnchor.constraint(equalToConstant: 21),
-            costBadge.heightAnchor.constraint(equalToConstant: 20),
+            costBadge.topAnchor.constraint(equalTo: topAnchor, constant: 3),
+            costBadge.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 3),
+            costBadge.widthAnchor.constraint(equalToConstant: 19),
+            costBadge.heightAnchor.constraint(equalToConstant: 18),
 
-            keyBadge.topAnchor.constraint(equalTo: topAnchor, constant: 4),
-            keyBadge.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -4),
-            keyBadge.widthAnchor.constraint(equalToConstant: 16),
-            keyBadge.heightAnchor.constraint(equalToConstant: 15),
+            keyBadge.topAnchor.constraint(equalTo: topAnchor, constant: 3),
+            keyBadge.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -3),
+            keyBadge.widthAnchor.constraint(equalToConstant: 15),
+            keyBadge.heightAnchor.constraint(equalToConstant: 14),
 
-            nameLabel.topAnchor.constraint(equalTo: imageView.bottomAnchor, constant: 3),
-            nameLabel.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 3),
-            nameLabel.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -3),
+            nameLabel.topAnchor.constraint(equalTo: imageView.bottomAnchor, constant: 2),
+            nameLabel.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 2),
+            nameLabel.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -2),
 
             tagLabel.topAnchor.constraint(equalTo: nameLabel.bottomAnchor, constant: 0),
-            tagLabel.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 3),
-            tagLabel.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -3),
+            tagLabel.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 2),
+            tagLabel.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -2),
 
             pourCurtainView.topAnchor.constraint(equalTo: topAnchor),
             pourCurtainView.leadingAnchor.constraint(equalTo: leadingAnchor),
@@ -518,14 +518,14 @@ final class BattleBottomBarView: NSView {
         dockCard.layer?.borderColor = NSColor(white: 1.0, alpha: 0.16).cgColor
         addSubview(dockCard)
 
-        // Elixir Row
+        // Elixir Row (Portrait top row: [Badge] + [Elixir Bar] + [Compact Next Card Pill])
         elixirBadge.translatesAutoresizingMaskIntoConstraints = false
-        elixirBadge.font = NSFont.monospacedDigitSystemFont(ofSize: 14.0, weight: .heavy)
+        elixirBadge.font = NSFont.monospacedDigitSystemFont(ofSize: 13.0, weight: .heavy)
         elixirBadge.textColor = .white
         elixirBadge.alignment = .center
         elixirBadge.wantsLayer = true
         elixirBadge.layer?.backgroundColor = NSColor(hex: 0x9333EA).cgColor
-        elixirBadge.layer?.cornerRadius = 11.0
+        elixirBadge.layer?.cornerRadius = 10.0
         elixirBadge.layer?.borderWidth = 1.2
         elixirBadge.layer?.borderColor = NSColor(hex: 0xF5D0FE, alpha: 0.8).cgColor
         dockCard.addSubview(elixirBadge)
@@ -533,7 +533,7 @@ final class BattleBottomBarView: NSView {
         elixirTrack.translatesAutoresizingMaskIntoConstraints = false
         elixirTrack.wantsLayer = true
         elixirTrack.layer?.backgroundColor = NSColor(hex: 0x1E1B2E).cgColor
-        elixirTrack.layer?.cornerRadius = 7.0
+        elixirTrack.layer?.cornerRadius = 6.5
         elixirTrack.layer?.borderWidth = 1.0
         elixirTrack.layer?.borderColor = NSColor(white: 1.0, alpha: 0.14).cgColor
         elixirTrack.layer?.masksToBounds = true
@@ -547,12 +547,43 @@ final class BattleBottomBarView: NSView {
         let widthC = elixirFill.widthAnchor.constraint(equalTo: elixirTrack.widthAnchor, multiplier: 0.5)
         self.elixirFillWidthConstraint = widthC
 
-        // 4 Hand Card Slots
+        // Compact Next Card Pill on right of elixir bar
+        let nextPill = NSView()
+        nextPill.translatesAutoresizingMaskIntoConstraints = false
+        nextPill.wantsLayer = true
+        nextPill.layer?.backgroundColor = NSColor(hex: 0x111A2B, alpha: 0.94).cgColor
+        nextPill.layer?.cornerRadius = 8.0
+        nextPill.layer?.borderWidth = 1.0
+        nextPill.layer?.borderColor = NSColor(white: 1.0, alpha: 0.14).cgColor
+        dockCard.addSubview(nextPill)
+
+        let nextTitle = NSTextField(labelWithString: "下")
+        nextTitle.translatesAutoresizingMaskIntoConstraints = false
+        nextTitle.font = NSFont.systemFont(ofSize: 9.5, weight: .bold)
+        nextTitle.textColor = NSColor(hex: 0x94A3B8)
+        nextTitle.setContentCompressionResistancePriority(.required, for: .horizontal)
+        nextPill.addSubview(nextTitle)
+
+        nextCardImage.translatesAutoresizingMaskIntoConstraints = false
+        nextCardImage.imageScaling = .scaleProportionallyUpOrDown
+        nextCardImage.wantsLayer = true
+        nextCardImage.layer?.cornerRadius = 4.0
+        nextCardImage.layer?.masksToBounds = true
+        nextPill.addSubview(nextCardImage)
+
+        nextCardName.translatesAutoresizingMaskIntoConstraints = false
+        nextCardName.font = NSFont.systemFont(ofSize: 9.5, weight: .semibold)
+        nextCardName.textColor = NSColor(hex: 0xE2E8F0)
+        nextCardName.lineBreakMode = .byTruncatingTail
+        nextCardName.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        nextPill.addSubview(nextCardName)
+
+        // 4 Full-Width Portrait Hand Card Slots
         let cardsRow = NSStackView()
         cardsRow.translatesAutoresizingMaskIntoConstraints = false
         cardsRow.orientation = .horizontal
         cardsRow.distribution = .fillEqually
-        cardsRow.spacing = 8
+        cardsRow.spacing = 6
         dockCard.addSubview(cardsRow)
 
         for idx in 0..<4 {
@@ -567,51 +598,40 @@ final class BattleBottomBarView: NSView {
             cardsRow.addArrangedSubview(slot)
         }
 
-        // Next Card Box
-        let nextBox = NSView()
-        nextBox.translatesAutoresizingMaskIntoConstraints = false
-        nextBox.wantsLayer = true
-        nextBox.layer?.backgroundColor = NSColor(hex: 0x111A2B, alpha: 0.92).cgColor
-        nextBox.layer?.cornerRadius = 10.0
-        nextBox.layer?.borderWidth = 1.0
-        nextBox.layer?.borderColor = NSColor(white: 1.0, alpha: 0.12).cgColor
-        dockCard.addSubview(nextBox)
-
-        let nextTitle = NSTextField(labelWithString: "下一张")
-        nextTitle.translatesAutoresizingMaskIntoConstraints = false
-        nextTitle.font = NSFont.systemFont(ofSize: 9.5, weight: .bold)
-        nextTitle.textColor = NSColor(hex: 0x94A3B8)
-        nextTitle.alignment = .center
-        nextBox.addSubview(nextTitle)
-
-        nextCardImage.translatesAutoresizingMaskIntoConstraints = false
-        nextCardImage.imageScaling = .scaleProportionallyUpOrDown
-        nextCardImage.wantsLayer = true
-        nextCardImage.layer?.cornerRadius = 6.0
-        nextCardImage.layer?.masksToBounds = true
-        nextBox.addSubview(nextCardImage)
-
-        nextCardName.translatesAutoresizingMaskIntoConstraints = false
-        nextCardName.font = NSFont.systemFont(ofSize: 9.5, weight: .semibold)
-        nextCardName.textColor = NSColor(hex: 0xCBD5E1)
-        nextCardName.alignment = .center
-        nextCardName.lineBreakMode = .byTruncatingTail
-        nextBox.addSubview(nextCardName)
-
         NSLayoutConstraint.activate([
             dockCard.centerXAnchor.constraint(equalTo: centerXAnchor),
-            dockCard.bottomAnchor.constraint(equalTo: bottomAnchor, constant: -10),
-            dockCard.widthAnchor.constraint(equalToConstant: 516),
-            dockCard.heightAnchor.constraint(equalToConstant: 146),
+            dockCard.bottomAnchor.constraint(equalTo: bottomAnchor, constant: -6),
+            dockCard.leadingAnchor.constraint(greaterThanOrEqualTo: leadingAnchor, constant: 6),
+            dockCard.trailingAnchor.constraint(lessThanOrEqualTo: trailingAnchor, constant: -6),
+            dockCard.widthAnchor.constraint(lessThanOrEqualToConstant: 488),
+            dockCard.widthAnchor.constraint(equalTo: widthAnchor, constant: -12).withHudPriority(.defaultHigh),
+            dockCard.heightAnchor.constraint(equalToConstant: 136),
 
-            elixirBadge.topAnchor.constraint(equalTo: dockCard.topAnchor, constant: 8),
-            elixirBadge.leadingAnchor.constraint(equalTo: dockCard.leadingAnchor, constant: 12),
-            elixirBadge.widthAnchor.constraint(equalToConstant: 32),
+            elixirBadge.topAnchor.constraint(equalTo: dockCard.topAnchor, constant: 7),
+            elixirBadge.leadingAnchor.constraint(equalTo: dockCard.leadingAnchor, constant: 8),
+            elixirBadge.widthAnchor.constraint(equalToConstant: 26),
             elixirBadge.heightAnchor.constraint(equalToConstant: 22),
 
+            nextPill.centerYAnchor.constraint(equalTo: elixirBadge.centerYAnchor),
+            nextPill.trailingAnchor.constraint(equalTo: dockCard.trailingAnchor, constant: -8),
+            nextPill.widthAnchor.constraint(equalToConstant: 102),
+            nextPill.heightAnchor.constraint(equalToConstant: 24),
+
+            nextTitle.leadingAnchor.constraint(equalTo: nextPill.leadingAnchor, constant: 6),
+            nextTitle.centerYAnchor.constraint(equalTo: nextPill.centerYAnchor),
+
+            nextCardImage.leadingAnchor.constraint(equalTo: nextTitle.trailingAnchor, constant: 4),
+            nextCardImage.centerYAnchor.constraint(equalTo: nextPill.centerYAnchor),
+            nextCardImage.widthAnchor.constraint(equalToConstant: 18),
+            nextCardImage.heightAnchor.constraint(equalToConstant: 18),
+
+            nextCardName.leadingAnchor.constraint(equalTo: nextCardImage.trailingAnchor, constant: 4),
+            nextCardName.trailingAnchor.constraint(equalTo: nextPill.trailingAnchor, constant: -5),
+            nextCardName.centerYAnchor.constraint(equalTo: nextPill.centerYAnchor),
+
             elixirTrack.centerYAnchor.constraint(equalTo: elixirBadge.centerYAnchor),
-            elixirTrack.leadingAnchor.constraint(equalTo: elixirBadge.trailingAnchor, constant: 8),
-            elixirTrack.trailingAnchor.constraint(equalTo: dockCard.trailingAnchor, constant: -12),
+            elixirTrack.leadingAnchor.constraint(equalTo: elixirBadge.trailingAnchor, constant: 6),
+            elixirTrack.trailingAnchor.constraint(equalTo: nextPill.leadingAnchor, constant: -8),
             elixirTrack.heightAnchor.constraint(equalToConstant: 14),
 
             elixirFill.topAnchor.constraint(equalTo: elixirTrack.topAnchor),
@@ -619,27 +639,10 @@ final class BattleBottomBarView: NSView {
             elixirFill.leadingAnchor.constraint(equalTo: elixirTrack.leadingAnchor),
             widthC,
 
-            cardsRow.topAnchor.constraint(equalTo: elixirBadge.bottomAnchor, constant: 8),
-            cardsRow.leadingAnchor.constraint(equalTo: dockCard.leadingAnchor, constant: 12),
-            cardsRow.bottomAnchor.constraint(equalTo: dockCard.bottomAnchor, constant: -10),
-            cardsRow.widthAnchor.constraint(equalToConstant: 400),
-
-            nextBox.topAnchor.constraint(equalTo: cardsRow.topAnchor),
-            nextBox.leadingAnchor.constraint(equalTo: cardsRow.trailingAnchor, constant: 8),
-            nextBox.trailingAnchor.constraint(equalTo: dockCard.trailingAnchor, constant: -12),
-            nextBox.bottomAnchor.constraint(equalTo: cardsRow.bottomAnchor),
-
-            nextTitle.topAnchor.constraint(equalTo: nextBox.topAnchor, constant: 6),
-            nextTitle.centerXAnchor.constraint(equalTo: nextBox.centerXAnchor),
-
-            nextCardImage.topAnchor.constraint(equalTo: nextTitle.bottomAnchor, constant: 4),
-            nextCardImage.centerXAnchor.constraint(equalTo: nextBox.centerXAnchor),
-            nextCardImage.widthAnchor.constraint(equalToConstant: 52),
-            nextCardImage.heightAnchor.constraint(equalToConstant: 54),
-
-            nextCardName.topAnchor.constraint(equalTo: nextCardImage.bottomAnchor, constant: 3),
-            nextCardName.leadingAnchor.constraint(equalTo: nextBox.leadingAnchor, constant: 3),
-            nextCardName.trailingAnchor.constraint(equalTo: nextBox.trailingAnchor, constant: -3)
+            cardsRow.topAnchor.constraint(equalTo: elixirBadge.bottomAnchor, constant: 6),
+            cardsRow.leadingAnchor.constraint(equalTo: dockCard.leadingAnchor, constant: 8),
+            cardsRow.trailingAnchor.constraint(equalTo: dockCard.trailingAnchor, constant: -8),
+            cardsRow.bottomAnchor.constraint(equalTo: dockCard.bottomAnchor, constant: -7)
         ])
     }
 
@@ -797,6 +800,8 @@ final class WaitingModalView: NSView {
         urlHintLabel.font = NSFont.systemFont(ofSize: 11.5, weight: .medium)
         urlHintLabel.textColor = NSColor(hex: 0x94A3B8)
         urlHintLabel.alignment = .center
+        urlHintLabel.lineBreakMode = .byTruncatingMiddle
+        urlHintLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
         box.addSubview(urlHintLabel)
 
         let cancelBtn = StyledActionButton(
@@ -813,7 +818,10 @@ final class WaitingModalView: NSView {
         NSLayoutConstraint.activate([
             box.centerXAnchor.constraint(equalTo: centerXAnchor),
             box.centerYAnchor.constraint(equalTo: centerYAnchor),
-            box.widthAnchor.constraint(equalToConstant: 370),
+            box.leadingAnchor.constraint(greaterThanOrEqualTo: leadingAnchor, constant: 16),
+            box.trailingAnchor.constraint(lessThanOrEqualTo: trailingAnchor, constant: -16),
+            box.widthAnchor.constraint(lessThanOrEqualToConstant: 370),
+            box.widthAnchor.constraint(equalTo: widthAnchor, constant: -32).withHudPriority(.defaultHigh),
             box.heightAnchor.constraint(equalToConstant: 236),
 
             titleLabel.topAnchor.constraint(equalTo: box.topAnchor, constant: 24),
@@ -952,7 +960,10 @@ final class ResultModalView: NSView {
         NSLayoutConstraint.activate([
             box.centerXAnchor.constraint(equalTo: centerXAnchor),
             box.centerYAnchor.constraint(equalTo: centerYAnchor),
-            box.widthAnchor.constraint(equalToConstant: 380),
+            box.leadingAnchor.constraint(greaterThanOrEqualTo: leadingAnchor, constant: 16),
+            box.trailingAnchor.constraint(lessThanOrEqualTo: trailingAnchor, constant: -16),
+            box.widthAnchor.constraint(lessThanOrEqualToConstant: 376),
+            box.widthAnchor.constraint(equalTo: widthAnchor, constant: -32).withHudPriority(.defaultHigh),
             box.heightAnchor.constraint(equalToConstant: 248),
 
             badgeLabel.topAnchor.constraint(equalTo: box.topAnchor, constant: 24),
@@ -1031,13 +1042,15 @@ final class FloatingBannerView: NSView {
         label.font = NSFont.systemFont(ofSize: fontSize, weight: .bold)
         label.textColor = .white
         label.alignment = .center
+        label.lineBreakMode = .byTruncatingTail
+        label.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
         addSubview(label)
 
         NSLayoutConstraint.activate([
             label.topAnchor.constraint(equalTo: topAnchor, constant: 7),
             label.bottomAnchor.constraint(equalTo: bottomAnchor, constant: -7),
-            label.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 16),
-            label.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -16)
+            label.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 14),
+            label.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -14)
         ])
     }
 
@@ -1086,23 +1099,25 @@ final class SandboxPreviewBarView: NSView {
         layer?.borderColor = NSColor(white: 1.0, alpha: 0.16).cgColor
         isHidden = true
 
-        let hint = NSTextField(labelWithString: "3D 校园沙盒预览 · 左键拖动旋转 · 滚轮缩放")
-        hint.font = NSFont.systemFont(ofSize: 12.5, weight: .semibold)
+        let hint = NSTextField(labelWithString: "3D 预览 · 拖动旋转 / 滚轮缩放")
+        hint.font = NSFont.systemFont(ofSize: 11.5, weight: .semibold)
         hint.textColor = NSColor(hex: 0xE2E8F0)
+        hint.lineBreakMode = .byTruncatingTail
+        hint.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
 
         let resetBtn = StyledActionButton(
-            title: "重置视角",
+            title: "重置",
             bgColor: NSColor(hex: 0x1E293B),
-            fontSize: 12.0,
-            cornerRadius: 8.0,
+            fontSize: 11.5,
+            cornerRadius: 7.0,
             target: self,
             action: #selector(handleReset)
         )
         let exitBtn = StyledActionButton(
-            title: "返回大厅",
+            title: "返回",
             bgColor: NSColor(hex: 0x2563EB),
-            fontSize: 12.0,
-            cornerRadius: 8.0,
+            fontSize: 11.5,
+            cornerRadius: 7.0,
             target: self,
             action: #selector(handleExit)
         )
@@ -1111,19 +1126,19 @@ final class SandboxPreviewBarView: NSView {
         stack.translatesAutoresizingMaskIntoConstraints = false
         stack.orientation = .horizontal
         stack.alignment = .centerY
-        stack.spacing = 10
+        stack.spacing = 6
         addSubview(stack)
 
-        resetBtn.widthAnchor.constraint(equalToConstant: 78).isActive = true
+        resetBtn.widthAnchor.constraint(equalToConstant: 54).isActive = true
         resetBtn.heightAnchor.constraint(equalToConstant: 26).isActive = true
-        exitBtn.widthAnchor.constraint(equalToConstant: 78).isActive = true
+        exitBtn.widthAnchor.constraint(equalToConstant: 54).isActive = true
         exitBtn.heightAnchor.constraint(equalToConstant: 26).isActive = true
 
         NSLayoutConstraint.activate([
-            stack.topAnchor.constraint(equalTo: topAnchor, constant: 8),
-            stack.bottomAnchor.constraint(equalTo: bottomAnchor, constant: -8),
-            stack.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 14),
-            stack.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -14)
+            stack.topAnchor.constraint(equalTo: topAnchor, constant: 7),
+            stack.bottomAnchor.constraint(equalTo: bottomAnchor, constant: -7),
+            stack.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 10),
+            stack.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -10)
         ])
     }
 
@@ -1509,5 +1524,12 @@ final class DisconnectWifiView: NSView {
     func hide() {
         wifiIcon.layer?.removeAnimation(forKey: "wifiRedFlash")
         isHidden = true
+    }
+}
+
+private extension NSLayoutConstraint {
+    func withHudPriority(_ priority: NSLayoutConstraint.Priority) -> NSLayoutConstraint {
+        self.priority = priority
+        return self
     }
 }

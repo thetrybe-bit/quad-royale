@@ -118,6 +118,7 @@ struct UiViewState {
 
   std::vector<std::string> deck;
   std::string inspectedCard = "wild_dog";
+  float deckScroll = 0.0f;
   float encyScroll = 0.0f;
   float replayScroll = 0.0f;
   std::vector<ReplaySummary> replays;

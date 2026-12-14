@@ -68,8 +68,8 @@ class App {
   void triggerAction(const HitRect& hit);
 
   HWND hwnd_ = nullptr;
-  uint32_t width_ = 1280;
-  uint32_t height_ = 800;
+  uint32_t width_ = 500;
+  uint32_t height_ = 880;
   bool running_ = false;
   bool headless_ = false;
   std::filesystem::path assetsDir_;

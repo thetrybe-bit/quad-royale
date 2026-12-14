@@ -208,7 +208,7 @@ final class SplashOverlayView: NSView {
     private let progressTrack = NSView()
     private let progressInnerTrack = NSView()
     private let progressFill = SplashGoldPurpleBarFillView(frame: .zero)
-    private let tipLabel = NSTextField(labelWithString: "")
+    private let tipLabel = NSTextField(wrappingLabelWithString: "")
     private var progressWidthConstraint: NSLayoutConstraint?
     private var lastProgressFraction: Double = 0.0
 
@@ -248,7 +248,7 @@ final class SplashOverlayView: NSView {
         titleShadow.shadowOffset = .zero
 
         logoTitleLabel.translatesAutoresizingMaskIntoConstraints = false
-        logoTitleLabel.font = NSFont.systemFont(ofSize: 66.0, weight: .black)
+        logoTitleLabel.font = NSFont.systemFont(ofSize: 54.0, weight: .black)
         logoTitleLabel.textColor = NSColor(hex: 0xFFFDF5)
         logoTitleLabel.alignment = .center
         logoTitleLabel.shadow = titleShadow
@@ -262,13 +262,13 @@ final class SplashOverlayView: NSView {
         logoCenterStack.addSubview(divider)
 
         logoSubCnLabel.translatesAutoresizingMaskIntoConstraints = false
-        logoSubCnLabel.font = NSFont.systemFont(ofSize: 18.0, weight: .bold)
+        logoSubCnLabel.font = NSFont.systemFont(ofSize: 16.5, weight: .bold)
         logoSubCnLabel.textColor = NSColor(hex: 0xE2E8F0)
         logoSubCnLabel.alignment = .center
         logoCenterStack.addSubview(logoSubCnLabel)
 
         logoSubEnLabel.translatesAutoresizingMaskIntoConstraints = false
-        logoSubEnLabel.font = NSFont.monospacedSystemFont(ofSize: 12.5, weight: .heavy)
+        logoSubEnLabel.font = NSFont.monospacedSystemFont(ofSize: 11.5, weight: .heavy)
         logoSubEnLabel.textColor = NSColor(hex: 0x93C5FD)
         logoSubEnLabel.alignment = .center
         logoCenterStack.addSubview(logoSubEnLabel)
@@ -295,26 +295,29 @@ final class SplashOverlayView: NSView {
 
         let badgeLabel = NSTextField(labelWithString: "👑 野狗战争 · WILD DOG WAR")
         badgeLabel.translatesAutoresizingMaskIntoConstraints = false
-        badgeLabel.font = NSFont.systemFont(ofSize: 14.0, weight: .heavy)
+        badgeLabel.font = NSFont.systemFont(ofSize: 13.0, weight: .heavy)
         badgeLabel.textColor = NSColor(hex: 0xFEF08A)
         badgeLabel.alignment = .center
         topBadgeView.addSubview(badgeLabel)
 
         progressStatusLabel.translatesAutoresizingMaskIntoConstraints = false
-        progressStatusLabel.font = NSFont.systemFont(ofSize: 13.0, weight: .bold)
+        progressStatusLabel.font = NSFont.systemFont(ofSize: 12.0, weight: .bold)
         progressStatusLabel.textColor = NSColor(hex: 0xFFF1D6)
+        progressStatusLabel.lineBreakMode = .byTruncatingTail
+        progressStatusLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
         loadingStageView.addSubview(progressStatusLabel)
 
         progressPctLabel.translatesAutoresizingMaskIntoConstraints = false
-        progressPctLabel.font = NSFont.monospacedDigitSystemFont(ofSize: 13.5, weight: .heavy)
+        progressPctLabel.font = NSFont.monospacedDigitSystemFont(ofSize: 12.5, weight: .heavy)
         progressPctLabel.textColor = NSColor(hex: 0xFDE047)
         progressPctLabel.alignment = .right
+        progressPctLabel.setContentCompressionResistancePriority(.required, for: .horizontal)
         loadingStageView.addSubview(progressPctLabel)
 
         progressTrack.translatesAutoresizingMaskIntoConstraints = false
         progressTrack.wantsLayer = true
         progressTrack.layer?.backgroundColor = NSColor(hex: 0x100906, alpha: 0.92).cgColor
-        progressTrack.layer?.cornerRadius = 9.0
+        progressTrack.layer?.cornerRadius = 8.0
         progressTrack.layer?.borderWidth = 1.5
         progressTrack.layer?.borderColor = NSColor(hex: 0xFBBF24, alpha: 0.52).cgColor
         progressTrack.layer?.masksToBounds = true
@@ -331,10 +334,11 @@ final class SplashOverlayView: NSView {
         self.progressWidthConstraint = fillW
 
         tipLabel.translatesAutoresizingMaskIntoConstraints = false
-        tipLabel.font = NSFont.systemFont(ofSize: 12.0, weight: .medium)
-        tipLabel.textColor = NSColor(hex: 0xF5E8D6, alpha: 0.84)
+        tipLabel.font = NSFont.systemFont(ofSize: 11.5, weight: .medium)
+        tipLabel.textColor = NSColor(hex: 0xF5E8D6, alpha: 0.86)
         tipLabel.alignment = .center
-        tipLabel.lineBreakMode = .byTruncatingTail
+        tipLabel.maximumNumberOfLines = 3
+        tipLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
         loadingStageView.addSubview(tipLabel)
 
         NSLayoutConstraint.activate([
@@ -350,18 +354,21 @@ final class SplashOverlayView: NSView {
 
             logoCenterStack.centerXAnchor.constraint(equalTo: logoStageView.centerXAnchor),
             logoCenterStack.centerYAnchor.constraint(equalTo: logoStageView.centerYAnchor),
-            logoCenterStack.widthAnchor.constraint(equalToConstant: 440),
-            logoCenterStack.heightAnchor.constraint(equalToConstant: 180),
+            logoCenterStack.leadingAnchor.constraint(greaterThanOrEqualTo: logoStageView.leadingAnchor, constant: 20),
+            logoCenterStack.trailingAnchor.constraint(lessThanOrEqualTo: logoStageView.trailingAnchor, constant: -20),
+            logoCenterStack.widthAnchor.constraint(lessThanOrEqualToConstant: 380),
+            logoCenterStack.widthAnchor.constraint(equalToConstant: 380).withSplashPriority(.defaultHigh),
+            logoCenterStack.heightAnchor.constraint(equalToConstant: 176),
 
             logoTitleLabel.topAnchor.constraint(equalTo: logoCenterStack.topAnchor, constant: 6),
             logoTitleLabel.centerXAnchor.constraint(equalTo: logoCenterStack.centerXAnchor),
 
             divider.topAnchor.constraint(equalTo: logoTitleLabel.bottomAnchor, constant: 12),
             divider.centerXAnchor.constraint(equalTo: logoCenterStack.centerXAnchor),
-            divider.widthAnchor.constraint(equalToConstant: 140),
+            divider.widthAnchor.constraint(equalToConstant: 132),
             divider.heightAnchor.constraint(equalToConstant: 3),
 
-            logoSubCnLabel.topAnchor.constraint(equalTo: divider.bottomAnchor, constant: 14),
+            logoSubCnLabel.topAnchor.constraint(equalTo: divider.bottomAnchor, constant: 12),
             logoSubCnLabel.centerXAnchor.constraint(equalTo: logoCenterStack.centerXAnchor),
 
             logoSubEnLabel.topAnchor.constraint(equalTo: logoSubCnLabel.bottomAnchor, constant: 6),
@@ -382,25 +389,27 @@ final class SplashOverlayView: NSView {
             scrimView.leadingAnchor.constraint(equalTo: loadingStageView.leadingAnchor),
             scrimView.trailingAnchor.constraint(equalTo: loadingStageView.trailingAnchor),
 
-            topBadgeView.topAnchor.constraint(equalTo: loadingStageView.topAnchor, constant: 24),
+            topBadgeView.topAnchor.constraint(equalTo: loadingStageView.topAnchor, constant: 22),
             topBadgeView.centerXAnchor.constraint(equalTo: loadingStageView.centerXAnchor),
-            topBadgeView.heightAnchor.constraint(equalToConstant: 32),
+            topBadgeView.leadingAnchor.constraint(greaterThanOrEqualTo: loadingStageView.leadingAnchor, constant: 16),
+            topBadgeView.trailingAnchor.constraint(lessThanOrEqualTo: loadingStageView.trailingAnchor, constant: -16),
+            topBadgeView.heightAnchor.constraint(equalToConstant: 30),
 
-            badgeLabel.leadingAnchor.constraint(equalTo: topBadgeView.leadingAnchor, constant: 16),
-            badgeLabel.trailingAnchor.constraint(equalTo: topBadgeView.trailingAnchor, constant: -16),
+            badgeLabel.leadingAnchor.constraint(equalTo: topBadgeView.leadingAnchor, constant: 14),
+            badgeLabel.trailingAnchor.constraint(equalTo: topBadgeView.trailingAnchor, constant: -14),
             badgeLabel.centerYAnchor.constraint(equalTo: topBadgeView.centerYAnchor),
 
-            tipLabel.bottomAnchor.constraint(equalTo: loadingStageView.bottomAnchor, constant: -24),
-            tipLabel.leadingAnchor.constraint(equalTo: loadingStageView.leadingAnchor, constant: 36),
-            tipLabel.trailingAnchor.constraint(equalTo: loadingStageView.trailingAnchor, constant: -36),
+            tipLabel.bottomAnchor.constraint(equalTo: loadingStageView.bottomAnchor, constant: -22),
+            tipLabel.leadingAnchor.constraint(equalTo: loadingStageView.leadingAnchor, constant: 20),
+            tipLabel.trailingAnchor.constraint(equalTo: loadingStageView.trailingAnchor, constant: -20),
 
             progressTrack.bottomAnchor.constraint(equalTo: tipLabel.topAnchor, constant: -12),
             progressTrack.centerXAnchor.constraint(equalTo: loadingStageView.centerXAnchor),
-            progressTrack.widthAnchor.constraint(lessThanOrEqualToConstant: 560),
-            progressTrack.leadingAnchor.constraint(greaterThanOrEqualTo: loadingStageView.leadingAnchor, constant: 48),
-            progressTrack.trailingAnchor.constraint(lessThanOrEqualTo: loadingStageView.trailingAnchor, constant: -48),
-            progressTrack.widthAnchor.constraint(equalToConstant: 560).withSplashPriority(.defaultHigh),
-            progressTrack.heightAnchor.constraint(equalToConstant: 18),
+            progressTrack.widthAnchor.constraint(lessThanOrEqualToConstant: 440),
+            progressTrack.leadingAnchor.constraint(greaterThanOrEqualTo: loadingStageView.leadingAnchor, constant: 22),
+            progressTrack.trailingAnchor.constraint(lessThanOrEqualTo: loadingStageView.trailingAnchor, constant: -22),
+            progressTrack.widthAnchor.constraint(equalTo: loadingStageView.widthAnchor, constant: -44).withSplashPriority(.defaultHigh),
+            progressTrack.heightAnchor.constraint(equalToConstant: 16),
 
             progressInnerTrack.topAnchor.constraint(equalTo: progressTrack.topAnchor, constant: 3),
             progressInnerTrack.bottomAnchor.constraint(equalTo: progressTrack.bottomAnchor, constant: -3),
@@ -412,8 +421,9 @@ final class SplashOverlayView: NSView {
             progressFill.leadingAnchor.constraint(equalTo: progressInnerTrack.leadingAnchor),
             fillW,
 
-            progressStatusLabel.bottomAnchor.constraint(equalTo: progressTrack.topAnchor, constant: -8),
+            progressStatusLabel.bottomAnchor.constraint(equalTo: progressTrack.topAnchor, constant: -7),
             progressStatusLabel.leadingAnchor.constraint(equalTo: progressTrack.leadingAnchor, constant: 2),
+            progressStatusLabel.trailingAnchor.constraint(lessThanOrEqualTo: progressPctLabel.leadingAnchor, constant: -8),
 
             progressPctLabel.centerYAnchor.constraint(equalTo: progressStatusLabel.centerYAnchor),
             progressPctLabel.trailingAnchor.constraint(equalTo: progressTrack.trailingAnchor, constant: -2)
@@ -576,12 +586,12 @@ final class ReplayControlBarView: NSView {
 
     override init(frame frameRect: NSRect) {
         let baseBg = NSColor(hex: 0x1E293B)
-        self.playPauseBtn = StyledActionButton(title: "⏸ 暂停", bgColor: NSColor(hex: 0x2563EB), fontSize: 12.5, cornerRadius: 8.0)
-        self.speed1Btn = StyledActionButton(title: "1×", bgColor: NSColor(hex: 0x7C3AED), fontSize: 12.0, weight: .bold, cornerRadius: 7.0)
-        self.speed2Btn = StyledActionButton(title: "2×", bgColor: baseBg, fontSize: 12.0, weight: .bold, cornerRadius: 7.0)
-        self.speed4Btn = StyledActionButton(title: "4×", bgColor: baseBg, fontSize: 12.0, weight: .bold, cornerRadius: 7.0)
-        self.flipSideBtn = StyledActionButton(title: "🔄 蓝方视角", bgColor: NSColor(hex: 0x0F766E), fontSize: 12.0, cornerRadius: 8.0)
-        self.exitBtn = StyledActionButton(title: "退出回放", bgColor: NSColor(hex: 0x991B1B), fontSize: 12.0, cornerRadius: 8.0)
+        self.playPauseBtn = StyledActionButton(title: "⏸ 暂停", bgColor: NSColor(hex: 0x2563EB), fontSize: 11.5, cornerRadius: 8.0)
+        self.speed1Btn = StyledActionButton(title: "1×", bgColor: NSColor(hex: 0x7C3AED), fontSize: 11.5, weight: .bold, cornerRadius: 7.0)
+        self.speed2Btn = StyledActionButton(title: "2×", bgColor: baseBg, fontSize: 11.5, weight: .bold, cornerRadius: 7.0)
+        self.speed4Btn = StyledActionButton(title: "4×", bgColor: baseBg, fontSize: 11.5, weight: .bold, cornerRadius: 7.0)
+        self.flipSideBtn = StyledActionButton(title: "🔄 蓝方视角", bgColor: NSColor(hex: 0x0F766E), fontSize: 11.0, cornerRadius: 8.0)
+        self.exitBtn = StyledActionButton(title: "退出", bgColor: NSColor(hex: 0x991B1B), fontSize: 11.5, cornerRadius: 8.0)
         super.init(frame: frameRect)
         isHidden = true
         setupViews()
@@ -613,12 +623,12 @@ final class ReplayControlBarView: NSView {
         addSubview(dockCard)
 
         badgeLabel.translatesAutoresizingMaskIntoConstraints = false
-        badgeLabel.font = NSFont.systemFont(ofSize: 12.0, weight: .heavy)
+        badgeLabel.font = NSFont.systemFont(ofSize: 11.0, weight: .heavy)
         badgeLabel.textColor = NSColor(hex: 0xF5D0FE)
         dockCard.addSubview(badgeLabel)
 
         timeLabel.translatesAutoresizingMaskIntoConstraints = false
-        timeLabel.font = NSFont.monospacedDigitSystemFont(ofSize: 12.5, weight: .bold)
+        timeLabel.font = NSFont.monospacedDigitSystemFont(ofSize: 11.5, weight: .bold)
         timeLabel.textColor = .white
         dockCard.addSubview(timeLabel)
 
@@ -631,14 +641,14 @@ final class ReplayControlBarView: NSView {
         progressTrack.translatesAutoresizingMaskIntoConstraints = false
         progressTrack.wantsLayer = true
         progressTrack.layer?.backgroundColor = NSColor(hex: 0x1E293B).cgColor
-        progressTrack.layer?.cornerRadius = 4.5
+        progressTrack.layer?.cornerRadius = 4.0
         progressTrack.layer?.masksToBounds = true
         dockCard.addSubview(progressTrack)
 
         progressFill.translatesAutoresizingMaskIntoConstraints = false
         progressFill.wantsLayer = true
         progressFill.layer?.backgroundColor = NSColor(hex: 0xFACC15).cgColor
-        progressFill.layer?.cornerRadius = 4.5
+        progressFill.layer?.cornerRadius = 4.0
         progressTrack.addSubview(progressFill)
 
         let pWidth = progressFill.widthAnchor.constraint(equalTo: progressTrack.widthAnchor, multiplier: 0.02)
@@ -647,51 +657,54 @@ final class ReplayControlBarView: NSView {
         let speedStack = NSStackView(views: [speed1Btn, speed2Btn, speed4Btn])
         speedStack.orientation = .horizontal
         speedStack.distribution = .fillEqually
-        speedStack.spacing = 4
+        speedStack.spacing = 3
 
         let btnRow = NSStackView(views: [playPauseBtn, speedStack, flipSideBtn, exitBtn])
         btnRow.translatesAutoresizingMaskIntoConstraints = false
         btnRow.orientation = .horizontal
         btnRow.alignment = .centerY
-        btnRow.spacing = 8
+        btnRow.spacing = 6
         dockCard.addSubview(btnRow)
 
-        playPauseBtn.widthAnchor.constraint(equalToConstant: 92).isActive = true
         playPauseBtn.heightAnchor.constraint(equalToConstant: 30).isActive = true
-        speedStack.widthAnchor.constraint(equalToConstant: 146).isActive = true
+        speedStack.widthAnchor.constraint(equalToConstant: 108).isActive = true
         speedStack.heightAnchor.constraint(equalToConstant: 30).isActive = true
-        flipSideBtn.widthAnchor.constraint(equalToConstant: 104).isActive = true
         flipSideBtn.heightAnchor.constraint(equalToConstant: 30).isActive = true
-        exitBtn.widthAnchor.constraint(equalToConstant: 88).isActive = true
+        playPauseBtn.widthAnchor.constraint(equalTo: flipSideBtn.widthAnchor).isActive = true
+        exitBtn.widthAnchor.constraint(equalToConstant: 56).isActive = true
         exitBtn.heightAnchor.constraint(equalToConstant: 30).isActive = true
 
         NSLayoutConstraint.activate([
             dockCard.centerXAnchor.constraint(equalTo: centerXAnchor),
-            dockCard.bottomAnchor.constraint(equalTo: bottomAnchor, constant: -14),
-            dockCard.widthAnchor.constraint(equalToConstant: 520),
-            dockCard.heightAnchor.constraint(equalToConstant: 96),
+            dockCard.bottomAnchor.constraint(equalTo: bottomAnchor, constant: -8),
+            dockCard.leadingAnchor.constraint(greaterThanOrEqualTo: leadingAnchor, constant: 8),
+            dockCard.trailingAnchor.constraint(lessThanOrEqualTo: trailingAnchor, constant: -8),
+            dockCard.widthAnchor.constraint(lessThanOrEqualToConstant: 484),
+            dockCard.widthAnchor.constraint(equalTo: widthAnchor, constant: -16).withSplashPriority(.defaultHigh),
+            dockCard.heightAnchor.constraint(equalToConstant: 88),
 
-            badgeLabel.topAnchor.constraint(equalTo: dockCard.topAnchor, constant: 10),
-            badgeLabel.leadingAnchor.constraint(equalTo: dockCard.leadingAnchor, constant: 16),
+            badgeLabel.topAnchor.constraint(equalTo: dockCard.topAnchor, constant: 8),
+            badgeLabel.leadingAnchor.constraint(equalTo: dockCard.leadingAnchor, constant: 12),
 
             timeLabel.centerYAnchor.constraint(equalTo: badgeLabel.centerYAnchor),
             timeLabel.centerXAnchor.constraint(equalTo: dockCard.centerXAnchor),
 
             statusTag.centerYAnchor.constraint(equalTo: badgeLabel.centerYAnchor),
-            statusTag.trailingAnchor.constraint(equalTo: dockCard.trailingAnchor, constant: -16),
+            statusTag.trailingAnchor.constraint(equalTo: dockCard.trailingAnchor, constant: -12),
 
-            progressTrack.topAnchor.constraint(equalTo: badgeLabel.bottomAnchor, constant: 8),
-            progressTrack.leadingAnchor.constraint(equalTo: dockCard.leadingAnchor, constant: 16),
-            progressTrack.trailingAnchor.constraint(equalTo: dockCard.trailingAnchor, constant: -16),
-            progressTrack.heightAnchor.constraint(equalToConstant: 9),
+            progressTrack.topAnchor.constraint(equalTo: badgeLabel.bottomAnchor, constant: 7),
+            progressTrack.leadingAnchor.constraint(equalTo: dockCard.leadingAnchor, constant: 12),
+            progressTrack.trailingAnchor.constraint(equalTo: dockCard.trailingAnchor, constant: -12),
+            progressTrack.heightAnchor.constraint(equalToConstant: 8),
 
             progressFill.topAnchor.constraint(equalTo: progressTrack.topAnchor),
             progressFill.bottomAnchor.constraint(equalTo: progressTrack.bottomAnchor),
             progressFill.leadingAnchor.constraint(equalTo: progressTrack.leadingAnchor),
             pWidth,
 
-            btnRow.bottomAnchor.constraint(equalTo: dockCard.bottomAnchor, constant: -10),
-            btnRow.centerXAnchor.constraint(equalTo: dockCard.centerXAnchor)
+            btnRow.bottomAnchor.constraint(equalTo: dockCard.bottomAnchor, constant: -9),
+            btnRow.leadingAnchor.constraint(equalTo: dockCard.leadingAnchor, constant: 10),
+            btnRow.trailingAnchor.constraint(equalTo: dockCard.trailingAnchor, constant: -10)
         ])
     }
 
@@ -798,24 +811,24 @@ final class GraphicsSettingsModalView: NSView {
         let optBg = NSColor(hex: 0x1E293B)
         self.closeBtn = StyledActionButton(title: "完成", bgColor: NSColor(hex: 0x2563EB), fontSize: 12.5, cornerRadius: 8.0)
 
-        self.presetUltraBtn = StyledActionButton(title: "极致", bgColor: optBg, fontSize: 11.5, cornerRadius: 7.0)
-        self.presetHighBtn = StyledActionButton(title: "高 (默认)", bgColor: NSColor(hex: 0x2563EB), fontSize: 11.5, cornerRadius: 7.0)
-        self.presetMediumBtn = StyledActionButton(title: "中", bgColor: optBg, fontSize: 11.5, cornerRadius: 7.0)
-        self.presetLowBtn = StyledActionButton(title: "低", bgColor: optBg, fontSize: 11.5, cornerRadius: 7.0)
-        self.presetCustomBtn = StyledActionButton(title: "自定义", bgColor: optBg, fontSize: 11.5, cornerRadius: 7.0)
+        self.presetUltraBtn = StyledActionButton(title: "极致", bgColor: optBg, fontSize: 10.5, cornerRadius: 7.0)
+        self.presetHighBtn = StyledActionButton(title: "高(默认)", bgColor: NSColor(hex: 0x2563EB), fontSize: 10.5, cornerRadius: 7.0)
+        self.presetMediumBtn = StyledActionButton(title: "中", bgColor: optBg, fontSize: 10.5, cornerRadius: 7.0)
+        self.presetLowBtn = StyledActionButton(title: "低", bgColor: optBg, fontSize: 10.5, cornerRadius: 7.0)
+        self.presetCustomBtn = StyledActionButton(title: "自定义", bgColor: optBg, fontSize: 10.5, cornerRadius: 7.0)
 
-        self.shadowHighBtn = StyledActionButton(title: "高 2048²", bgColor: optBg, fontSize: 11.5, cornerRadius: 7.0)
-        self.shadowMediumBtn = StyledActionButton(title: "中 1024²", bgColor: optBg, fontSize: 11.5, cornerRadius: 7.0)
-        self.shadowOffBtn = StyledActionButton(title: "关闭", bgColor: optBg, fontSize: 11.5, cornerRadius: 7.0)
-        self.aaOnBtn = StyledActionButton(title: "4× MSAA", bgColor: optBg, fontSize: 11.5, cornerRadius: 7.0)
-        self.aaOffBtn = StyledActionButton(title: "关闭", bgColor: optBg, fontSize: 11.5, cornerRadius: 7.0)
-        self.scale20Btn = StyledActionButton(title: "2.0× 原生", bgColor: optBg, fontSize: 11.5, cornerRadius: 7.0)
-        self.scale15Btn = StyledActionButton(title: "1.5× 平衡", bgColor: optBg, fontSize: 11.5, cornerRadius: 7.0)
-        self.scale10Btn = StyledActionButton(title: "1.0× 流畅", bgColor: optBg, fontSize: 11.5, cornerRadius: 7.0)
-        self.glassOnBtn = StyledActionButton(title: "开启", bgColor: optBg, fontSize: 11.5, cornerRadius: 7.0)
-        self.glassOffBtn = StyledActionButton(title: "关闭", bgColor: optBg, fontSize: 11.5, cornerRadius: 7.0)
-        self.particlesFullBtn = StyledActionButton(title: "完整 (180)", bgColor: optBg, fontSize: 11.5, cornerRadius: 7.0)
-        self.particlesReducedBtn = StyledActionButton(title: "精简 (60)", bgColor: optBg, fontSize: 11.5, cornerRadius: 7.0)
+        self.shadowHighBtn = StyledActionButton(title: "高 2048²", bgColor: optBg, fontSize: 11.0, cornerRadius: 7.0)
+        self.shadowMediumBtn = StyledActionButton(title: "中 1024²", bgColor: optBg, fontSize: 11.0, cornerRadius: 7.0)
+        self.shadowOffBtn = StyledActionButton(title: "关闭", bgColor: optBg, fontSize: 11.0, cornerRadius: 7.0)
+        self.aaOnBtn = StyledActionButton(title: "4× MSAA", bgColor: optBg, fontSize: 11.0, cornerRadius: 7.0)
+        self.aaOffBtn = StyledActionButton(title: "关闭", bgColor: optBg, fontSize: 11.0, cornerRadius: 7.0)
+        self.scale20Btn = StyledActionButton(title: "2.0× 原生", bgColor: optBg, fontSize: 11.0, cornerRadius: 7.0)
+        self.scale15Btn = StyledActionButton(title: "1.5× 平衡", bgColor: optBg, fontSize: 11.0, cornerRadius: 7.0)
+        self.scale10Btn = StyledActionButton(title: "1.0× 流畅", bgColor: optBg, fontSize: 11.0, cornerRadius: 7.0)
+        self.glassOnBtn = StyledActionButton(title: "开启", bgColor: optBg, fontSize: 11.0, cornerRadius: 7.0)
+        self.glassOffBtn = StyledActionButton(title: "关闭", bgColor: optBg, fontSize: 11.0, cornerRadius: 7.0)
+        self.particlesFullBtn = StyledActionButton(title: "完整 (180)", bgColor: optBg, fontSize: 11.0, cornerRadius: 7.0)
+        self.particlesReducedBtn = StyledActionButton(title: "精简 (60)", bgColor: optBg, fontSize: 11.0, cornerRadius: 7.0)
 
         super.init(frame: .zero)
         wantsLayer = true
@@ -860,7 +873,7 @@ final class GraphicsSettingsModalView: NSView {
 
         let titleLbl = NSTextField(labelWithString: "⚙️ 设置与画质")
         titleLbl.translatesAutoresizingMaskIntoConstraints = false
-        titleLbl.font = NSFont.systemFont(ofSize: 17.0, weight: .heavy)
+        titleLbl.font = NSFont.systemFont(ofSize: 16.0, weight: .heavy)
         titleLbl.textColor = .white
         modalCard.addSubview(titleLbl)
 
@@ -871,16 +884,27 @@ final class GraphicsSettingsModalView: NSView {
             wrappingLabelWithString: "画质完全由玩家自主控制：默认「高 (100% 原画无损)」且永不后台自动降画质，调整即刻生效并永久保存。"
         )
         subtitleLbl.translatesAutoresizingMaskIntoConstraints = false
-        subtitleLbl.font = NSFont.systemFont(ofSize: 11.5, weight: .medium)
+        subtitleLbl.font = NSFont.systemFont(ofSize: 11.0, weight: .medium)
         subtitleLbl.textColor = NSColor(hex: 0x93C5FD)
         modalCard.addSubview(subtitleLbl)
+
+        let scrollView = NSScrollView()
+        scrollView.translatesAutoresizingMaskIntoConstraints = false
+        scrollView.drawsBackground = false
+        scrollView.hasVerticalScroller = true
+        scrollView.autohidesScrollers = true
+        modalCard.addSubview(scrollView)
+
+        let docView = FlippedContentView()
+        docView.translatesAutoresizingMaskIntoConstraints = false
+        scrollView.documentView = docView
 
         let stack = NSStackView()
         stack.translatesAutoresizingMaskIntoConstraints = false
         stack.orientation = .vertical
         stack.alignment = .leading
         stack.spacing = 8
-        modalCard.addSubview(stack)
+        docView.addSubview(stack)
 
         func makeRow(title: String, sub: String, buttons: [StyledActionButton]) -> NSView {
             let box = NSView()
@@ -893,14 +917,18 @@ final class GraphicsSettingsModalView: NSView {
 
             let tLbl = NSTextField(labelWithString: title)
             tLbl.translatesAutoresizingMaskIntoConstraints = false
-            tLbl.font = NSFont.systemFont(ofSize: 12.5, weight: .bold)
+            tLbl.font = NSFont.systemFont(ofSize: 12.0, weight: .bold)
             tLbl.textColor = .white
+            tLbl.setContentCompressionResistancePriority(.required, for: .horizontal)
             box.addSubview(tLbl)
 
             let sLbl = NSTextField(labelWithString: sub)
             sLbl.translatesAutoresizingMaskIntoConstraints = false
             sLbl.font = NSFont.systemFont(ofSize: 10.0, weight: .regular)
             sLbl.textColor = NSColor(hex: 0x94A3B8)
+            sLbl.lineBreakMode = .byTruncatingTail
+            sLbl.alignment = .right
+            sLbl.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
             box.addSubview(sLbl)
 
             let btnRow = NSStackView(views: buttons)
@@ -910,29 +938,28 @@ final class GraphicsSettingsModalView: NSView {
             btnRow.spacing = 5
             box.addSubview(btnRow)
 
-            let rowW: CGFloat = buttons.count >= 5 ? 360 : (buttons.count == 3 ? 256 : 180)
             NSLayoutConstraint.activate([
-                box.heightAnchor.constraint(equalToConstant: 48),
+                box.heightAnchor.constraint(equalToConstant: 68),
                 tLbl.topAnchor.constraint(equalTo: box.topAnchor, constant: 8),
-                tLbl.leadingAnchor.constraint(equalTo: box.leadingAnchor, constant: 12),
-                sLbl.topAnchor.constraint(equalTo: tLbl.bottomAnchor, constant: 2),
-                sLbl.leadingAnchor.constraint(equalTo: box.leadingAnchor, constant: 12),
-                sLbl.trailingAnchor.constraint(lessThanOrEqualTo: btnRow.leadingAnchor, constant: -8),
+                tLbl.leadingAnchor.constraint(equalTo: box.leadingAnchor, constant: 10),
+                sLbl.centerYAnchor.constraint(equalTo: tLbl.centerYAnchor),
+                sLbl.leadingAnchor.constraint(greaterThanOrEqualTo: tLbl.trailingAnchor, constant: 8),
+                sLbl.trailingAnchor.constraint(equalTo: box.trailingAnchor, constant: -10),
+                btnRow.topAnchor.constraint(equalTo: tLbl.bottomAnchor, constant: 7),
+                btnRow.leadingAnchor.constraint(equalTo: box.leadingAnchor, constant: 10),
                 btnRow.trailingAnchor.constraint(equalTo: box.trailingAnchor, constant: -10),
-                btnRow.centerYAnchor.constraint(equalTo: box.centerYAnchor),
-                btnRow.widthAnchor.constraint(equalToConstant: rowW),
-                btnRow.heightAnchor.constraint(equalToConstant: 26)
+                btnRow.heightAnchor.constraint(equalToConstant: 27)
             ])
             return box
         }
 
         let rows: [NSView] = [
-            makeRow(title: "画质预设", sub: "一键切换 Metal 渲染与 UI 档位", buttons: [presetUltraBtn, presetHighBtn, presetMediumBtn, presetLowBtn, presetCustomBtn]),
-            makeRow(title: "实时阴影", sub: "方向光阴影贴图分辨率（默认 2048²）", buttons: [shadowHighBtn, shadowMediumBtn, shadowOffBtn]),
-            makeRow(title: "抗锯齿 (MSAA)", sub: "Metal 硬件多重采样边缘平滑", buttons: [aaOnBtn, aaOffBtn]),
-            makeRow(title: "渲染清晰度", sub: "Retina 屏幕渲染缩放倍率（默认 2.0×）", buttons: [scale20Btn, scale15Btn, scale10Btn]),
-            makeRow(title: "界面毛玻璃", sub: "大厅与战斗 HUD 磨砂透明层次", buttons: [glassOnBtn, glassOffBtn]),
-            makeRow(title: "粒子特效密度", sub: "爆炸碎片与受击粒子池上限", buttons: [particlesFullBtn, particlesReducedBtn])
+            makeRow(title: "画质预设", sub: "Metal 渲染与 UI 档位", buttons: [presetUltraBtn, presetHighBtn, presetMediumBtn, presetLowBtn, presetCustomBtn]),
+            makeRow(title: "实时阴影", sub: "方向光阴影分辨率 (默认 2048²)", buttons: [shadowHighBtn, shadowMediumBtn, shadowOffBtn]),
+            makeRow(title: "抗锯齿 (MSAA)", sub: "硬件多重采样边缘平滑", buttons: [aaOnBtn, aaOffBtn]),
+            makeRow(title: "渲染清晰度", sub: "Retina 缩放倍率 (默认 2.0×)", buttons: [scale20Btn, scale15Btn, scale10Btn]),
+            makeRow(title: "界面毛玻璃", sub: "大厅与战斗 HUD 透明层次", buttons: [glassOnBtn, glassOffBtn]),
+            makeRow(title: "粒子特效密度", sub: "爆炸与受击粒子池上限", buttons: [particlesFullBtn, particlesReducedBtn])
         ]
         for row in rows {
             stack.addArrangedSubview(row)
@@ -942,24 +969,37 @@ final class GraphicsSettingsModalView: NSView {
         NSLayoutConstraint.activate([
             modalCard.centerXAnchor.constraint(equalTo: centerXAnchor),
             modalCard.centerYAnchor.constraint(equalTo: centerYAnchor),
-            modalCard.widthAnchor.constraint(equalToConstant: 630),
-            modalCard.heightAnchor.constraint(equalToConstant: 446),
+            modalCard.leadingAnchor.constraint(greaterThanOrEqualTo: leadingAnchor, constant: 12),
+            modalCard.trailingAnchor.constraint(lessThanOrEqualTo: trailingAnchor, constant: -12),
+            modalCard.topAnchor.constraint(greaterThanOrEqualTo: topAnchor, constant: 20),
+            modalCard.bottomAnchor.constraint(lessThanOrEqualTo: bottomAnchor, constant: -20),
+            modalCard.widthAnchor.constraint(lessThanOrEqualToConstant: 440),
+            modalCard.widthAnchor.constraint(equalTo: widthAnchor, constant: -24).withSplashPriority(.defaultHigh),
+            modalCard.heightAnchor.constraint(lessThanOrEqualToConstant: 580),
+            modalCard.heightAnchor.constraint(equalTo: heightAnchor, constant: -48).withSplashPriority(.defaultHigh),
 
-            titleLbl.topAnchor.constraint(equalTo: modalCard.topAnchor, constant: 16),
-            titleLbl.leadingAnchor.constraint(equalTo: modalCard.leadingAnchor, constant: 20),
+            titleLbl.topAnchor.constraint(equalTo: modalCard.topAnchor, constant: 14),
+            titleLbl.leadingAnchor.constraint(equalTo: modalCard.leadingAnchor, constant: 16),
 
             closeBtn.centerYAnchor.constraint(equalTo: titleLbl.centerYAnchor),
-            closeBtn.trailingAnchor.constraint(equalTo: modalCard.trailingAnchor, constant: -18),
-            closeBtn.widthAnchor.constraint(equalToConstant: 68),
+            closeBtn.trailingAnchor.constraint(equalTo: modalCard.trailingAnchor, constant: -14),
+            closeBtn.widthAnchor.constraint(equalToConstant: 64),
             closeBtn.heightAnchor.constraint(equalToConstant: 28),
 
-            subtitleLbl.topAnchor.constraint(equalTo: titleLbl.bottomAnchor, constant: 8),
-            subtitleLbl.leadingAnchor.constraint(equalTo: modalCard.leadingAnchor, constant: 20),
-            subtitleLbl.trailingAnchor.constraint(equalTo: modalCard.trailingAnchor, constant: -20),
+            subtitleLbl.topAnchor.constraint(equalTo: titleLbl.bottomAnchor, constant: 6),
+            subtitleLbl.leadingAnchor.constraint(equalTo: modalCard.leadingAnchor, constant: 16),
+            subtitleLbl.trailingAnchor.constraint(equalTo: modalCard.trailingAnchor, constant: -16),
 
-            stack.topAnchor.constraint(equalTo: subtitleLbl.bottomAnchor, constant: 12),
-            stack.leadingAnchor.constraint(equalTo: modalCard.leadingAnchor, constant: 18),
-            stack.trailingAnchor.constraint(equalTo: modalCard.trailingAnchor, constant: -18)
+            scrollView.topAnchor.constraint(equalTo: subtitleLbl.bottomAnchor, constant: 10),
+            scrollView.leadingAnchor.constraint(equalTo: modalCard.leadingAnchor, constant: 12),
+            scrollView.trailingAnchor.constraint(equalTo: modalCard.trailingAnchor, constant: -12),
+            scrollView.bottomAnchor.constraint(equalTo: modalCard.bottomAnchor, constant: -12),
+
+            docView.widthAnchor.constraint(equalTo: scrollView.contentView.widthAnchor),
+            stack.topAnchor.constraint(equalTo: docView.topAnchor, constant: 2),
+            stack.leadingAnchor.constraint(equalTo: docView.leadingAnchor, constant: 2),
+            stack.trailingAnchor.constraint(equalTo: docView.trailingAnchor, constant: -8),
+            stack.bottomAnchor.constraint(equalTo: docView.bottomAnchor, constant: -4)
         ])
     }
 

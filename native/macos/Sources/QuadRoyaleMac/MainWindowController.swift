@@ -119,7 +119,25 @@ final class MainWindowController: NSWindowController,
         )
         self.showcaseSnapshot = GameConstants.makeLobbyShowcaseSnapshot()
 
-        let initialRect = NSRect(x: 0, y: 0, width: 1140, height: 800)
+        // Default 9:16 Clash Royale portrait window (500x880), clamped proportionally for smaller MacBook displays
+        let defaultPortraitW: CGFloat = 500.0
+        let defaultPortraitH: CGFloat = 880.0
+        let minPortraitW: CGFloat = 420.0
+        let minPortraitH: CGFloat = 700.0
+        var targetH = defaultPortraitH
+        var targetW = defaultPortraitW
+        if let visible = NSScreen.main?.visibleFrame {
+            let maxAvailH = floor(visible.height - 44.0)
+            if maxAvailH < targetH {
+                targetH = max(minPortraitH, maxAvailH)
+                targetW = max(minPortraitW, round(targetH * (defaultPortraitW / defaultPortraitH)))
+            }
+            let maxAvailW = floor(visible.width - 24.0)
+            if maxAvailW < targetW {
+                targetW = max(minPortraitW, maxAvailW)
+            }
+        }
+        let initialRect = NSRect(x: 0, y: 0, width: targetW, height: targetH)
         self.arenaView = ArenaSceneView(frame: initialRect, assets: assetRepo)
         self.hudOverlay = ArenaHUDOverlayView(frame: initialRect)
         self.overtimeBorderView = OvertimeBorderView(frame: initialRect)
@@ -155,7 +173,7 @@ final class MainWindowController: NSWindowController,
             defer: false
         )
         window.title = "野狗战争 · Quad Royale"
-        window.minSize = NSSize(width: 820, height: 620)
+        window.contentMinSize = NSSize(width: minPortraitW, height: minPortraitH)
         window.appearance = NSAppearance(named: .darkAqua)
         window.center()
 
@@ -242,17 +260,17 @@ final class MainWindowController: NSWindowController,
             battleTopBar.topAnchor.constraint(equalTo: root.topAnchor),
             battleTopBar.leadingAnchor.constraint(equalTo: root.leadingAnchor),
             battleTopBar.trailingAnchor.constraint(equalTo: root.trailingAnchor),
-            battleTopBar.heightAnchor.constraint(equalToConstant: 64),
+            battleTopBar.heightAnchor.constraint(equalToConstant: 52),
 
             battleBottomBar.bottomAnchor.constraint(equalTo: root.bottomAnchor),
             battleBottomBar.leadingAnchor.constraint(equalTo: root.leadingAnchor),
             battleBottomBar.trailingAnchor.constraint(equalTo: root.trailingAnchor),
-            battleBottomBar.heightAnchor.constraint(equalToConstant: 164),
+            battleBottomBar.heightAnchor.constraint(equalToConstant: 144),
 
             replayControlBar.bottomAnchor.constraint(equalTo: root.bottomAnchor),
             replayControlBar.leadingAnchor.constraint(equalTo: root.leadingAnchor),
             replayControlBar.trailingAnchor.constraint(equalTo: root.trailingAnchor),
-            replayControlBar.heightAnchor.constraint(equalToConstant: 120)
+            replayControlBar.heightAnchor.constraint(equalToConstant: 98)
         ])
 
         // 7, 8, 9: Flying Crown Overlay (above BattleTopBar), Final 10..1 Countdown, Red Wi-Fi
@@ -264,8 +282,10 @@ final class MainWindowController: NSWindowController,
         sandboxBar.translatesAutoresizingMaskIntoConstraints = false
         root.addSubview(sandboxBar)
         NSLayoutConstraint.activate([
-            sandboxBar.topAnchor.constraint(equalTo: root.topAnchor, constant: 14),
-            sandboxBar.centerXAnchor.constraint(equalTo: root.centerXAnchor)
+            sandboxBar.topAnchor.constraint(equalTo: root.topAnchor, constant: 10),
+            sandboxBar.centerXAnchor.constraint(equalTo: root.centerXAnchor),
+            sandboxBar.leadingAnchor.constraint(greaterThanOrEqualTo: root.leadingAnchor, constant: 10),
+            sandboxBar.trailingAnchor.constraint(lessThanOrEqualTo: root.trailingAnchor, constant: -10)
         ])
 
         // 11: Event Banner
@@ -273,8 +293,10 @@ final class MainWindowController: NSWindowController,
         root.addSubview(eventBanner)
 
         NSLayoutConstraint.activate([
-            eventBanner.topAnchor.constraint(equalTo: root.topAnchor, constant: 72),
-            eventBanner.centerXAnchor.constraint(equalTo: root.centerXAnchor)
+            eventBanner.topAnchor.constraint(equalTo: root.topAnchor, constant: 58),
+            eventBanner.centerXAnchor.constraint(equalTo: root.centerXAnchor),
+            eventBanner.leadingAnchor.constraint(greaterThanOrEqualTo: root.leadingAnchor, constant: 12),
+            eventBanner.trailingAnchor.constraint(lessThanOrEqualTo: root.trailingAnchor, constant: -12)
         ])
 
         // 12, 13, 14, 15: Lobby, Graphics Modal, Waiting Modal, Result Modal
@@ -293,8 +315,10 @@ final class MainWindowController: NSWindowController,
         toastBanner.translatesAutoresizingMaskIntoConstraints = false
         root.addSubview(toastBanner)
         NSLayoutConstraint.activate([
-            toastBanner.topAnchor.constraint(equalTo: root.topAnchor, constant: 20),
-            toastBanner.centerXAnchor.constraint(equalTo: root.centerXAnchor)
+            toastBanner.topAnchor.constraint(equalTo: root.topAnchor, constant: 14),
+            toastBanner.centerXAnchor.constraint(equalTo: root.centerXAnchor),
+            toastBanner.leadingAnchor.constraint(greaterThanOrEqualTo: root.leadingAnchor, constant: 12),
+            toastBanner.trailingAnchor.constraint(lessThanOrEqualTo: root.trailingAnchor, constant: -12)
         ])
     }
 

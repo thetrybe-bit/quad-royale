@@ -143,13 +143,43 @@ bool App::init(HINSTANCE hInstance, const LaunchOptions& opts, std::string* outE
   wc.lpszClassName = kWindowClassName;
   RegisterClassExW(&wc);
 
-  RECT rc = {0, 0, static_cast<LONG>(width_), static_cast<LONG>(height_)};
   DWORD style = WS_OVERLAPPEDWINDOW;
+  width_ = 500;
+  height_ = 880;
+  int winX = CW_USEDEFAULT;
+  int winY = CW_USEDEFAULT;
+
+  RECT chromeSample = {0, 0, 500, 880};
+  AdjustWindowRect(&chromeSample, style, FALSE);
+  int chromeW = (chromeSample.right - chromeSample.left) - 500;
+  int chromeH = (chromeSample.bottom - chromeSample.top) - 880;
+
+  if (!headless_) {
+    RECT wa = {};
+    if (SystemParametersInfoW(SPI_GETWORKAREA, 0, &wa, 0)) {
+      int waW = wa.right - wa.left;
+      int waH = wa.bottom - wa.top;
+      int maxOuterH = std::max(700 + chromeH, waH - 48);
+      int desiredOuterH = static_cast<int>(height_) + chromeH;
+      if (desiredOuterH > maxOuterH) {
+        int clampedH = std::max(700, maxOuterH - chromeH);
+        int clampedW = std::max(420, static_cast<int>(std::lround(static_cast<double>(clampedH) * 500.0 / 880.0)));
+        height_ = static_cast<uint32_t>(clampedH);
+        width_ = static_cast<uint32_t>(clampedW);
+      }
+      int outerW = static_cast<int>(width_) + chromeW;
+      int outerH = static_cast<int>(height_) + chromeH;
+      winX = wa.left + std::max(0, (waW - outerW) / 2);
+      winY = wa.top + std::max(0, (waH - outerH) / 2);
+    }
+  }
+
+  RECT rc = {0, 0, static_cast<LONG>(width_), static_cast<LONG>(height_)};
   AdjustWindowRect(&rc, style, FALSE);
 
   hwnd_ = CreateWindowExW(
       0, kWindowClassName, L"野狗战争 · Quad Royale",
-      style, CW_USEDEFAULT, CW_USEDEFAULT,
+      style, winX, winY,
       rc.right - rc.left, rc.bottom - rc.top,
       nullptr, nullptr, hInstance, this);
   if (!hwnd_) {
@@ -1020,11 +1050,14 @@ void App::onRightClick() {
 
 void App::onMouseWheel(int delta) {
   if (ui_.screen == ScreenMode::Lobby && !ui_.settingsModalOpen) {
-    if (ui_.lobbyTab == LobbyTab::Encyclopedia) {
-      float maxScroll = std::max(0.0f, static_cast<float>(allEncyclopediaEntries().size()) * 100.0f - 440.0f);
+    if (ui_.lobbyTab == LobbyTab::Deck) {
+      float maxScroll = 340.0f;
+      ui_.deckScroll = std::clamp(ui_.deckScroll - static_cast<float>(delta) * 0.45f, 0.0f, maxScroll);
+    } else if (ui_.lobbyTab == LobbyTab::Encyclopedia) {
+      float maxScroll = std::max(0.0f, static_cast<float>(allEncyclopediaEntries().size()) * 102.0f - 480.0f);
       ui_.encyScroll = std::clamp(ui_.encyScroll - static_cast<float>(delta) * 0.45f, 0.0f, maxScroll);
     } else if (ui_.lobbyTab == LobbyTab::Replays) {
-      float maxScroll = std::max(0.0f, static_cast<float>(ui_.replays.size()) * 106.0f - 420.0f);
+      float maxScroll = std::max(0.0f, static_cast<float>(ui_.replays.size()) * 124.0f - 480.0f);
       ui_.replayScroll = std::clamp(ui_.replayScroll - static_cast<float>(delta) * 0.45f, 0.0f, maxScroll);
     }
   }
@@ -1131,6 +1164,18 @@ void App::onChar(wchar_t ch) {
 
 LRESULT App::handleMessage(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
   switch (msg) {
+    case WM_GETMINMAXINFO: {
+      auto* mmi = reinterpret_cast<MINMAXINFO*>(lParam);
+      if (mmi) {
+        RECT minRc = {0, 0, 420, 700};
+        DWORD st = static_cast<DWORD>(GetWindowLongPtrW(hwnd, GWL_STYLE));
+        if (st == 0) st = WS_OVERLAPPEDWINDOW;
+        AdjustWindowRect(&minRc, st, FALSE);
+        mmi->ptMinTrackSize.x = minRc.right - minRc.left;
+        mmi->ptMinTrackSize.y = minRc.bottom - minRc.top;
+      }
+      return 0;
+    }
     case WM_SIZE:
       if (wParam != SIZE_MINIMIZED) handleResize(LOWORD(lParam), HIWORD(lParam));
       return 0;

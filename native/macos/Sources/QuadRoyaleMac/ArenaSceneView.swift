@@ -819,13 +819,16 @@ final class ArenaSceneView: SCNView {
             let w = max(1.0, Double(bounds.width))
             let h = max(1.0, Double(bounds.height))
             let aspect = w / h
-            let aspectFactor = max(1.04, (9.0 / 16.0) / max(0.38, aspect))
+            // Portrait 9:16 Clash Royale framing (verified at 500x880, 420x700 & wider resizes like 500x700):
+            // Fills viewport edge-to-edge with campus & red running tracks (no blue sky strips),
+            // keeps Enemy King HP bar below top bar, and keeps both bottom deployable corners above hand dock.
+            let aspectFactor: Double = max(1.16, 0.70 / max(0.32, aspect))
             cameraNode.position = SCNVector3(
                 CGFloat(0.0),
-                CGFloat(48.6 * aspectFactor),
-                CGFloat(37.6 * sign * aspectFactor)
+                CGFloat(53.0 * aspectFactor),
+                CGFloat(41.6 * sign * aspectFactor)
             )
-            cameraNode.look(at: SCNVector3(CGFloat(0.0), CGFloat(0.0), CGFloat(-0.35 * sign)))
+            cameraNode.look(at: SCNVector3(CGFloat(0.0), CGFloat(0.0), CGFloat(3.70 * sign)))
         }
 
         if shakeTimer > 0 {

@@ -1,6 +1,6 @@
 # Quad Royale — 原生 macOS Swift 3D 客户端
 
-100% 零第三方依赖原生 macOS 3D 客户端，纯基于 Apple 系统框架（`AppKit`、`SceneKit` (Metal)、`QuartzCore`、`AVFoundation`、`Foundation`、`simd`）构建，不使用 `WKWebView`、Electron 或任何外部 SwiftPM 依赖。
+100% 零第三方依赖原生 macOS 3D 客户端（标准 **9:16 皇室战争竖屏形态**，默认 `500×880`，最小 `420×700`，并在小屏 MacBook 上按竖屏比例自动适配可见高度），纯基于 Apple 系统框架（`AppKit`、`SceneKit` (Metal)、`QuartzCore`、`AVFoundation`、`Foundation`、`simd`）构建，不使用 `WKWebView`、Electron 或任何外部 SwiftPM 依赖。
 
 ## 环境要求
 
@@ -48,12 +48,12 @@ open QuadRoyale.app
 | `Sources/QuadRoyaleMac/GLBLoader.swift` | 纯 Swift 自写 binary glTF 2.0 (`.glb`) 解析器（支持索引 `UNSIGNED_BYTE`/`UNSIGNED_SHORT`/`UNSIGNED_INT` 与非索引网格、`matrix` & TRS 节点变换、21 关节绑定、PBR + `KHR_materials_emissive_strength`、`ENEMY_COLOR_SWAPS` 且精准保护 `#334155` 金属炮管、零克隆浅拷贝受击闪白几何缓存、后台非阻塞异步 14-GLB 渐进预热） |
 | `Sources/QuadRoyaleMac/CampusSceneBuilder.swift` | 3D 校园场景：浮岛地基、CoreGraphics 棋盘格草地与石板路纹理、流动河水与波纹、精确拱形双木桥（`0.21~0.38` 高程）、围墙/树/长椅/看台/路灯、可热更新的方向光软阴影、1×1 棋盘格部署吸附网格 |
 | `Sources/QuadRoyaleMac/EntityRigs.swift` | 6 座防御塔、10 类单位/建筑（含 21 关节实时程序化动画、零克隆 `0.08s` 纯白受击闪白、高程贴合防穿模 + 缺失资产时的 `SCNBox` 程序化回退）、隐形地刺、投射物与可调上限的 3D 粒子/冲击波池 |
-| `Sources/QuadRoyaleMac/ArenaSceneView.swift` | Metal `SCNView` 视口、玩家自主画质热切换（阴影分辨率/4× MSAA/清晰度缩放/粒子密度）、蓝/红 180° 相机切换、精确射线-地面相交 `screenToWorld`、1×1 部署网格 + EMP 范围内敌方红圈脉冲高亮 + `<16ms` 乐观落点光环、单位阵亡消散与破塔碎片爆炸、2D 投影血条/CR 1 秒部署倒计时圆盘/`Zzz`/减速与地刺标签/飘字叠层、3D 沙盒轨道视角 |
+| `Sources/QuadRoyaleMac/ArenaSceneView.swift` | Metal `SCNView` 视口、9:16 竖屏 3D 校园镜头精调（边缘贴合无空蓝带、敌方主塔与双底角可部署区清晰避让顶/底栏）、玩家自主画质热切换（阴影分辨率/4× MSAA/清晰度缩放/粒子密度）、蓝/红 180° 相机切换、精确射线-地面相交 `screenToWorld`、1×1 部署网格 + EMP 范围内敌方红圈脉冲高亮 + `<16ms` 乐观落点光环、单位阵亡消散与破塔碎片爆炸、2D 投影血条/CR 1 秒部署倒计时圆盘/`Zzz`/减速与地刺标签/飘字叠层、3D 沙盒轨道视角 |
 | `Sources/QuadRoyaleMac/AudioEngine.swift` | `AVFoundation`（`AVAudioEngine` + `AVAudioPlayerNode` 纯代码 PCM 合成开机铜管/铃音旋律、战斗音效与 10..1 倒计时滴答音 + `AVAudioPlayer` 播放 `public/audio/intro/bark.mp3`、`bgm/*.mp3` 平滑淡入与塔炮音效，缺失文件优雅回退，干净静音） |
-| `Sources/QuadRoyaleMac/SplashAndReplayViews.swift` | 1:1 完整两阶段开屏动画 `SplashOverlayView`（零跳过按钮、阶段一蓝金光晕「野狗战争」与开机音、阶段二 `loading-splash.jpg` 全屏裁切与 14-GLB 真实进度条）、3D 战报回放控制条 `ReplayControlBarView`（暂停/继续/重播、`1×/2×/4×` 倍速、进度条、蓝红视角翻转、退出回放）与大厅弹窗式画质面板 `GraphicsSettingsModalView` |
-| `Sources/QuadRoyaleMac/LobbyViews.swift` | AppKit 大厅（顶栏真实战绩胶囊、在线绿灯、服务器地址、`▶ 重播开机`、`⚙ 画质` 弹窗入口与静音按钮；4 主页签与 Web/Win 严格对齐：`⚔️ 对战`、`🃏 卡组`、`📖 图鉴`、`📜 战报` 含每局「▶ 观看 3D 回放」按钮） |
-| `Sources/QuadRoyaleMac/BattleHUDViews.swift` | 战斗顶栏 HUD（兼容 3D 回放模式）、圣水条与 4 张带实时圣水灌注进度幕布 + 满费弹跳的手牌、下一张预览、拖拽幽灵卡、CR 飞向记分牌皇冠动画、最后 10..1 大号脉冲倒计时、加时金色脉冲边框、战场居中红色闪烁断线 Wi-Fi 指示器、等待/结算弹窗、顶层 Toast |
-| `Sources/QuadRoyaleMac/MainWindowController.swift` | 主窗口（标题统一为 `野狗战争 · Quad Royale`）、开机异步预热与两阶段仪式编排、真 3D 战报回放流状态机、快捷键（`1-4` 选卡、`Space` 回放暂停、`ESC` 取消/退回放、`M` 静音）、画质热切换与战绩持久化串联、60Hz `@MainActor` 渲染驱动 |
+| `Sources/QuadRoyaleMac/SplashAndReplayViews.swift` | 竖屏适配两阶段开屏动画 `SplashOverlayView`（零跳过按钮、阶段一蓝金光晕「野狗战争」与开机音、阶段二 `loading-splash.jpg` 竖屏居中 aspect-fill 裁切与 14-GLB 真实进度条 + 多行战术贴士）、竖屏紧凑 3D 战报回放控制条 `ReplayControlBarView`（进度条、暂停/继续/重播、`1×/2×/4×` 倍速、蓝红视角翻转、退出回放）与竖屏可滚动画质设置弹窗 `GraphicsSettingsModalView` |
+| `Sources/QuadRoyaleMac/LobbyViews.swift` | 竖屏 AppKit 大厅（两行紧凑顶栏：真实战绩胶囊、`▶ 重播`、`⚙ 画质`、静音、在线状态与服务器地址；**底部固定 4 主页签**：`⚔️ 对战` / `🃏 卡组` / `📖 图鉴` / `📜 战报`；对战页含人机/难度/无限圣水、快速匹配与 4 位好友房、`4×2` 出战卡组网格；卡组页顶部 `4×2` 当前卡组 + `4列` 全部 10 卡池 + 底部固定卡牌检视器；战报页支持「▶ 3D 回放」） |
+| `Sources/QuadRoyaleMac/BattleHUDViews.swift` | 竖屏紧凑战斗顶栏 HUD（左控/中皇冠/右时钟与阶段胶囊，兼容 3D 回放模式）、全宽竖屏底栏（顶部圣水条 + 紧凑下一张预览，底部 4 张带实时圣水灌注幕布 + 满费弹跳的手牌）、拖拽幽灵卡、CR 飞向记分牌皇冠动画、最后 10..1 大号脉冲倒计时、加时金色脉冲边框、战场居中红色闪烁断线 Wi-Fi 指示器、竖屏响应式等待/结算弹窗、顶层 Toast |
+| `Sources/QuadRoyaleMac/MainWindowController.swift` | 9:16 竖屏主窗口（默认 `500×880`、`contentMinSize 420×700`，小屏按比例限高，标题统一为 `野狗战争 · Quad Royale`）、开机异步预热与两阶段仪式编排、真 3D 战报回放流状态机、快捷键（`1-4` 选卡、`Space` 回放暂停、`ESC` 取消/退回放、`M` 静音）、画质热切换与战绩持久化串联、60Hz `@MainActor` 渲染驱动 |
 | `Sources/QuadRoyaleMac/main.swift` | 纯 AppKit `NSApplication` 入口与标准 macOS 菜单栏 |
 
 ## 快捷键与操作
