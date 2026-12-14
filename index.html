@@ -6,14 +6,7 @@
       name="viewport"
       content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover"
     />
-    <title>校园皇室 · 都市校园实时对战</title>
-    <link rel="preconnect" href="https://fonts.googleapis.com" />
-    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
-    <link
-      href="https://fonts.googleapis.com/css2?family=Noto+Sans+SC:wght@400;500;700;900&family=ZCOOL+KuaiLe&display=swap"
-      rel="stylesheet"
-    />
-    <link rel="stylesheet" href="/client/styles.css" />
+    <title>野狗战争 · Quad Royale</title>
   </head>
   <body>
     <svg class="svg-defs-hidden" aria-hidden="true">
@@ -63,14 +56,33 @@
           <canvas id="arena-canvas"></canvas>
           <canvas id="hud-canvas"></canvas>
 
+          <div id="overtime-frame" class="overtime-frame hidden" aria-hidden="true"></div>
+          <div id="final-countdown" class="final-countdown hidden" aria-hidden="true"></div>
+          <div id="disconnect-wifi" class="disconnect-wifi hidden" role="status" aria-live="polite">
+            <svg class="wifi-ico" viewBox="0 0 28 24" fill="none" aria-hidden="true">
+              <path d="M2.5 8.5C8.8 3.2 19.2 3.2 25.5 8.5" stroke="currentColor" stroke-width="2.4" stroke-linecap="round"/>
+              <path d="M6.5 12.8C10.7 9.2 17.3 9.2 21.5 12.8" stroke="currentColor" stroke-width="2.4" stroke-linecap="round"/>
+              <path d="M10.8 17.1C12.7 15.5 15.3 15.5 17.2 17.1" stroke="currentColor" stroke-width="2.4" stroke-linecap="round"/>
+              <circle cx="14" cy="20.6" r="1.7" fill="currentColor"/>
+              <path d="M4 20 24 4" stroke="#FFE4E6" stroke-width="2.4" stroke-linecap="round"/>
+            </svg>
+            <span id="disconnect-wifi-text">连接中断 · 重连中</span>
+          </div>
+          <div id="crown-flight-layer" class="crown-flight-layer" aria-hidden="true"></div>
+
           <div id="preview-controls" class="preview-controls hidden">
             <button id="btn-preview-fire" class="btn-capsule primary" type="button">演示攻击</button>
             <button id="btn-preview-reset" class="btn-capsule" type="button">重置</button>
             <button id="btn-preview-back" class="btn-capsule" type="button">返回大厅</button>
           </div>
 
-          <div id="event-banner" class="event-banner hidden"></div>
-          <div id="toast" class="toast hidden"></div>
+          <div id="replay-controls" class="replay-controls hidden" aria-label="3D 战报回放控制">
+            <button id="btn-replay-toggle" class="btn-capsule primary" type="button">暂停</button>
+            <button id="btn-replay-speed" class="btn-capsule" type="button">1×</button>
+            <span id="replay-progress" class="replay-progress">00:00 / 00:00</span>
+            <button id="btn-replay-side" class="btn-capsule" type="button">蓝方视角</button>
+            <button id="btn-replay-exit" class="btn-capsule" type="button">退出</button>
+          </div>
         </div>
 
         <footer id="hud-bottom" class="hidden">
@@ -119,7 +131,7 @@
               <div class="player-profile">
                 <div class="player-avatar-wrap">
                   <img src="/art/cards/wild_dog.png" alt="玩家头像" />
-                  <span class="player-level-badge">Lv.8</span>
+                  <span id="player-level-badge" class="player-level-badge">Lv.1</span>
                 </div>
                 <div class="player-meta">
                   <span class="player-name">校园战术家</span>
@@ -137,9 +149,9 @@
                     <path d="M12 14v4M8.5 20.5h7" stroke="#FFE48F" stroke-width="2" stroke-linecap="round"/>
                     <path d="M9.5 6.5h2.5" stroke="#FFF9DF" stroke-width="1.4" stroke-linecap="round"/>
                   </svg>
-                  <span class="trophy-count">1,280</span>
+                  <span id="player-trophy-count" class="trophy-count">0</span>
                 </div>
-                <button id="btn-dev-panel" class="topbar-gear-btn" type="button" title="设置与开发者面板" aria-label="设置与开发者面板">
+                <button id="btn-dev-panel" class="topbar-gear-btn" type="button" title="设置与画质" aria-label="设置与画质">
                   <svg class="ui-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
                     <circle cx="12" cy="12" r="3"/>
                     <path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09a1.65 1.65 0 0 0-1-1.51 1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09a1.65 1.65 0 0 0 1.51-1 1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33h.08a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51h.08a1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82v.08a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1Z"/>
@@ -184,24 +196,34 @@
               </div>
             </div>
 
-            <button id="btn-bot" class="btn-battle-cta" type="button">
-              <span class="btn-cta-clip" aria-hidden="true">
-                <span class="btn-cta-gloss"></span>
-                <span class="btn-cta-shine"></span>
-              </span>
-              <span class="btn-cta-content">
-                <svg class="btn-cta-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.3" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-                  <path d="M14.5 17.5 3 6V3h3l11.5 11.5"/>
-                  <path d="M13 19l6-6"/>
-                  <path d="M16 16l4 4"/>
-                  <path d="M19 21l2-2"/>
-                  <path d="M9.5 17.5 21 6V3h-3L6.5 14.5"/>
-                  <path d="M11 19l-6-6"/>
-                </svg>
-                <span class="btn-cta-title">开始对战</span>
-                <span class="btn-cta-tag">人机</span>
-              </span>
-            </button>
+            <div class="bot-cta-stack">
+              <button id="btn-bot" class="btn-battle-cta" type="button">
+                <span class="btn-cta-clip" aria-hidden="true">
+                  <span class="btn-cta-gloss"></span>
+                  <span class="btn-cta-shine"></span>
+                </span>
+                <span class="btn-cta-content">
+                  <svg class="btn-cta-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.3" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                    <path d="M14.5 17.5 3 6V3h3l11.5 11.5"/>
+                    <path d="M13 19l6-6"/>
+                    <path d="M16 16l4 4"/>
+                    <path d="M19 21l2-2"/>
+                    <path d="M9.5 17.5 21 6V3h-3L6.5 14.5"/>
+                    <path d="M11 19l-6-6"/>
+                  </svg>
+                  <span class="btn-cta-title">开始对战</span>
+                  <span id="bot-cta-tag" class="btn-cta-tag">人机 · 普通</span>
+                </span>
+              </button>
+              <div class="bot-diff-bar" role="radiogroup" aria-label="人机难度">
+                <span class="bot-diff-label">人机难度</span>
+                <div class="bot-diff-group">
+                  <button class="bot-diff-btn" data-bot-diff="easy" type="button" role="radio" aria-checked="false">简单</button>
+                  <button class="bot-diff-btn active" data-bot-diff="normal" type="button" role="radio" aria-checked="true">普通</button>
+                  <button class="bot-diff-btn" data-bot-diff="hard" type="button" role="radio" aria-checked="false">困难</button>
+                </div>
+              </div>
+            </div>
 
             <div class="mode-cards-grid" role="group" aria-label="联机对战模式">
               <button id="btn-quick" class="mode-card mode-card-quick" type="button">
@@ -235,7 +257,17 @@
                   <button id="btn-create-room" class="room-mini-btn create" type="button">创建</button>
                 </div>
                 <div class="room-join-bar">
-                  <input id="room-code-input" type="text" maxlength="6" placeholder="输入房号" aria-label="好友房间号" />
+                  <input
+                    id="room-code-input"
+                    type="text"
+                    maxlength="4"
+                    inputmode="numeric"
+                    pattern="[0-9]*"
+                    autocomplete="off"
+                    enterkeyhint="go"
+                    placeholder="输入房号"
+                    aria-label="好友房间号"
+                  />
                   <button id="btn-join-room" class="room-mini-btn join" type="button">加入</button>
                 </div>
               </div>
@@ -291,6 +323,18 @@
             <div id="encyclopedia-list" class="ency-list"></div>
           </div>
 
+          <div id="tab-replays" class="lobby-panel">
+            <div class="panel-header">
+              <div class="panel-title-group">
+                <h2>对战日志与战报</h2>
+                <span class="panel-sub">服务器确定性战报 · 支持 3D 棋盘 1:1 回放</span>
+              </div>
+              <button id="btn-refresh-replays" class="btn-pill-sm" type="button">刷新</button>
+            </div>
+            <div id="profile-stats-bar" class="profile-stats-bar"></div>
+            <div id="replay-list" class="replay-list"></div>
+          </div>
+
           <nav class="lobby-nav" data-active-index="0" aria-label="主导航">
             <div class="lobby-nav-indicator" aria-hidden="true"></div>
             <button class="lobby-tab active" data-tab="battle" type="button">
@@ -319,6 +363,14 @@
                 <path d="M8.5 7.5h3M8.5 11h4" stroke="#0D3B32" stroke-width="1.7" stroke-linecap="round"/>
               </svg>
               <span>图鉴</span>
+            </button>
+            <button class="lobby-tab" data-tab="replays" type="button">
+              <svg class="nav-ico" viewBox="0 0 24 24" aria-hidden="true">
+                <rect x="3" y="4.5" width="18" height="15" rx="3" fill="#3B6CFF" stroke="#D8E6FF" stroke-width="1.4"/>
+                <polygon points="10 8.8 16.2 12 10 15.2 10 8.8" fill="#FFC83D" stroke="#7A3800" stroke-width="1.1" stroke-linejoin="round"/>
+                <path d="M6.5 4.5v15M17.5 4.5v15" stroke="rgba(20,27,51,0.45)" stroke-width="1.2"/>
+              </svg>
+              <span>战报</span>
             </button>
           </nav>
         </section>
@@ -357,8 +409,8 @@
           <div class="modal-card dev-modal-card">
             <div class="dev-modal-head">
               <div class="dev-modal-title-group">
-                <span class="dev-badge">DEV</span>
-                <h2 id="dev-panel-title">设置与开发者面板</h2>
+                <h2 id="dev-panel-title">设置与画质</h2>
+                <span id="gfx-custom-badge" class="gfx-custom-badge hidden">自定义</span>
               </div>
               <button id="btn-close-dev-panel" class="dev-close-btn" type="button" aria-label="关闭面板">
                 <svg class="ui-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.3" stroke-linecap="round" aria-hidden="true">
@@ -368,47 +420,128 @@
             </div>
 
             <div class="dev-section">
-              <div class="dev-section-label">调试功能</div>
+              <div class="dev-section-label">画质预设（默认高画质 100% 原画无损）</div>
+              <div class="gfx-preset-bar" role="radiogroup" aria-label="画质预设">
+                <button class="gfx-seg-btn" data-gfx-preset="ultra" type="button" role="radio" aria-checked="false">极致</button>
+                <button class="gfx-seg-btn active" data-gfx-preset="high" type="button" role="radio" aria-checked="true">高</button>
+                <button class="gfx-seg-btn" data-gfx-preset="medium" type="button" role="radio" aria-checked="false">中</button>
+                <button class="gfx-seg-btn" data-gfx-preset="low" type="button" role="radio" aria-checked="false">低</button>
+              </div>
+
+              <div class="dev-row gfx-row">
+                <div class="dev-row-main">
+                  <span class="dev-row-title">实时阴影</span>
+                </div>
+                <div class="gfx-seg-group" role="radiogroup" aria-label="实时阴影">
+                  <button class="gfx-seg-btn active" data-gfx-shadow="high" type="button">高 2048²</button>
+                  <button class="gfx-seg-btn" data-gfx-shadow="medium" type="button">中 1024²</button>
+                  <button class="gfx-seg-btn" data-gfx-shadow="off" type="button">关</button>
+                </div>
+              </div>
+
+              <div class="dev-row gfx-row">
+                <div class="dev-row-main">
+                  <span class="dev-row-title">渲染清晰度</span>
+                </div>
+                <div class="gfx-seg-group" role="radiogroup" aria-label="渲染清晰度">
+                  <button class="gfx-seg-btn active" data-gfx-dpr="2" type="button">原画 2×</button>
+                  <button class="gfx-seg-btn" data-gfx-dpr="1.5" type="button">均衡 1.5×</button>
+                  <button class="gfx-seg-btn" data-gfx-dpr="1" type="button">流畅 1×</button>
+                </div>
+              </div>
+
+              <div class="dev-row gfx-row">
+                <div class="dev-row-main">
+                  <span class="dev-row-title">粒子密度</span>
+                </div>
+                <div class="gfx-seg-group" role="radiogroup" aria-label="粒子密度">
+                  <button class="gfx-seg-btn active" data-gfx-particles="full" type="button">完整</button>
+                  <button class="gfx-seg-btn" data-gfx-particles="reduced" type="button">精简</button>
+                </div>
+              </div>
+
               <div class="dev-row">
                 <div class="dev-row-main">
-                  <span class="dev-row-title">本地无限圣水</span>
-                  <span class="dev-row-sub">人机练习自由满费出牌</span>
+                  <span class="dev-row-title">界面毛玻璃</span>
+                  <span class="dev-row-sub">关闭后可减轻移动 GPU 合成负担</span>
                 </div>
                 <button
-                  id="btn-infinite-toggle"
-                  class="game-switch"
+                  id="btn-gfx-blur"
+                  class="game-switch on"
                   type="button"
                   role="switch"
-                  aria-checked="false"
-                  aria-label="本地无限圣水"
+                  aria-checked="true"
+                  aria-label="界面毛玻璃"
                 >
                   <span class="game-switch-thumb" aria-hidden="true"></span>
                 </button>
               </div>
 
-              <button id="btn-preview-3d" class="dev-action-btn" type="button">
-                <span class="dev-row-main">
-                  <span class="dev-row-title">3D 沙盘与模型预览</span>
-                  <span class="dev-row-sub">检查全部 3D 兵种、建筑与开火动画</span>
-                </span>
-                <span class="dev-action-pill">进入预览</span>
-              </button>
-            </div>
-
-            <div class="dev-section">
-              <div class="dev-section-label">局域网与连接信息</div>
-              <div class="dev-lan-box">
-                <div class="dev-lan-meta">
-                  <span id="dev-lan-status" class="dev-lan-status">正在检测本地对战服务…</span>
-                  <code id="dev-lan-url" class="dev-lan-url">--</code>
+              <div class="dev-row">
+                <div class="dev-row-main">
+                  <span class="dev-row-title">抗锯齿 (MSAA)</span>
+                  <span id="gfx-aa-hint" class="dev-row-sub">平滑 3D 边缘，修改后刷新页面生效</span>
                 </div>
-                <button id="btn-copy-lan" class="dev-copy-btn" type="button">复制</button>
+                <button
+                  id="btn-gfx-aa"
+                  class="game-switch on"
+                  type="button"
+                  role="switch"
+                  aria-checked="true"
+                  aria-label="抗锯齿"
+                >
+                  <span class="game-switch-thumb" aria-hidden="true"></span>
+                </button>
               </div>
             </div>
 
-            <p class="dev-hint">提示：点击右上角齿轮或长按主标题可随时打开此面板</p>
+            <details id="dev-advanced-details" class="dev-details">
+              <summary class="dev-details-summary">
+                <span class="dev-badge">DEV</span>
+                <span>开发者调试与局域网信息</span>
+              </summary>
+              <div class="dev-details-body">
+                <div class="dev-row">
+                  <div class="dev-row-main">
+                    <span class="dev-row-title">本地无限圣水</span>
+                    <span class="dev-row-sub">人机练习自由满费出牌</span>
+                  </div>
+                  <button
+                    id="btn-infinite-toggle"
+                    class="game-switch"
+                    type="button"
+                    role="switch"
+                    aria-checked="false"
+                    aria-label="本地无限圣水"
+                  >
+                    <span class="game-switch-thumb" aria-hidden="true"></span>
+                  </button>
+                </div>
+
+                <button id="btn-preview-3d" class="dev-action-btn" type="button">
+                  <span class="dev-row-main">
+                    <span class="dev-row-title">3D 沙盘与模型预览</span>
+                    <span class="dev-row-sub">检查全部 3D 兵种、建筑与开火动画</span>
+                  </span>
+                  <span class="dev-action-pill">进入预览</span>
+                </button>
+
+                <div class="dev-lan-box">
+                  <div class="dev-lan-meta">
+                    <span id="dev-lan-status" class="dev-lan-status">正在检测本地对战服务…</span>
+                    <code id="dev-lan-url" class="dev-lan-url">--</code>
+                  </div>
+                  <button id="btn-copy-lan" class="dev-copy-btn" type="button">复制</button>
+                </div>
+              </div>
+            </details>
+
+            <p class="dev-hint">提示：点击右上角齿轮随时调整画质，长按主标题快速展开调试区</p>
           </div>
         </section>
+
+        <div id="event-banner" class="event-banner hidden" role="status" aria-live="polite"></div>
+        <div id="toast" class="toast hidden" role="status" aria-live="polite"></div>
 
         <section id="splash-overlay" class="overlay splash-overlay" aria-label="开机动画">
           <div id="splash-gate" class="splash-gate hidden" role="button" tabindex="0" aria-label="点击启动并播放开机音效">
@@ -480,7 +613,7 @@
             </div>
             <div class="splash-progress-wrap">
               <div class="splash-progress-head">
-                <span class="splash-progress-label">正在载入竞技场</span>
+                <span id="splash-progress-label" class="splash-progress-label">正在载入竞技场</span>
                 <span id="splash-progress-pct" class="splash-progress-pct">0%</span>
               </div>
               <div class="splash-progress-track">

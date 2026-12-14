@@ -509,3 +509,35 @@ export function createContactShadow(
   mesh.receiveShadow = false;
   return mesh;
 }
+
+export function disposeProceduralTextureCaches(): void {
+  const disposePair = (pair: TexturePair | null): null => {
+    if (pair) {
+      pair.map.dispose();
+      pair.bumpMap.dispose();
+    }
+    return null;
+  };
+  grassCache = disposePair(grassCache);
+  cobbleCache = disposePair(cobbleCache);
+  woodBridgeCache = disposePair(woodBridgeCache);
+  waterCache = disposePair(waterCache);
+  trackCache = disposePair(trackCache);
+
+  if (matteBumpCache) {
+    matteBumpCache.dispose();
+    matteBumpCache = null;
+  }
+  if (contactShadowCache) {
+    contactShadowCache.dispose();
+    contactShadowCache = null;
+  }
+  for (const geo of shadowGeoCache.values()) {
+    geo.dispose();
+  }
+  for (const mat of shadowMatCache.values()) {
+    mat.dispose();
+  }
+  shadowGeoCache.clear();
+  shadowMatCache.clear();
+}

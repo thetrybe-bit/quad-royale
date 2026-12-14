@@ -1,5 +1,7 @@
 export type Side = 0 | 1;
 
+export type BotDifficulty = 'easy' | 'normal' | 'hard';
+
 export type CardId =
   | 'wild_dog'
   | 'disco_zombie'
@@ -225,24 +227,166 @@ export interface GameStateSnapshot {
   vfx: VfxEvent[];
 }
 
+// ---------- Protocol v2 Compact Wire & Delta Types ----------
+
+export interface WireTowerSnapshot {
+  id: string;
+  owner: Side;
+  role: TowerRole;
+  x: number;
+  y: number;
+  hp: number;
+  awake?: boolean;
+  destroyed?: boolean;
+  attackAnim?: number;
+  targetX?: number;
+  targetY?: number;
+  // Static fields omitted when protocol.omitStaticFields === true
+  name?: string;
+  maxHp?: number;
+  radius?: number;
+  range?: number;
+}
+
+export interface WireUnitSnapshot {
+  id: string;
+  owner: Side;
+  kind: UnitKind;
+  x: number;
+  y: number;
+  hp: number;
+  facing: number;
+  charging?: boolean;
+  chargeProgress?: number;
+  attackAnim?: number;
+  bitePhase?: number;
+  dancePhase?: number;
+  slowTimer?: number;
+  stunTimer?: number;
+  deployTimer?: number;
+  summonTimer?: number;
+  // Static fields omitted when protocol.omitStaticFields === true
+  name?: string;
+  layer?: LayerType;
+  maxHp?: number;
+  radius?: number;
+  maxDeployTime?: number;
+  tags?: CardTag[];
+  detectRadius?: number;
+}
+
+export interface WireTrapSnapshot {
+  id: string;
+  owner: Side;
+  cardId?: 'hidden_spikes';
+  x: number;
+  y: number;
+  charges: number;
+  lifeTimer: number;
+  revealed?: boolean;
+  armTimer?: number;
+  triggeredFlash?: number;
+  // Static fields omitted when protocol.omitStaticFields === true
+  maxCharges?: number;
+  maxLife?: number;
+  triggerRadius?: number;
+  damageRadius?: number;
+}
+
+export interface WireProjectileSnapshot {
+  id: string;
+  owner: Side;
+  style: 'arrow' | 'soccer' | 'tower_shot' | 'emp_bolt' | 'emp_pulse';
+  x: number;
+  y: number;
+  targetX: number;
+  targetY: number;
+  progress: number;
+  radius?: number;
+}
+
+export interface WireGameStateSnapshot {
+  tick: number;
+  timeRemaining: number;
+  elapsed: number;
+  phase: MatchPhase;
+  doubleElixir: boolean;
+  infiniteElixir?: boolean;
+  mySide: Side;
+  elixir: number;
+  maxElixir?: number;
+  hand: CardId[];
+  nextCard: CardId;
+  crowns: [number, number];
+  winner: Side | 'draw' | null;
+  winReason?: string;
+  towers: WireTowerSnapshot[];
+  units: WireUnitSnapshot[];
+  traps: WireTrapSnapshot[];
+  projectiles: WireProjectileSnapshot[];
+  vfx: VfxEvent[];
+  oneShotVfx?: boolean;
+}
+
+export interface GameStateDelta {
+  baseTick: number;
+  tick: number;
+  elapsed: number;
+  timeRemaining: number;
+  phase?: MatchPhase;
+  doubleElixir?: boolean;
+  infiniteElixir?: boolean;
+  elixir?: number;
+  hand?: CardId[];
+  nextCard?: CardId;
+  crowns?: [number, number];
+  winner?: Side | 'draw' | null;
+  winReason?: string;
+  towers?: WireTowerSnapshot[];
+  units?: WireUnitSnapshot[];
+  removedUnitIds?: string[];
+  traps?: WireTrapSnapshot[];
+  removedTrapIds?: string[];
+  projectiles?: WireProjectileSnapshot[];
+  removedProjectileIds?: string[];
+  vfx?: VfxEvent[];
+  vfxReplace?: boolean;
+}
+
+export type ReplaySpeed = 1 | 2 | 4;
+
 export type ClientMessage =
-  | { type: 'HELLO'; sessionId: string }
-  | { type: 'START_BOT'; deck?: CardId[]; infiniteElixir?: boolean }
+  | { type: 'HELLO'; sessionId: string; resumeToken?: string }
+  | { type: 'START_BOT'; deck?: CardId[]; infiniteElixir?: boolean; difficulty?: BotDifficulty }
   | { type: 'SET_INFINITE_ELIXIR'; enabled: boolean }
   | { type: 'QUICK_MATCH'; deck?: CardId[] }
   | { type: 'CREATE_ROOM'; deck?: CardId[] }
   | { type: 'JOIN_ROOM'; roomCode: string; deck?: CardId[] }
   | { type: 'CANCEL_MATCH' }
   | { type: 'PLAY_CARD'; slotIndex: number; x: number; y: number }
-  | { type: 'LEAVE_ROOM' };
+  | { type: 'LEAVE_ROOM' }
+  | { type: 'START_REPLAY'; replayId: string; viewSide?: Side }
+  | { type: 'REPLAY_CONTROL'; paused?: boolean; speed?: ReplaySpeed; viewSide?: Side }
+  | { type: 'STOP_REPLAY' };
 
 export type ServerMessage =
-  | { type: 'SESSION_READY'; sessionId: string; resumed: boolean }
+  | { type: 'SESSION_READY'; sessionId: string; resumed: boolean; resumeToken?: string }
   | { type: 'OPPONENT_STATUS'; connected: boolean; graceSeconds?: number }
   | { type: 'ROOM_CREATED'; roomCode: string }
   | { type: 'MATCH_WAITING'; mode: 'quick' | 'room'; roomCode?: string }
   | { type: 'MATCH_STARTED'; mySide: Side; mode: 'bot' | 'pvp'; roomCode?: string; resumed?: boolean }
-  | { type: 'STATE_SNAPSHOT'; snapshot: GameStateSnapshot }
+  | { type: 'STATE_SNAPSHOT'; snapshot: WireGameStateSnapshot | GameStateSnapshot }
+  | { type: 'STATE_DELTA'; delta: GameStateDelta }
+  | {
+      type: 'REPLAY_STATE';
+      replayId: string;
+      tick: number;
+      totalTicks: number;
+      speed: ReplaySpeed;
+      paused: boolean;
+      viewSide: Side;
+      ended: boolean;
+    }
   | { type: 'PLAY_REJECTED'; reason: string }
   | { type: 'MATCH_ENDED'; winner: Side | 'draw'; crowns: [number, number]; reason: string }
   | { type: 'ERROR'; message: string };

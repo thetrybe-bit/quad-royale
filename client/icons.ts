@@ -89,5 +89,6 @@ const ICON_PATHS: Record<IconName, string> = {
 
 export function svgIcon(name: IconName, className = 'ui-ico'): string {
   const body = ICON_PATHS[name] ?? '';
-  return `<svg class="${className}" viewBox="0 0 24 24" aria-hidden="true">${body}</svg>`;
+  const safeClass = className.replace(/[^a-zA-Z0-9_\-\s]/g, '');
+  return `<svg class="${safeClass}" viewBox="0 0 24 24" aria-hidden="true">${body}</svg>`;
 }

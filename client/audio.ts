@@ -102,11 +102,10 @@ function mergeSfxTrack(base: SfxConfig | undefined, raw?: Partial<SfxConfig> | n
       ? [...base.src]
       : base.src
     : '';
-  if (typeof raw.src === 'string' && raw.src.trim()) {
+  if (typeof raw.src === 'string') {
     mergedSrc = raw.src.trim();
   } else if (Array.isArray(raw.src)) {
-    const valid = normalizeSrcList(raw.src);
-    if (valid.length > 0) mergedSrc = valid;
+    mergedSrc = normalizeSrcList(raw.src);
   }
   if (!mergedSrc || (Array.isArray(mergedSrc) && mergedSrc.length === 0)) {
     return null;
@@ -140,7 +139,11 @@ function mergeSfxMap(raw?: Record<string, Partial<SfxConfig>> | null): Record<st
   if (raw && typeof raw === 'object') {
     for (const [k, item] of Object.entries(raw)) {
       const merged = mergeSfxTrack(out[k], item);
-      if (merged) out[k] = merged;
+      if (merged) {
+        out[k] = merged;
+      } else if (item && typeof item === 'object' && 'src' in item) {
+        delete out[k];
+      }
     }
   }
   return out;
@@ -173,11 +176,10 @@ function mergeBgmTrack(
     };
   }
   let mergedSrc: string | string[] = Array.isArray(base.src) ? [...base.src] : base.src;
-  if (typeof raw.src === 'string' && raw.src.trim()) {
+  if (typeof raw.src === 'string') {
     mergedSrc = raw.src.trim();
   } else if (Array.isArray(raw.src)) {
-    const valid = normalizeSrcList(raw.src);
-    if (valid.length > 0) mergedSrc = valid;
+    mergedSrc = normalizeSrcList(raw.src);
   }
   return {
     src: mergedSrc,
@@ -192,7 +194,7 @@ function mergeTrack(
 ): IntroTrackConfig {
   if (!raw || typeof raw !== 'object') return { ...base };
   return {
-    src: typeof raw.src === 'string' && raw.src.trim() ? raw.src : base.src,
+    src: typeof raw.src === 'string' ? raw.src.trim() : base.src,
     volume: typeof raw.volume === 'number' && Number.isFinite(raw.volume) ? raw.volume : base.volume,
     pitchSemitones:
       typeof raw.pitchSemitones === 'number' && Number.isFinite(raw.pitchSemitones)
@@ -223,20 +225,40 @@ interface BgmSlot {
   pauseTimer: ReturnType<typeof setTimeout> | null;
 }
 
+interface AvailabilityEntry {
+  ok: boolean;
+  permanent: boolean;
+  checkedAt: number;
+}
+
+interface BufferCacheEntry {
+  buffer: AudioBuffer | null;
+  permanentMiss: boolean;
+  checkedAt: number;
+}
+
+const TRANSIENT_RETRY_MS = 10_000;
+
 export class SoundEngine {
   private ctx: AudioContext | null = null;
   public muted = false;
   public bgmMuted = false;
 
   private manifest: AudioManifest | null = null;
-  private bufferCache = new Map<string, AudioBuffer | null>();
+  private bufferCache = new Map<string, BufferCacheEntry>();
+  private pendingBufferLoads = new Map<string, Promise<AudioBuffer | null>>();
   private activeIntroNodes: AudioNode[] = [];
   private activeIntroTimers: ReturnType<typeof setTimeout>[] = [];
+  private introCleanupTimer: ReturnType<typeof setTimeout> | null = null;
+  private introSeq = 0;
+  private endJingleTimer: ReturnType<typeof setTimeout> | null = null;
   private noiseBuffer: AudioBuffer | null = null;
   private barkShaperCurve: Float32Array<ArrayBuffer> | null = null;
 
-  private bgmAvailability = new Map<string, boolean>();
+  private bgmAvailability = new Map<string, AvailabilityEntry>();
+  private pendingAvailabilityChecks = new Map<string, Promise<boolean>>();
   private bgmSlots = new Map<string, BgmSlot>();
+  private bgmRequestSeq = 0;
   private activeBgmTrack: BgmTrackId | null = null;
   private activeBgmSrc: string | null = null;
   private desiredBgmTrack: BgmTrackId | null = null;
@@ -244,8 +266,113 @@ export class SoundEngine {
   private lastPickedBgmSrc = new Map<BgmTrackId, string>();
   private sfxLastPlayed = new Map<string, number>();
   private sfxPreloaded = false;
+  private pausedByVisibility = false;
+  private disposed = false;
+
+  constructor() {
+    if (typeof document !== 'undefined') {
+      document.addEventListener('visibilitychange', this.onVisibilityChange);
+      document.addEventListener('click', this.onGestureResume, { passive: true });
+      document.addEventListener('touchend', this.onGestureResume, { passive: true });
+      document.addEventListener('keydown', this.onGestureResume, { passive: true });
+    }
+  }
+
+  private readonly onVisibilityChange = (): void => {
+    if (this.disposed) return;
+    if (document.hidden) {
+      if (this.activeBgmSrc) {
+        this.pausedByVisibility = true;
+        this.bgmRequestSeq++;
+        this.fadeOutActiveBgm(120);
+      }
+      if (this.ctx && this.ctx.state === 'running') {
+        void this.ctx.suspend().catch(() => {});
+      }
+    } else {
+      if (!this.muted && this.ctx && this.ctx.state === 'suspended') {
+        void this.ctx.resume().catch(() => {});
+      }
+      if (this.pausedByVisibility) {
+        this.pausedByVisibility = false;
+        if (!this.muted && !this.bgmMuted && this.desiredBgmTrack) {
+          void this.playBgm(this.desiredBgmTrack, { fadeInMs: 320, resumeCurrent: true });
+        }
+      }
+    }
+  };
+
+  private readonly onGestureResume = (): void => {
+    if (this.disposed || this.muted || (typeof document !== 'undefined' && document.hidden)) return;
+    if (this.ctx && this.ctx.state === 'suspended') {
+      void this.ctx.resume().then(() => {
+        if (
+          !this.disposed &&
+          !this.muted &&
+          !this.bgmMuted &&
+          this.desiredBgmTrack &&
+          !this.activeBgmSrc
+        ) {
+          void this.playBgm(this.desiredBgmTrack, { fadeInMs: 420, resumeCurrent: true });
+        }
+      }).catch(() => {});
+    } else if (!this.bgmMuted && this.desiredBgmTrack && !this.activeBgmSrc && this.isAudioUnlocked()) {
+      void this.playBgm(this.desiredBgmTrack, { fadeInMs: 420, resumeCurrent: true });
+    }
+  };
+
+  public dispose(): void {
+    if (this.disposed) return;
+    this.disposed = true;
+    this.bgmRequestSeq++;
+    this.stopSplashIntro();
+    if (this.endJingleTimer) {
+      clearTimeout(this.endJingleTimer);
+      this.endJingleTimer = null;
+    }
+    if (typeof document !== 'undefined') {
+      document.removeEventListener('visibilitychange', this.onVisibilityChange);
+      document.removeEventListener('click', this.onGestureResume);
+      document.removeEventListener('touchend', this.onGestureResume);
+      document.removeEventListener('keydown', this.onGestureResume);
+    }
+    for (const slot of this.bgmSlots.values()) {
+      if (slot.pauseTimer) {
+        clearTimeout(slot.pauseTimer);
+        slot.pauseTimer = null;
+      }
+      try {
+        slot.audio.pause();
+        slot.audio.removeAttribute('src');
+        slot.audio.load();
+      } catch {
+        // Ignore media teardown errors
+      }
+      try {
+        slot.source.disconnect();
+        slot.gain.disconnect();
+      } catch {
+        // Ignore already disconnected nodes
+      }
+    }
+    this.bgmSlots.clear();
+    this.bufferCache.clear();
+    this.pendingBufferLoads.clear();
+    this.bgmAvailability.clear();
+    this.pendingAvailabilityChecks.clear();
+    this.activeBgmTrack = null;
+    this.activeBgmSrc = null;
+    this.desiredBgmTrack = null;
+    this.desiredBgmSrc = null;
+    if (this.ctx) {
+      const ctxToClose = this.ctx;
+      this.ctx = null;
+      void ctxToClose.close().catch(() => {});
+    }
+  }
 
   private getOrCreateCtx(): AudioContext | null {
+    if (this.disposed) return null;
     if (!this.ctx && typeof window !== 'undefined') {
       const AudioCtx =
         window.AudioContext ||
@@ -258,7 +385,7 @@ export class SoundEngine {
   }
 
   private ensureCtx(): AudioContext | null {
-    if (this.muted) return null;
+    if (this.disposed || this.muted) return null;
     const ctx = this.getOrCreateCtx();
     if (ctx && ctx.state === 'suspended') {
       void ctx.resume().catch(() => {});
@@ -266,18 +393,22 @@ export class SoundEngine {
     return ctx;
   }
 
-  public async unlockAudio(): Promise<boolean> {
-    if (this.muted) return false;
+  public async unlockAudio(timeoutMs = 150): Promise<boolean> {
+    if (this.disposed || this.muted) return false;
     const ctx = this.getOrCreateCtx();
     if (!ctx) return false;
+    if (ctx.state === 'running') return true;
     if (ctx.state === 'suspended') {
       try {
-        await ctx.resume();
+        await Promise.race([
+          ctx.resume(),
+          new Promise<void>((resolve) => setTimeout(resolve, Math.max(20, timeoutMs)))
+        ]);
       } catch {
         return false;
       }
     }
-    return ctx.state === 'running';
+    return this.isAudioUnlocked();
   }
 
   public isAudioUnlocked(): boolean {
@@ -334,8 +465,7 @@ export class SoundEngine {
   }
 
   public async preloadSfx(forceReload = false): Promise<void> {
-    if (this.sfxPreloaded && !forceReload) return;
-    this.sfxPreloaded = true;
+    if (this.disposed || (this.sfxPreloaded && !forceReload)) return;
     const manifest = await this.loadManifest(forceReload);
     const urls = new Set<string>();
     for (const cfg of Object.values(manifest.sfx)) {
@@ -344,6 +474,13 @@ export class SoundEngine {
       }
     }
     await Promise.all(Array.from(urls).map((u) => this.loadAudioBuffer(u, forceReload)));
+    const hasTransientFailure = Array.from(urls).some((u) => {
+      const entry = this.bufferCache.get(u);
+      return !entry || (!entry.buffer && !entry.permanentMiss);
+    });
+    if (!hasTransientFailure) {
+      this.sfxPreloaded = true;
+    }
   }
 
   public playSfx(
@@ -355,8 +492,8 @@ export class SoundEngine {
       fallback?: () => void;
     }
   ): void {
-    if (this.muted) return;
-    const cfg = this.manifest?.sfx[id] ?? DEFAULT_MANIFEST.sfx[id];
+    if (this.disposed || this.muted) return;
+    const cfg = this.manifest ? this.manifest.sfx[id] : DEFAULT_MANIFEST.sfx[id];
     if (!cfg) {
       opts?.fallback?.();
       return;
@@ -375,17 +512,22 @@ export class SoundEngine {
     }
 
     const chosen = candidates[Math.floor(Math.random() * candidates.length)];
-    if (!this.bufferCache.has(chosen)) {
+    const cached = this.bufferCache.get(chosen);
+    if (!cached) {
       void this.loadAudioBuffer(chosen);
       opts?.fallback?.();
       return;
     }
 
-    const buffer = this.bufferCache.get(chosen);
-    if (!buffer) {
+    if (!cached.buffer) {
+      if (!cached.permanentMiss && Date.now() - cached.checkedAt >= TRANSIENT_RETRY_MS) {
+        void this.loadAudioBuffer(chosen, false);
+      }
       opts?.fallback?.();
       return;
     }
+
+    const buffer = cached.buffer;
 
     const ctx = this.ensureCtx();
     if (!ctx) return;
@@ -514,19 +656,37 @@ export class SoundEngine {
   }
 
   private async checkAudioAvailable(src: string): Promise<boolean> {
-    if (this.bgmAvailability.has(src)) {
-      return this.bgmAvailability.get(src) ?? false;
+    const trimmed = src.trim();
+    if (!trimmed) return false;
+
+    const cached = this.bgmAvailability.get(trimmed);
+    if (cached) {
+      if (cached.ok || cached.permanent) return cached.ok;
+      if (Date.now() - cached.checkedAt < TRANSIENT_RETRY_MS) return false;
     }
-    try {
-      const res = await fetch(src, { method: 'HEAD' });
-      const ct = (res.headers.get('content-type') ?? '').toLowerCase();
-      const ok = res.ok && !ct.includes('text/html');
-      this.bgmAvailability.set(src, ok);
-      return ok;
-    } catch {
-      this.bgmAvailability.set(src, false);
-      return false;
-    }
+
+    const inflight = this.pendingAvailabilityChecks.get(trimmed);
+    if (inflight) return inflight;
+
+    const req = (async (): Promise<boolean> => {
+      try {
+        const res = await fetch(trimmed, { method: 'HEAD' });
+        const ct = (res.headers.get('content-type') ?? '').toLowerCase();
+        const isHtmlFallback = ct.includes('text/html');
+        const ok = res.ok && !isHtmlFallback;
+        const permanent = ok || res.status === 404 || res.status === 410 || isHtmlFallback;
+        this.bgmAvailability.set(trimmed, { ok, permanent, checkedAt: Date.now() });
+        return ok;
+      } catch {
+        this.bgmAvailability.set(trimmed, { ok: false, permanent: false, checkedAt: Date.now() });
+        return false;
+      } finally {
+        this.pendingAvailabilityChecks.delete(trimmed);
+      }
+    })();
+
+    this.pendingAvailabilityChecks.set(trimmed, req);
+    return req;
   }
 
   private getLastPickedBgmSrc(track: BgmTrackId): string | null {
@@ -589,20 +749,13 @@ export class SoundEngine {
     return slot;
   }
 
-  private fadeOutActiveBgm(fadeOutMs: number): void {
-    const prevSrc = this.activeBgmSrc;
-    this.activeBgmTrack = null;
-    this.activeBgmSrc = null;
-    if (!prevSrc) return;
-
-    const slot = this.bgmSlots.get(prevSrc);
-    if (!slot) return;
+  private fadeOutSlot(slot: BgmSlot, fadeOutMs: number): void {
     if (slot.pauseTimer) {
       clearTimeout(slot.pauseTimer);
       slot.pauseTimer = null;
     }
 
-    const ctx = this.getOrCreateCtx();
+    const ctx = this.ctx;
     if (ctx) {
       const now = ctx.currentTime;
       const fadeSec = Math.max(0.02, fadeOutMs / 1000);
@@ -617,6 +770,19 @@ export class SoundEngine {
     }, Math.max(20, fadeOutMs) + 40);
   }
 
+  private fadeOutActiveBgm(fadeOutMs: number, exceptSrc?: string | null): void {
+    if (!exceptSrc || this.activeBgmSrc !== exceptSrc) {
+      this.activeBgmTrack = null;
+      this.activeBgmSrc = null;
+    }
+    for (const [src, slot] of this.bgmSlots.entries()) {
+      if (exceptSrc && src === exceptSrc) continue;
+      if (!slot.audio.paused || slot.gain.gain.value > 0.0005 || slot.pauseTimer) {
+        this.fadeOutSlot(slot, fadeOutMs);
+      }
+    }
+  }
+
   public async playBgm(
     track: BgmTrackId,
     opts?: {
@@ -627,12 +793,27 @@ export class SoundEngine {
       resumeCurrent?: boolean;
     }
   ): Promise<boolean> {
+    if (this.disposed) return false;
+    const seq = ++this.bgmRequestSeq;
+
     const manifest = await this.loadManifest();
+    if (this.disposed || seq !== this.bgmRequestSeq) return false;
+
     const cfg = manifest.bgm[track];
     const candidates = normalizeSrcList(cfg.src);
+    if (candidates.length === 0) {
+      if (opts?.keepCurrentIfMissing) return false;
+      this.desiredBgmTrack = track;
+      this.desiredBgmSrc = null;
+      this.fadeOutActiveBgm(opts?.fadeOutMs ?? 400);
+      return false;
+    }
+
     const checks = await Promise.all(
       candidates.map(async (src) => ((await this.checkAudioAvailable(src)) ? src : null))
     );
+    if (this.disposed || seq !== this.bgmRequestSeq) return false;
+
     const available = checks.filter((s): s is string => s !== null);
 
     if (available.length === 0) {
@@ -664,14 +845,17 @@ export class SoundEngine {
 
     this.desiredBgmTrack = track;
     this.desiredBgmSrc = targetSrc;
-    if (this.muted || this.bgmMuted) {
-      if (this.activeBgmSrc && this.activeBgmSrc !== targetSrc) {
-        this.fadeOutActiveBgm(opts?.fadeOutMs ?? 200);
+    if (this.muted || this.bgmMuted || (typeof document !== 'undefined' && document.hidden)) {
+      if (typeof document !== 'undefined' && document.hidden && !this.muted && !this.bgmMuted) {
+        this.pausedByVisibility = true;
       }
+      this.fadeOutActiveBgm(opts?.fadeOutMs ?? 200);
       return true;
     }
 
     await this.unlockAudio();
+    if (this.disposed || seq !== this.bgmRequestSeq || this.muted || this.bgmMuted) return false;
+
     const ctx = this.ensureCtx();
     if (!ctx) return false;
 
@@ -684,16 +868,15 @@ export class SoundEngine {
     const now = ctx.currentTime;
     const fadeInSec = Math.max(0.04, (opts?.fadeInMs ?? 700) / 1000);
 
+    // Ensure no other orphaned BGM slot remains playing
+    this.fadeOutActiveBgm(opts?.fadeOutMs ?? 450, targetSrc);
+
     if (this.activeBgmSrc === targetSrc && !slot.audio.paused && !opts?.restart) {
       slot.gain.gain.cancelScheduledValues(now);
       slot.gain.gain.setValueAtTime(slot.gain.gain.value, now);
       slot.gain.gain.linearRampToValueAtTime(cfg.volume, now + fadeInSec);
       this.activeBgmTrack = track;
       return true;
-    }
-
-    if (this.activeBgmSrc && this.activeBgmSrc !== targetSrc) {
-      this.fadeOutActiveBgm(opts?.fadeOutMs ?? 450);
     }
 
     if (!cfg.loop || opts?.restart || slot.audio.paused) {
@@ -711,6 +894,22 @@ export class SoundEngine {
       return false;
     }
 
+    if (
+      this.disposed ||
+      seq !== this.bgmRequestSeq ||
+      this.muted ||
+      this.bgmMuted ||
+      (typeof document !== 'undefined' && document.hidden)
+    ) {
+      slot.audio.pause();
+      if (this.ctx) {
+        const stopT = this.ctx.currentTime;
+        slot.gain.gain.cancelScheduledValues(stopT);
+        slot.gain.gain.setValueAtTime(0, stopT);
+      }
+      return false;
+    }
+
     const t = ctx.currentTime;
     const startVal = wasPaused ? 0.0001 : Math.max(0.0001, slot.gain.gain.value);
     slot.gain.gain.cancelScheduledValues(t);
@@ -723,6 +922,8 @@ export class SoundEngine {
   }
 
   public stopBgm(fadeOutMs = 350, clearDesired = true): void {
+    this.bgmRequestSeq++;
+    this.pausedByVisibility = false;
     if (clearDesired) {
       this.desiredBgmTrack = null;
       this.desiredBgmSrc = null;
@@ -732,6 +933,13 @@ export class SoundEngine {
 
   public setMuted(muted: boolean): void {
     this.muted = muted;
+    if (muted) {
+      this.stopSplashIntro();
+      if (this.endJingleTimer) {
+        clearTimeout(this.endJingleTimer);
+        this.endJingleTimer = null;
+      }
+    }
     this.syncBgmMuteState();
   }
 
@@ -742,44 +950,83 @@ export class SoundEngine {
 
   private syncBgmMuteState(): void {
     if (this.muted || this.bgmMuted) {
+      this.bgmRequestSeq++;
+      this.pausedByVisibility = false;
       this.fadeOutActiveBgm(160);
-    } else if (this.desiredBgmTrack) {
+    } else if (this.desiredBgmTrack && !(typeof document !== 'undefined' && document.hidden)) {
       void this.playBgm(this.desiredBgmTrack, { fadeInMs: 450, resumeCurrent: true });
     }
   }
 
   private async loadAudioBuffer(src: string, forceReload = false): Promise<AudioBuffer | null> {
+    if (this.disposed) return null;
     const trimmed = src.trim();
     if (!trimmed) {
       return null;
     }
-    if (!forceReload && this.bufferCache.has(trimmed)) {
-      return this.bufferCache.get(trimmed) ?? null;
+    if (!forceReload) {
+      const cached = this.bufferCache.get(trimmed);
+      if (cached) {
+        if (cached.buffer || cached.permanentMiss) {
+          return cached.buffer;
+        }
+        if (Date.now() - cached.checkedAt < TRANSIENT_RETRY_MS) {
+          return null;
+        }
+      }
+      const inflight = this.pendingBufferLoads.get(trimmed);
+      if (inflight) return inflight;
     }
+
     const ctx = this.getOrCreateCtx();
     if (!ctx) return null;
 
-    try {
-      const res = await fetch(trimmed, {
-        cache: forceReload ? 'no-store' : 'default'
-      });
-      const contentType = (res.headers.get('content-type') ?? '').toLowerCase();
-      if (!res.ok || contentType.includes('text/html')) {
-        this.bufferCache.set(trimmed, null);
+    const req = (async (): Promise<AudioBuffer | null> => {
+      try {
+        const res = await fetch(trimmed, {
+          cache: forceReload ? 'no-store' : 'default'
+        });
+        const contentType = (res.headers.get('content-type') ?? '').toLowerCase();
+        const isHtmlFallback = contentType.includes('text/html');
+        if (!res.ok || isHtmlFallback) {
+          const permanentMiss = res.status === 404 || res.status === 410 || isHtmlFallback;
+          this.bufferCache.set(trimmed, {
+            buffer: null,
+            permanentMiss,
+            checkedAt: Date.now()
+          });
+          return null;
+        }
+        const arrayBuf = await res.arrayBuffer();
+        if (arrayBuf.byteLength === 0) {
+          this.bufferCache.set(trimmed, {
+            buffer: null,
+            permanentMiss: true,
+            checkedAt: Date.now()
+          });
+          return null;
+        }
+        const decoded = await ctx.decodeAudioData(arrayBuf.slice(0));
+        this.bufferCache.set(trimmed, {
+          buffer: decoded,
+          permanentMiss: false,
+          checkedAt: Date.now()
+        });
+        return decoded;
+      } catch {
+        this.bufferCache.set(trimmed, {
+          buffer: null,
+          permanentMiss: false,
+          checkedAt: Date.now()
+        });
         return null;
+      } finally {
+        this.pendingBufferLoads.delete(trimmed);
       }
-      const arrayBuf = await res.arrayBuffer();
-      if (arrayBuf.byteLength === 0) {
-        this.bufferCache.set(trimmed, null);
-        return null;
-      }
-      const decoded = await ctx.decodeAudioData(arrayBuf.slice(0));
-      this.bufferCache.set(trimmed, decoded);
-      return decoded;
-    } catch {
-      this.bufferCache.set(trimmed, null);
-      return null;
-    }
+    })();
+
+    this.pendingBufferLoads.set(trimmed, req);
+    return req;
   }
 
   private trackIntroNode(node: AudioNode): void {
@@ -827,6 +1074,11 @@ export class SoundEngine {
   }
 
   public stopSplashIntro(): void {
+    this.introSeq++;
+    if (this.introCleanupTimer) {
+      clearTimeout(this.introCleanupTimer);
+      this.introCleanupTimer = null;
+    }
     for (const timer of this.activeIntroTimers) {
       clearTimeout(timer);
     }
@@ -874,6 +1126,7 @@ export class SoundEngine {
     beatScale: number;
   }> {
     this.stopSplashIntro();
+    const seq = this.introSeq;
 
     const forceReload = Boolean(opts?.forceReload);
     const manifest = await this.loadManifest(forceReload);
@@ -889,17 +1142,41 @@ export class SoundEngine {
 
     const barkDelayMs = Math.max(200, barkCfg.delayMs ?? 2150);
 
+    if (this.disposed || seq !== this.introSeq) {
+      return {
+        barkDelayMs,
+        usedCustomJingle: Boolean(jingleBuf),
+        usedCustomBark: Boolean(barkBuf),
+        stage1CutMs: 2100,
+        totalDurationMs: 3900,
+        beatScale: 1.0
+      };
+    }
+
     if (splashBuf) {
       const totalMs = Math.max(2400, Math.round(splashBuf.duration * 1000));
       const stage1CutMs = Math.min(2400, Math.round(totalMs * 0.48));
       if (!this.muted) {
         await this.unlockAudio();
+        if (this.disposed || seq !== this.introSeq || this.muted) {
+          return {
+            barkDelayMs,
+            usedCustomJingle: true,
+            usedCustomBark: true,
+            stage1CutMs,
+            totalDurationMs: totalMs,
+            beatScale: 1.0
+          };
+        }
         this.playBuffer(splashBuf, {
           volume: 1.0,
           pitchSemitones: 0,
           trimStart: 0,
           trimEnd: null
         });
+        this.introCleanupTimer = setTimeout(() => {
+          if (seq === this.introSeq) this.stopSplashIntro();
+        }, totalMs + 500);
       }
       return {
         barkDelayMs,
@@ -930,6 +1207,7 @@ export class SoundEngine {
 
     if (this.muted) {
       const timer = setTimeout(() => {
+        if (seq !== this.introSeq) return;
         opts?.onBarkTrigger?.();
       }, barkDelayMs);
       this.activeIntroTimers.push(timer);
@@ -944,6 +1222,16 @@ export class SoundEngine {
     }
 
     await this.unlockAudio();
+    if (this.disposed || seq !== this.introSeq || this.muted) {
+      return {
+        barkDelayMs,
+        usedCustomJingle,
+        usedCustomBark,
+        stage1CutMs,
+        totalDurationMs,
+        beatScale
+      };
+    }
     const ctx = this.ensureCtx();
 
     if (ctx) {
@@ -955,6 +1243,7 @@ export class SoundEngine {
     }
 
     const barkTimer = setTimeout(() => {
+      if (this.disposed || seq !== this.introSeq) return;
       opts?.onBarkTrigger?.();
       if (this.muted) return;
       if (barkBuf) {
@@ -964,6 +1253,11 @@ export class SoundEngine {
       }
     }, barkDelayMs);
     this.activeIntroTimers.push(barkTimer);
+
+    const cleanupDelayMs = Math.max(totalDurationMs, Math.round(Math.max(jingleEndMs, barkEndMs))) + 550;
+    this.introCleanupTimer = setTimeout(() => {
+      if (seq === this.introSeq) this.stopSplashIntro();
+    }, cleanupDelayMs);
 
     return {
       barkDelayMs,
@@ -1431,10 +1725,31 @@ export class SoundEngine {
     this.tone(220, 880, 0.35, 'triangle', 0.11);
   }
 
+  public playCrownLand(): void {
+    this.tone(660, 1046, 0.16, 'sine', 0.085);
+  }
+
+  public playCountdownTick(urgent = false): void {
+    if (urgent) {
+      this.tone(980, 740, 0.09, 'triangle', 0.095);
+    } else {
+      this.tone(620, 480, 0.07, 'sine', 0.065);
+    }
+  }
+
   public playEnd(win: boolean): void {
+    if (this.endJingleTimer) {
+      clearTimeout(this.endJingleTimer);
+      this.endJingleTimer = null;
+    }
     if (win) {
       this.tone(440, 660, 0.2, 'triangle', 0.09);
-      setTimeout(() => this.tone(660, 880, 0.28, 'triangle', 0.09), 150);
+      this.endJingleTimer = setTimeout(() => {
+        this.endJingleTimer = null;
+        if (!this.disposed && !this.muted) {
+          this.tone(660, 880, 0.28, 'triangle', 0.09);
+        }
+      }, 150);
     } else {
       this.tone(320, 140, 0.35, 'sawtooth', 0.08);
     }

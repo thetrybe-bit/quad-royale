@@ -11,3 +11,6 @@ dist/
 *.log
 .vite/
 coverage/
+native/windows/build/
+native/macos/.build/
+native/macos/QuadRoyale.app/

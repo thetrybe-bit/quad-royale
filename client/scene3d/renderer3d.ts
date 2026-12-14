@@ -10,18 +10,38 @@ import type {
   GameStateSnapshot,
   ProjectileSnapshot,
   Side,
+  TowerRole,
   VfxEvent
 } from '../../shared/types.js';
-import { buildCampusMap, type CampusMapHandle } from './campusMap.js';
+import {
+  buildCampusMap,
+  getTerrainHeight,
+  type CampusMapHandle
+} from './campusMap.js';
+import {
+  DEFAULT_GRAPHICS_SETTINGS,
+  type GraphicsSettings
+} from './graphicsSettings.js';
 import {
   disposeLoadedJointRig,
+  disposeModelLoaderCaches,
   getCachedModelSync,
   instantiateCustomModel,
   preloadAllCustomModels,
   tryLoadCustomModel,
   type LoadedJointRig
 } from './modelLoader.js';
-import { getVoxelMat, makeBox, PALETTE, worldToThree } from './palette.js';
+import {
+  disposePaletteCaches,
+  makeBox,
+  PALETTE,
+  worldToThreeInto
+} from './palette.js';
+import {
+  disposeProceduralTextureCaches,
+  getContactShadowTexture
+} from './proceduralTextures.js';
+import { disposeVoxelBatchCache } from './voxelBatch.js';
 import { TOWER_VISUAL_SCALE, VoxelTowerRig } from './voxelTowers.js';
 import { VoxelTrapRig, VoxelUnitRig } from './voxelUnits.js';
 
@@ -34,10 +54,45 @@ export interface DeployPreview {
 }
 
 const MAX_PARTICLES = 180;
+const REDUCED_PARTICLES = 60;
+const MAX_VFX_EFFECTS = 40;
+const MAX_UNIT_INSTANCES = 140;
+const MAX_SPELL_TARGETS = 48;
+const MAX_DYING_UNITS = 40;
+const UNIT_DEATH_DURATION = 0.25;
+
+function parseHexColor(color: string | undefined, fallback: number): number {
+  if (!color || color[0] !== '#') return fallback;
+  const parsed = Number.parseInt(color.slice(1), 16);
+  return Number.isFinite(parsed) ? parsed : fallback;
+}
+
+function createGridLinesGeometry(
+  xMin: number,
+  xMax: number,
+  zMin: number,
+  zMax: number,
+  y: number
+): THREE.BufferGeometry {
+  const verts: number[] = [];
+  for (let x = xMin; x <= xMax; x += 1) {
+    verts.push(x, y, zMin, x, y, zMax);
+  }
+  for (let z = zMin; z <= zMax; z += 1) {
+    verts.push(xMin, y, z, xMax, y, z);
+  }
+  const geo = new THREE.BufferGeometry();
+  geo.setAttribute('position', new THREE.Float32BufferAttribute(verts, 3));
+  return geo;
+}
 
 interface Particle3D {
-  mesh: THREE.Mesh;
   active: boolean;
+  x: number;
+  y: number;
+  z: number;
+  rx: number;
+  ry: number;
   baseSize: number;
   vx: number;
   vy: number;
@@ -46,12 +101,42 @@ interface Particle3D {
   life: number;
   maxLife: number;
   vRot: number;
+  colorHex: number;
+}
+
+interface DyingUnitEntry {
+  rig: VoxelUnitRig;
+  age: number;
+  maxAge: number;
+}
+
+interface SpellLockTarget {
+  wx: number;
+  wy: number;
+  elev: number;
+  isTower: boolean;
+}
+
+interface VfxEffect3D {
+  mesh: THREE.Mesh;
+  mat: THREE.MeshBasicMaterial;
+  active: boolean;
+  kind: 'ring' | 'slash';
+  startScale: number;
+  endScale: number;
+  baseOpacity: number;
+  life: number;
+  maxLife: number;
+  spinSpeed: number;
 }
 
 interface ProjectileEntry {
   group: THREE.Group;
   empRig?: LoadedJointRig;
   disposed?: boolean;
+  visX: number;
+  visY: number;
+  visProgress: number;
 }
 
 export class ArenaRenderer3D {
@@ -62,32 +147,99 @@ export class ArenaRenderer3D {
   private renderer: THREE.WebGLRenderer;
   private scene: THREE.Scene;
   private camera: THREE.PerspectiveCamera;
+  private sunLight!: THREE.DirectionalLight;
   private raycaster = new THREE.Raycaster();
   private groundPlane = new THREE.Plane(new THREE.Vector3(0, 1, 0), 0);
+
+  private graphicsSettings: GraphicsSettings;
+  private readonly initialAntialias: boolean;
+  private maxActiveParticles = MAX_PARTICLES;
 
   private width = 360;
   private height = 640;
   private mySide: Side = 0;
+  private contextLost = false;
+  private isDisposed = false;
+  private resizeObserver: ResizeObserver | null = null;
 
   private campusMap: CampusMapHandle;
   private towerRigs = new Map<string, VoxelTowerRig>();
+  private towerCoords = new Map<string, { x: number; y: number; role: TowerRole }>();
   private unitRigs = new Map<string, VoxelUnitRig>();
+  private dyingUnits: DyingUnitEntry[] = [];
   private trapRigs = new Map<string, VoxelTrapRig>();
   private projMeshes = new Map<string, ProjectileEntry>();
+
+  // 1-Draw-Call InstancedMesh particle system (replaces 180 individual Mesh draw calls)
   private particlePool: Particle3D[] = [];
   private particleGeo = new THREE.BoxGeometry(1, 1, 1);
+  private particleMat: THREE.MeshStandardMaterial;
+  private particleInstanced: THREE.InstancedMesh;
+
+  // Global InstancedMesh overlays for all unit ground shadows, team rings, charge auras & stun halos
+  private unitAoGeo: THREE.PlaneGeometry;
+  private unitAoMat: THREE.MeshBasicMaterial;
+  private unitAoInstanced: THREE.InstancedMesh;
+  private unitTeamRingGeo: THREE.RingGeometry;
+  private unitTeamRingMat: THREE.MeshBasicMaterial;
+  private unitTeamRingInstanced: THREE.InstancedMesh;
+  private unitChargeAuraGeo: THREE.RingGeometry;
+  private unitChargeAuraMat: THREE.MeshBasicMaterial;
+  private unitChargeAuraInstanced: THREE.InstancedMesh;
+  private unitStunRingGeo: THREE.RingGeometry;
+  private unitStunRingMat: THREE.MeshBasicMaterial;
+  private unitStunRingInstanced: THREE.InstancedMesh;
+
+  // Spell target lock-on highlight ring pool (InstancedMesh)
+  private spellTargetRingGeo: THREE.RingGeometry;
+  private spellTargetRingMat: THREE.MeshBasicMaterial;
+  private spellTargetRingInstanced: THREE.InstancedMesh;
+  private spellLockTargets: SpellLockTarget[] = [];
+
+  private vfxPool: VfxEffect3D[] = [];
+  private vfxRingGeo: THREE.RingGeometry;
+  private vfxSlashGeo: THREE.PlaneGeometry;
   private seenVfxIds = new Set<string>();
 
-  // 3D Deploy Overlay Groups
+  // Reusable per-frame scratch containers to prevent GC churn
+  private activeTowerIds = new Set<string>();
+  private activeUnitIds = new Set<string>();
+  private activeTrapIds = new Set<string>();
+  private activeProjIds = new Set<string>();
+  private activeVfxIds = new Set<string>();
+  private tmpProjVec = new THREE.Vector3();
+  private tmpNdc = new THREE.Vector2();
+  private tmpHit = new THREE.Vector3();
+  private tmpPos = new THREE.Vector3();
+  private tmpDummy = new THREE.Object3D();
+  private tmpColor = new THREE.Color();
+  private tmpHudPt = { sx: 0, sy: 0 };
+
+  // Cached 2D HUD HP bar gradients (rendered in translated bar-local coordinates)
+  private hpGradTowerMine: CanvasGradient;
+  private hpGradTowerEnemy: CanvasGradient;
+  private hpGradUnitMine: CanvasGradient;
+  private hpGradUnitEnemy: CanvasGradient;
+
+  // 3D Deploy Overlay Groups & Owned Resources
   private maskGroup = new THREE.Group();
   private maskMainMesh: THREE.Mesh;
   private maskLeftPocket: THREE.Mesh;
   private maskRightPocket: THREE.Mesh;
+  private deployGridGroup = new THREE.Group();
+  private gridOwnHalf: THREE.LineSegments;
+  private gridLeftPocket: THREE.LineSegments;
+  private gridRightPocket: THREE.LineSegments;
+  private gridFullArena: THREE.LineSegments;
   private previewGroup = new THREE.Group();
   private previewTile: THREE.Mesh;
   private previewRing: THREE.Mesh;
   private previewSolidDot: THREE.Mesh;
   private previewPinMesh: THREE.Mesh;
+  private previewPinGeo: THREE.BoxGeometry;
+  private previewPinMat: THREE.MeshStandardMaterial;
+  private ownedOverlayGeos: THREE.BufferGeometry[] = [];
+  private ownedOverlayMats: THREE.Material[] = [];
 
   // Orbit Camera state for 3D Map Preview
   private previewOrbit = false;
@@ -100,23 +252,54 @@ export class ArenaRenderer3D {
   private shakeIntensity = 0;
   private lastFrameMs = 0;
 
-  constructor(glCanvas: HTMLCanvasElement, hudCanvas: HTMLCanvasElement) {
+  private readonly onContextLost = (e: Event): void => {
+    e.preventDefault();
+    this.contextLost = true;
+  };
+
+  private readonly onContextRestored = (): void => {
+    this.contextLost = false;
+    this.resize();
+  };
+
+  private readonly handleTowerSmoke = (smokePos: THREE.Vector3): void => {
+    this.spawnParticleBurst(smokePos, 1, PALETTE.slate, 0.35, 1.2, 0.8, -0.5);
+  };
+
+  constructor(
+    glCanvas: HTMLCanvasElement,
+    hudCanvas: HTMLCanvasElement,
+    initialSettings?: GraphicsSettings
+  ) {
     this.glCanvas = glCanvas;
     this.hudCanvas = hudCanvas;
     const ctx = hudCanvas.getContext('2d');
     if (!ctx) throw new Error('HUD 2D canvas unavailable');
     this.hudCtx = ctx;
 
+    this.graphicsSettings = { ...(initialSettings ?? DEFAULT_GRAPHICS_SETTINGS) };
+    this.initialAntialias = this.graphicsSettings.antialias;
+    this.maxActiveParticles =
+      this.graphicsSettings.particleDensity === 'reduced' ? REDUCED_PARTICLES : MAX_PARTICLES;
+
+    this.hpGradTowerMine = this.createHpGradient(ctx, 11, true);
+    this.hpGradTowerEnemy = this.createHpGradient(ctx, 11, false);
+    this.hpGradUnitMine = this.createHpGradient(ctx, 4.5, true);
+    this.hpGradUnitEnemy = this.createHpGradient(ctx, 4.5, false);
+
     this.renderer = new THREE.WebGLRenderer({
       canvas: glCanvas,
-      antialias: true,
+      antialias: this.initialAntialias,
       powerPreference: 'high-performance'
     });
-    this.renderer.shadowMap.enabled = true;
-    this.renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+    this.renderer.shadowMap.enabled = this.graphicsSettings.shadowQuality !== 'off';
+    this.renderer.shadowMap.type = THREE.PCFShadowMap;
     this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
     this.renderer.toneMappingExposure = 1.02;
     this.renderer.outputColorSpace = THREE.SRGBColorSpace;
+
+    glCanvas.addEventListener('webglcontextlost', this.onContextLost, false);
+    glCanvas.addEventListener('webglcontextrestored', this.onContextRestored, false);
 
     this.scene = new THREE.Scene();
     this.scene.background = new THREE.Color(0x8ec5e8);
@@ -124,12 +307,160 @@ export class ArenaRenderer3D {
 
     this.camera = new THREE.PerspectiveCamera(25, 9 / 16, 0.5, 220);
 
+    this.vfxRingGeo = new THREE.RingGeometry(0.76, 1.0, 40);
+    this.vfxRingGeo.rotateX(-Math.PI / 2);
+    this.vfxSlashGeo = new THREE.PlaneGeometry(1.15, 0.24);
+    this.vfxSlashGeo.rotateX(-Math.PI / 2);
+
+    // Initialize 1-Draw-Call InstancedMesh particle system
+    this.particleMat = new THREE.MeshStandardMaterial({
+      color: 0xffffff,
+      roughness: 0.85,
+      metalness: 0.05
+    });
+    this.particleInstanced = new THREE.InstancedMesh(
+      this.particleGeo,
+      this.particleMat,
+      MAX_PARTICLES
+    );
+    this.particleInstanced.castShadow = false;
+    this.particleInstanced.receiveShadow = false;
+    this.particleInstanced.frustumCulled = false;
+    this.particleInstanced.count = 0;
+    this.tmpColor.setHex(0xffffff);
+    for (let i = 0; i < MAX_PARTICLES; i++) {
+      this.particleInstanced.setColorAt(i, this.tmpColor);
+      this.particlePool.push({
+        active: false,
+        x: 0,
+        y: 0,
+        z: 0,
+        rx: 0,
+        ry: 0,
+        baseSize: 1,
+        vx: 0,
+        vy: 0,
+        vz: 0,
+        gravity: 9.5,
+        life: 0,
+        maxLife: 1,
+        vRot: 0,
+        colorHex: 0xffffff
+      });
+    }
+    this.scene.add(this.particleInstanced);
+
+    // Initialize global InstancedMesh overlays for all units (AO, team ring, charge aura, stun halo)
+    this.unitAoGeo = new THREE.PlaneGeometry(2, 2);
+    this.unitAoGeo.rotateX(-Math.PI / 2);
+    this.unitAoMat = new THREE.MeshBasicMaterial({
+      map: getContactShadowTexture(),
+      transparent: true,
+      opacity: 0.46,
+      depthWrite: false
+    });
+    this.unitAoInstanced = new THREE.InstancedMesh(
+      this.unitAoGeo,
+      this.unitAoMat,
+      MAX_UNIT_INSTANCES
+    );
+    this.unitAoInstanced.castShadow = false;
+    this.unitAoInstanced.receiveShadow = false;
+    this.unitAoInstanced.frustumCulled = false;
+    this.unitAoInstanced.count = 0;
+    this.scene.add(this.unitAoInstanced);
+
+    this.unitTeamRingGeo = new THREE.RingGeometry(0.82, 1.02, 24);
+    this.unitTeamRingGeo.rotateX(-Math.PI / 2);
+    this.unitTeamRingMat = new THREE.MeshBasicMaterial({
+      color: 0xffffff,
+      transparent: true,
+      opacity: 0.66,
+      side: THREE.DoubleSide,
+      depthWrite: false
+    });
+    this.unitTeamRingInstanced = new THREE.InstancedMesh(
+      this.unitTeamRingGeo,
+      this.unitTeamRingMat,
+      MAX_UNIT_INSTANCES
+    );
+    this.unitTeamRingInstanced.castShadow = false;
+    this.unitTeamRingInstanced.receiveShadow = false;
+    this.unitTeamRingInstanced.frustumCulled = false;
+    this.unitTeamRingInstanced.count = 0;
+    for (let i = 0; i < MAX_UNIT_INSTANCES; i++) {
+      this.unitTeamRingInstanced.setColorAt(i, this.tmpColor);
+    }
+    this.scene.add(this.unitTeamRingInstanced);
+
+    this.unitChargeAuraGeo = new THREE.RingGeometry(0.76, 1.0, 24);
+    this.unitChargeAuraGeo.rotateX(-Math.PI / 2);
+    this.unitChargeAuraMat = new THREE.MeshBasicMaterial({
+      color: PALETTE.gold,
+      transparent: true,
+      opacity: 0.9,
+      side: THREE.DoubleSide,
+      depthWrite: false
+    });
+    this.unitChargeAuraInstanced = new THREE.InstancedMesh(
+      this.unitChargeAuraGeo,
+      this.unitChargeAuraMat,
+      MAX_UNIT_INSTANCES
+    );
+    this.unitChargeAuraInstanced.castShadow = false;
+    this.unitChargeAuraInstanced.receiveShadow = false;
+    this.unitChargeAuraInstanced.frustumCulled = false;
+    this.unitChargeAuraInstanced.count = 0;
+    this.scene.add(this.unitChargeAuraInstanced);
+
+    this.unitStunRingGeo = new THREE.RingGeometry(0.65, 0.84, 20);
+    this.unitStunRingGeo.rotateX(-Math.PI / 2);
+    this.unitStunRingMat = new THREE.MeshBasicMaterial({
+      color: PALETTE.purpleEmp,
+      transparent: true,
+      opacity: 0.9,
+      side: THREE.DoubleSide,
+      depthWrite: false
+    });
+    this.unitStunRingInstanced = new THREE.InstancedMesh(
+      this.unitStunRingGeo,
+      this.unitStunRingMat,
+      MAX_UNIT_INSTANCES
+    );
+    this.unitStunRingInstanced.castShadow = false;
+    this.unitStunRingInstanced.receiveShadow = false;
+    this.unitStunRingInstanced.frustumCulled = false;
+    this.unitStunRingInstanced.count = 0;
+    this.scene.add(this.unitStunRingInstanced);
+
+    // Spell target lock-on crimson pulsing ring pool
+    this.spellTargetRingGeo = new THREE.RingGeometry(0.92, 1.24, 28);
+    this.spellTargetRingGeo.rotateX(-Math.PI / 2);
+    this.spellTargetRingMat = new THREE.MeshBasicMaterial({
+      color: 0xff3b30,
+      transparent: true,
+      opacity: 0.92,
+      side: THREE.DoubleSide,
+      depthWrite: false
+    });
+    this.spellTargetRingInstanced = new THREE.InstancedMesh(
+      this.spellTargetRingGeo,
+      this.spellTargetRingMat,
+      MAX_SPELL_TARGETS
+    );
+    this.spellTargetRingInstanced.castShadow = false;
+    this.spellTargetRingInstanced.receiveShadow = false;
+    this.spellTargetRingInstanced.frustumCulled = false;
+    this.spellTargetRingInstanced.count = 0;
+    this.scene.add(this.spellTargetRingInstanced);
+
     this.setupLights();
     this.campusMap = buildCampusMap();
     this.scene.add(this.campusMap.group);
     preloadAllCustomModels();
 
-    // Build 3D Deploy Mask planes
+    // Build 3D Deploy Mask planes (main red mask covers enemy half + river + bank buffer)
+    const maskMainGeo = new THREE.PlaneGeometry(18, 17.2);
     const maskMat = new THREE.MeshBasicMaterial({
       color: 0xff453a,
       transparent: true,
@@ -137,73 +468,113 @@ export class ArenaRenderer3D {
       side: THREE.DoubleSide,
       depthWrite: false
     });
-    this.maskMainMesh = new THREE.Mesh(new THREE.PlaneGeometry(18, 15), maskMat);
+    this.maskMainMesh = new THREE.Mesh(maskMainGeo, maskMat);
     this.maskMainMesh.rotation.x = -Math.PI / 2;
-    this.maskMainMesh.position.y = 0.07;
+    this.maskMainMesh.position.y = 0.072;
 
+    const pocketGeo = new THREE.PlaneGeometry(8.3, 5.8);
     const pocketMat = new THREE.MeshBasicMaterial({
       color: 0x30d158,
       transparent: true,
-      opacity: 0.2,
+      opacity: 0.34,
       side: THREE.DoubleSide,
       depthWrite: false
     });
-    this.maskLeftPocket = new THREE.Mesh(new THREE.PlaneGeometry(8.5, 6), pocketMat);
+    this.maskLeftPocket = new THREE.Mesh(pocketGeo, pocketMat);
     this.maskLeftPocket.rotation.x = -Math.PI / 2;
-    this.maskLeftPocket.position.y = 0.08;
+    this.maskLeftPocket.position.y = 0.082;
 
-    this.maskRightPocket = new THREE.Mesh(new THREE.PlaneGeometry(8.5, 6), pocketMat);
+    this.maskRightPocket = new THREE.Mesh(pocketGeo, pocketMat);
     this.maskRightPocket.rotation.x = -Math.PI / 2;
-    this.maskRightPocket.position.y = 0.08;
+    this.maskRightPocket.position.y = 0.082;
+
+    this.ownedOverlayGeos.push(maskMainGeo, pocketGeo);
+    this.ownedOverlayMats.push(maskMat, pocketMat);
 
     this.maskGroup.add(this.maskMainMesh, this.maskLeftPocket, this.maskRightPocket);
     this.maskGroup.visible = false;
     this.scene.add(this.maskGroup);
 
-    // Build 3D Deploy Preview (tile + range ring + SOLID CENTER DROP PIN!)
-    this.previewTile = new THREE.Mesh(
-      new THREE.PlaneGeometry(1, 1),
-      new THREE.MeshBasicMaterial({
-        color: 0x5ac8fa,
-        transparent: true,
-        opacity: 0.28,
-        side: THREE.DoubleSide,
-        depthWrite: false
-      })
+    // CR-style 1x1 chessboard snap grid lines over legal deployable areas
+    const gridMat = new THREE.LineBasicMaterial({
+      color: 0xffffff,
+      transparent: true,
+      opacity: 0.24,
+      depthWrite: false
+    });
+    const gridOwnGeo = createGridLinesGeometry(-9, 9, 1, 16, 0.068);
+    const gridLeftPocketGeo = createGridLinesGeometry(-9, 0, -7, -1, 0.088);
+    const gridRightPocketGeo = createGridLinesGeometry(0, 9, -7, -1, 0.088);
+    const gridFullGeo = createGridLinesGeometry(-9, 9, -16, 16, 0.068);
+
+    this.gridOwnHalf = new THREE.LineSegments(gridOwnGeo, gridMat);
+    this.gridLeftPocket = new THREE.LineSegments(gridLeftPocketGeo, gridMat);
+    this.gridRightPocket = new THREE.LineSegments(gridRightPocketGeo, gridMat);
+    this.gridFullArena = new THREE.LineSegments(gridFullGeo, gridMat);
+
+    this.ownedOverlayGeos.push(gridOwnGeo, gridLeftPocketGeo, gridRightPocketGeo, gridFullGeo);
+    this.ownedOverlayMats.push(gridMat);
+
+    this.deployGridGroup.add(
+      this.gridOwnHalf,
+      this.gridLeftPocket,
+      this.gridRightPocket,
+      this.gridFullArena
     );
+    this.deployGridGroup.visible = false;
+    this.scene.add(this.deployGridGroup);
+
+    // Build 3D Deploy Preview (tile + range ring + SOLID CENTER DROP PIN!)
+    const previewTileGeo = new THREE.PlaneGeometry(1, 1);
+    const previewTileMat = new THREE.MeshBasicMaterial({
+      color: 0x5ac8fa,
+      transparent: true,
+      opacity: 0.28,
+      side: THREE.DoubleSide,
+      depthWrite: false
+    });
+    this.previewTile = new THREE.Mesh(previewTileGeo, previewTileMat);
     this.previewTile.rotation.x = -Math.PI / 2;
     this.previewTile.position.y = 0.09;
 
-    this.previewRing = new THREE.Mesh(
-      new THREE.RingGeometry(0.92, 1.0, 40),
-      new THREE.MeshBasicMaterial({
-        color: 0x5ac8fa,
-        transparent: true,
-        opacity: 0.85,
-        side: THREE.DoubleSide,
-        depthWrite: false
-      })
-    );
+    const previewRingGeo = new THREE.RingGeometry(0.92, 1.0, 40);
+    const previewRingMat = new THREE.MeshBasicMaterial({
+      color: 0x5ac8fa,
+      transparent: true,
+      opacity: 0.85,
+      side: THREE.DoubleSide,
+      depthWrite: false
+    });
+    this.previewRing = new THREE.Mesh(previewRingGeo, previewRingMat);
     this.previewRing.rotation.x = -Math.PI / 2;
     this.previewRing.position.y = 0.1;
 
-    this.previewSolidDot = new THREE.Mesh(
-      new THREE.CircleGeometry(0.32, 24),
-      new THREE.MeshBasicMaterial({
-        color: 0xffffff,
-        side: THREE.DoubleSide,
-        depthWrite: false
-      })
-    );
+    const previewDotGeo = new THREE.CircleGeometry(0.32, 24);
+    const previewDotMat = new THREE.MeshBasicMaterial({
+      color: 0xffffff,
+      side: THREE.DoubleSide,
+      depthWrite: false
+    });
+    this.previewSolidDot = new THREE.Mesh(previewDotGeo, previewDotMat);
     this.previewSolidDot.rotation.x = -Math.PI / 2;
     this.previewSolidDot.position.y = 0.12;
 
-    this.previewPinMesh = makeBox(0.28, 0.28, 0.28, 0xffffff, {
+    // Dedicated instance material so preview color updates never mutate palette's shared matCache
+    this.previewPinGeo = new THREE.BoxGeometry(0.28, 0.28, 0.28);
+    this.previewPinMat = new THREE.MeshStandardMaterial({
+      color: 0xffffff,
+      roughness: 0.65,
+      metalness: 0.05,
       emissive: 0x5ac8fa,
-      emissiveIntensity: 0.55,
-      castShadow: false
+      emissiveIntensity: 0.55
     });
+    this.previewPinMesh = new THREE.Mesh(this.previewPinGeo, this.previewPinMat);
+    this.previewPinMesh.castShadow = false;
+    this.previewPinMesh.receiveShadow = false;
     this.previewPinMesh.position.y = 0.45;
+
+    this.ownedOverlayGeos.push(previewTileGeo, previewRingGeo, previewDotGeo, this.previewPinGeo);
+    this.ownedOverlayMats.push(previewTileMat, previewRingMat, previewDotMat, this.previewPinMat);
 
     this.previewGroup.add(
       this.previewTile,
@@ -214,8 +585,31 @@ export class ArenaRenderer3D {
     this.previewGroup.visible = false;
     this.scene.add(this.previewGroup);
 
-    this.resize();
+    if (typeof ResizeObserver !== 'undefined') {
+      this.resizeObserver = new ResizeObserver(() => {
+        if (!this.isDisposed) this.resize();
+      });
+      this.resizeObserver.observe(glCanvas);
+    }
+
+    this.applyGraphicsSettings(this.graphicsSettings);
     this.updateCamera(0);
+  }
+
+  private createHpGradient(
+    ctx: CanvasRenderingContext2D,
+    height: number,
+    isMine: boolean
+  ): CanvasGradient {
+    const grad = ctx.createLinearGradient(0, 0, 0, height);
+    if (isMine) {
+      grad.addColorStop(0, '#3b8ef3');
+      grad.addColorStop(1, '#1a62d6');
+    } else {
+      grad.addColorStop(0, '#eb4446');
+      grad.addColorStop(1, '#b91c24');
+    }
+    return grad;
   }
 
   private setupLights(): void {
@@ -224,22 +618,117 @@ export class ArenaRenderer3D {
 
     const sun = new THREE.DirectionalLight(0xffecc9, 1.85);
     sun.position.set(18, 28, 15);
-    sun.castShadow = true;
-    sun.shadow.mapSize.set(2048, 2048);
-    sun.shadow.radius = 2.2;
+    const shadowRes = this.graphicsSettings.shadowQuality === 'medium' ? 1024 : 2048;
+    sun.castShadow = this.graphicsSettings.shadowQuality !== 'off';
+    sun.shadow.mapSize.set(shadowRes, shadowRes);
+    sun.shadow.radius = this.graphicsSettings.preset === 'ultra' ? 2.4 : 2.0;
     sun.shadow.camera.near = 4;
     sun.shadow.camera.far = 90;
-    sun.shadow.camera.left = -14.5;
-    sun.shadow.camera.right = 14.5;
-    sun.shadow.camera.top = 20.5;
-    sun.shadow.camera.bottom = -20.5;
+    // Covers full diagonal projection of 18x32 arena corners (+-18.05) & perimeter trees (+-18.33)
+    sun.shadow.camera.left = -19.5;
+    sun.shadow.camera.right = 19.5;
+    sun.shadow.camera.top = 16.5;
+    sun.shadow.camera.bottom = -16.5;
     sun.shadow.bias = -0.0003;
     sun.shadow.normalBias = 0.02;
+    this.sunLight = sun;
     this.scene.add(sun);
 
     const rim = new THREE.DirectionalLight(0x7db3e8, 0.28);
     rim.position.set(-14, 12, -16);
     this.scene.add(rim);
+  }
+
+  /**
+   * Hot-apply player-selected graphics settings without silently auto-downgrading quality.
+   */
+  public applyGraphicsSettings(settings: GraphicsSettings): { requiresReloadForAA: boolean } {
+    this.graphicsSettings = { ...settings };
+
+    // 1. Real-time shadow map toggle / resolution switch
+    const prevEnabled = this.renderer.shadowMap.enabled;
+    const nextEnabled = settings.shadowQuality !== 'off';
+    const targetRes = settings.shadowQuality === 'medium' ? 1024 : 2048;
+
+    this.renderer.shadowMap.enabled = nextEnabled;
+    this.sunLight.castShadow = nextEnabled;
+
+    if (!nextEnabled) {
+      if (this.sunLight.shadow.map) {
+        this.sunLight.shadow.map.dispose();
+        this.sunLight.shadow.map = null;
+      }
+    } else {
+      if (
+        this.sunLight.shadow.mapSize.x !== targetRes ||
+        this.sunLight.shadow.mapSize.y !== targetRes
+      ) {
+        if (this.sunLight.shadow.map) {
+          this.sunLight.shadow.map.dispose();
+          this.sunLight.shadow.map = null;
+        }
+        this.sunLight.shadow.mapSize.set(targetRes, targetRes);
+      }
+      this.sunLight.shadow.radius =
+        settings.shadowQuality === 'medium' ? 1.6 : settings.preset === 'ultra' ? 2.4 : 2.0;
+      this.renderer.shadowMap.needsUpdate = true;
+    }
+
+    if (prevEnabled !== nextEnabled) {
+      this.scene.traverse((obj) => {
+        const mesh = obj as THREE.Mesh;
+        if (!mesh.isMesh) return;
+        const mats = Array.isArray(mesh.material)
+          ? mesh.material
+          : mesh.material
+            ? [mesh.material]
+            : [];
+        for (const m of mats) {
+          if (m instanceof THREE.MeshStandardMaterial) {
+            m.needsUpdate = true;
+          }
+        }
+      });
+    }
+
+    // 2. Particle density cap (full = 180, reduced = 60)
+    this.maxActiveParticles =
+      settings.particleDensity === 'reduced' ? REDUCED_PARTICLES : MAX_PARTICLES;
+    for (let i = this.maxActiveParticles; i < this.particlePool.length; i++) {
+      this.particlePool[i].active = false;
+    }
+
+    // 3. Resolution scale (DPR cap)
+    this.resize();
+
+    return { requiresReloadForAA: settings.antialias !== this.initialAntialias };
+  }
+
+  /**
+   * Immediate optimistic CR deploy confirmation ring (<16ms visual response on playCard).
+   */
+  public addOptimisticDeployRing(
+    wx: number,
+    wy: number,
+    radius: number,
+    isMine: boolean
+  ): void {
+    const groundY = getTerrainHeight(wx, wy);
+    const col = isMine ? 0x5ac8fa : 0xf87171;
+    const outer = Math.max(0.95, radius);
+    this.spawnVfxEffect('ring', wx, wy, groundY + 0.085, col, Math.max(0.28, outer * 0.35), outer, 0.25, 0.92);
+    this.spawnVfxEffect('ring', wx, wy, groundY + 0.1, 0xffffff, 0.2, Math.max(0.55, outer * 0.62), 0.2, 0.85);
+  }
+
+  /**
+   * Project the crown/rooftop of a tower into canvas CSS pixel coordinates (for flying crown HUD VFX).
+   */
+  public getTowerScreenPos(towerId: string): { x: number; y: number } | null {
+    const info = this.towerCoords.get(towerId);
+    if (!info) return null;
+    const elev = (info.role === 'king' ? 3.2 : 3.0) * TOWER_VISUAL_SCALE;
+    if (!this.projectToHud(info.x, info.y, elev)) return null;
+    return { x: this.tmpHudPt.sx, y: this.tmpHudPt.sy };
   }
 
   public setPreviewOrbit(enabled: boolean): void {
@@ -276,6 +765,12 @@ export class ArenaRenderer3D {
       this.scene.remove(rig.group);
       rig.dispose();
     }
+    for (const dying of this.dyingUnits) {
+      this.scene.remove(dying.rig.group);
+      dying.rig.dispose();
+    }
+    this.dyingUnits.length = 0;
+
     for (const rig of this.trapRigs.values()) {
       this.scene.remove(rig.group);
       rig.dispose();
@@ -285,16 +780,104 @@ export class ArenaRenderer3D {
     }
     for (const pt of this.particlePool) {
       pt.active = false;
-      pt.mesh.visible = false;
+    }
+    this.particleInstanced.count = 0;
+
+    for (const fx of this.vfxPool) {
+      fx.active = false;
+      fx.mesh.visible = false;
     }
 
+    this.unitAoInstanced.count = 0;
+    this.unitTeamRingInstanced.count = 0;
+    this.unitChargeAuraInstanced.count = 0;
+    this.unitStunRingInstanced.count = 0;
+    this.spellTargetRingInstanced.count = 0;
+    this.spellLockTargets.length = 0;
+
     this.towerRigs.clear();
+    this.towerCoords.clear();
     this.unitRigs.clear();
     this.trapRigs.clear();
     this.projMeshes.clear();
     this.seenVfxIds.clear();
     this.shakeTimer = 0;
     this.shakeIntensity = 0;
+  }
+
+  /**
+   * Release all GPU geometries, materials, textures, observers, listeners, and WebGLRenderer.
+   */
+  public dispose(): void {
+    if (this.isDisposed) return;
+    this.isDisposed = true;
+
+    this.glCanvas.removeEventListener('webglcontextlost', this.onContextLost, false);
+    this.glCanvas.removeEventListener('webglcontextrestored', this.onContextRestored, false);
+    if (this.resizeObserver) {
+      this.resizeObserver.disconnect();
+      this.resizeObserver = null;
+    }
+
+    this.resetMatchState();
+
+    this.scene.remove(this.campusMap.group);
+    this.campusMap.dispose();
+
+    this.scene.remove(this.particleInstanced);
+    this.particleInstanced.dispose();
+    this.particleGeo.dispose();
+    this.particleMat.dispose();
+    this.particlePool.length = 0;
+
+    this.scene.remove(this.unitAoInstanced);
+    this.unitAoInstanced.dispose();
+    this.unitAoGeo.dispose();
+    this.unitAoMat.dispose();
+
+    this.scene.remove(this.unitTeamRingInstanced);
+    this.unitTeamRingInstanced.dispose();
+    this.unitTeamRingGeo.dispose();
+    this.unitTeamRingMat.dispose();
+
+    this.scene.remove(this.unitChargeAuraInstanced);
+    this.unitChargeAuraInstanced.dispose();
+    this.unitChargeAuraGeo.dispose();
+    this.unitChargeAuraMat.dispose();
+
+    this.scene.remove(this.unitStunRingInstanced);
+    this.unitStunRingInstanced.dispose();
+    this.unitStunRingGeo.dispose();
+    this.unitStunRingMat.dispose();
+
+    this.scene.remove(this.spellTargetRingInstanced);
+    this.spellTargetRingInstanced.dispose();
+    this.spellTargetRingGeo.dispose();
+    this.spellTargetRingMat.dispose();
+
+    for (const fx of this.vfxPool) {
+      this.scene.remove(fx.mesh);
+      fx.mat.dispose();
+    }
+    this.vfxPool.length = 0;
+    this.vfxRingGeo.dispose();
+    this.vfxSlashGeo.dispose();
+
+    this.scene.remove(this.maskGroup);
+    this.scene.remove(this.deployGridGroup);
+    this.scene.remove(this.previewGroup);
+    for (const geo of this.ownedOverlayGeos) geo.dispose();
+    for (const mat of this.ownedOverlayMats) mat.dispose();
+    this.ownedOverlayGeos.length = 0;
+    this.ownedOverlayMats.length = 0;
+
+    disposeModelLoaderCaches();
+    disposeProceduralTextureCaches();
+    disposePaletteCaches();
+    disposeVoxelBatchCache();
+
+    this.scene.clear();
+    this.renderer.dispose();
   }
 
   private disposeProjectile(entry: ProjectileEntry): void {
@@ -312,7 +895,7 @@ export class ArenaRenderer3D {
   public resize(): void {
     const rect = this.glCanvas.getBoundingClientRect();
     if (rect.width <= 0 || rect.height <= 0) return;
-    const dpr = Math.min(window.devicePixelRatio || 1, 2);
+    const dpr = Math.min(window.devicePixelRatio || 1, this.graphicsSettings.dprCap);
     this.width = rect.width;
     this.height = rect.height;
 
@@ -332,24 +915,31 @@ export class ArenaRenderer3D {
   }
 
   public worldToScreen(wx: number, wy: number, elevation = 0): { sx: number; sy: number } {
-    const vec = worldToThree(wx, wy, elevation).project(this.camera);
+    worldToThreeInto(wx, wy, elevation, this.tmpProjVec).project(this.camera);
     return {
-      sx: (vec.x * 0.5 + 0.5) * this.width,
-      sy: (-vec.y * 0.5 + 0.5) * this.height
+      sx: (this.tmpProjVec.x * 0.5 + 0.5) * this.width,
+      sy: (-this.tmpProjVec.y * 0.5 + 0.5) * this.height
     };
   }
 
+  private projectToHud(wx: number, wy: number, elevation: number): boolean {
+    worldToThreeInto(wx, wy, elevation, this.tmpProjVec).project(this.camera);
+    if (this.tmpProjVec.z < -1 || this.tmpProjVec.z > 1) return false;
+    this.tmpHudPt.sx = (this.tmpProjVec.x * 0.5 + 0.5) * this.width;
+    this.tmpHudPt.sy = (-this.tmpProjVec.y * 0.5 + 0.5) * this.height;
+    return true;
+  }
+
   public screenToWorld(sx: number, sy: number): { wx: number; wy: number } {
-    const ndc = new THREE.Vector2((sx / this.width) * 2 - 1, -(sy / this.height) * 2 + 1);
-    this.raycaster.setFromCamera(ndc, this.camera);
-    const hit = new THREE.Vector3();
-    if (this.raycaster.ray.intersectPlane(this.groundPlane, hit)) {
+    this.tmpNdc.set((sx / Math.max(1, this.width)) * 2 - 1, -(sy / Math.max(1, this.height)) * 2 + 1);
+    this.raycaster.setFromCamera(this.tmpNdc, this.camera);
+    if (this.raycaster.ray.intersectPlane(this.groundPlane, this.tmpHit)) {
       return {
-        wx: Math.max(0.5, Math.min(ARENA_WIDTH - 0.5, hit.x + 9)),
-        wy: Math.max(0.5, Math.min(ARENA_HEIGHT - 0.5, hit.z + 16))
+        wx: Math.max(0.7, Math.min(ARENA_WIDTH - 0.7, this.tmpHit.x + 9)),
+        wy: Math.max(1.0, Math.min(ARENA_HEIGHT - 1.0, this.tmpHit.z + 16))
       };
     }
-    return { wx: 9, wy: 20 };
+    return { wx: 9, wy: this.mySide === 0 ? 22 : 10 };
   }
 
   private updateCamera(dt: number): void {
@@ -362,9 +952,11 @@ export class ArenaRenderer3D {
       this.camera.lookAt(this.orbitTarget);
     } else {
       const sign = this.mySide === 0 ? 1 : -1;
-      const aspectFactor = Math.max(1, (9 / 16) / Math.max(0.45, this.camera.aspect));
-      this.camera.position.set(0, 48.6 * aspectFactor, 37.6 * sign * aspectFactor);
-      this.camera.lookAt(0, 0, -0.35 * sign);
+      // Pull camera cleanly on narrow/portrait aspect ratios so both bottom deployable corners stay in frame
+      const aspectFactor =
+        this.camera.aspect < 0.7 ? 0.7 / Math.max(0.28, this.camera.aspect) : 1;
+      this.camera.position.set(0, 52.0 * aspectFactor, 38.8 * sign * aspectFactor);
+      this.camera.lookAt(0, 0, 0.45 * sign);
     }
 
     if (this.shakeTimer > 0) {
@@ -382,6 +974,8 @@ export class ArenaRenderer3D {
     preview: DeployPreview | null,
     timeSec: number
   ): void {
+    if (this.isDisposed) return;
+
     const nowMs = timeSec * 1000;
     const dt =
       this.lastFrameMs > 0
@@ -396,35 +990,53 @@ export class ArenaRenderer3D {
       this.syncTowers(snap, dt, timeSec);
       this.syncUnits(snap, dt, timeSec);
       this.syncTraps(snap);
-      this.syncProjectiles(snap, timeSec);
+      this.syncProjectiles(snap, dt, timeSec);
       this.processVfxParticles(snap);
-      this.updateDeployMask(snap, selectedCard);
+      this.updateDeployMask(snap, selectedCard ?? preview?.cardId ?? null);
       this.updateDeployPreview3D(snap, preview, timeSec);
     } else {
       this.maskGroup.visible = false;
+      this.deployGridGroup.visible = false;
       this.previewGroup.visible = false;
+      this.spellTargetRingInstanced.count = 0;
+      this.spellLockTargets.length = 0;
     }
 
+    this.updateDyingUnits(dt);
+    this.updateUnitOverlayInstances(timeSec);
     this.updateParticles(dt);
+    this.updateVfxEffects(dt);
     this.updateCamera(dt);
 
-    this.renderer.render(this.scene, this.camera);
+    if (!this.contextLost) {
+      this.renderer.render(this.scene, this.camera);
+    }
     this.drawHudOverlay(snap, preview, timeSec);
   }
 
   private syncTowers(snap: GameStateSnapshot, dt: number, timeSec: number): void {
-    const active = new Set<string>();
+    const active = this.activeTowerIds;
+    active.clear();
     for (const t of snap.towers) {
       active.add(t.id);
+      this.towerCoords.set(t.id, { x: t.x, y: t.y, role: t.role });
       let rig = this.towerRigs.get(t.id);
       if (!rig) {
         rig = new VoxelTowerRig(t, t.owner === snap.mySide);
         this.towerRigs.set(t.id, rig);
         this.scene.add(rig.group);
       }
-      rig.update(t, dt, timeSec, (smokePos) => {
-        this.spawnParticleBurst(smokePos, 1, PALETTE.slate, 0.35, 1.2, 0.8, -0.5);
-      });
+      if (!rig.wasDestroyed && t.destroyed) {
+        rig.wasDestroyed = true;
+        // Enhanced tower collapse burst (stone + sparks + rising dark smoke)
+        const gy = getTerrainHeight(t.x, t.y);
+        worldToThreeInto(t.x, t.y, gy + 0.9, this.tmpPos);
+        this.triggerShake(7.0, 0.38);
+        this.spawnParticleBurst(this.tmpPos, 14, PALETTE.stoneWall, 0.36, 5.2, 0.9);
+        this.spawnParticleBurst(this.tmpPos, 10, PALETTE.slate, 0.42, 2.2, 1.0, -1.2);
+        this.spawnVfxEffect('ring', t.x, t.y, gy + 0.14, 0xf97316, 0.4, 3.0, 0.48, 0.85);
+      }
+      rig.update(t, dt, timeSec, this.handleTowerSmoke);
     }
     for (const [id, rig] of this.towerRigs.entries()) {
       if (!active.has(id)) {
@@ -436,7 +1048,8 @@ export class ArenaRenderer3D {
   }
 
   private syncUnits(snap: GameStateSnapshot, dt: number, timeSec: number): void {
-    const active = new Set<string>();
+    const active = this.activeUnitIds;
+    active.clear();
     for (const u of snap.units) {
       active.add(u.id);
       let rig = this.unitRigs.get(u.id);
@@ -449,15 +1062,138 @@ export class ArenaRenderer3D {
     }
     for (const [id, rig] of this.unitRigs.entries()) {
       if (!active.has(id)) {
-        this.scene.remove(rig.group);
-        rig.dispose();
         this.unitRigs.delete(id);
+        // Spawn CR-style death dissipation particles + 0.25s shrink/tumble exit
+        const burstY = rig.groundY + (rig.isAir ? 2.0 : 0.55);
+        worldToThreeInto(rig.visX, rig.visY, burstY, this.tmpPos);
+        const teamBurstCol = rig.isMine ? PALETTE.blueLight : PALETTE.redLight;
+        this.spawnParticleBurst(this.tmpPos, 7, teamBurstCol, 0.17, 3.4, 0.42, 8.5);
+        this.spawnParticleBurst(
+          this.tmpPos,
+          5,
+          rig.isBuilding ? PALETTE.stoneWall : 0xe879f9,
+          rig.isBuilding ? 0.22 : 0.14,
+          rig.isBuilding ? 3.8 : 2.9,
+          0.46,
+          rig.isBuilding ? 10.0 : 4.5
+        );
+
+        if (this.dyingUnits.length >= MAX_DYING_UNITS) {
+          const evicted = this.dyingUnits.shift()!;
+          this.scene.remove(evicted.rig.group);
+          evicted.rig.dispose();
+        }
+        this.dyingUnits.push({ rig, age: 0, maxAge: UNIT_DEATH_DURATION });
       }
     }
   }
 
+  private updateDyingUnits(dt: number): void {
+    let writeIdx = 0;
+    for (let i = 0; i < this.dyingUnits.length; i++) {
+      const entry = this.dyingUnits[i];
+      entry.age += dt;
+      if (entry.age >= entry.maxAge) {
+        this.scene.remove(entry.rig.group);
+        entry.rig.dispose();
+        continue;
+      }
+      entry.rig.updateDying(dt, entry.age / entry.maxAge);
+      this.dyingUnits[writeIdx++] = entry;
+    }
+    this.dyingUnits.length = writeIdx;
+  }
+
+  /**
+   * Batches ALL live + dying units' ground AO shadows, team rings, charge auras & stun halos
+   * into 4 global InstancedMesh draw calls (zero per-unit geometry/material allocation).
+   */
+  private updateUnitOverlayInstances(timeSec: number): void {
+    let aoCount = 0;
+    let ringCount = 0;
+    let chargeCount = 0;
+    let stunCount = 0;
+
+    const dummy = this.tmpDummy;
+    const col = this.tmpColor;
+    const stunSpin = timeSec * 4.2;
+
+    const emitRig = (rig: VoxelUnitRig, isDying: boolean): void => {
+      const wx = rig.visX - 9;
+      const wz = rig.visY - 16;
+      const gy = rig.groundY;
+      const scaleFactor = isDying ? rig.deathScale : rig.deployScale;
+
+      if (aoCount < MAX_UNIT_INSTANCES) {
+        const aoR = rig.radius * 1.35 * scaleFactor;
+        dummy.position.set(wx, gy + (rig.isAir ? 0.014 : 0.012), wz);
+        dummy.rotation.set(0, 0, 0);
+        dummy.scale.set(aoR, 1, aoR);
+        dummy.updateMatrix();
+        this.unitAoInstanced.setMatrixAt(aoCount++, dummy.matrix);
+      }
+
+      if (!isDying && ringCount < MAX_UNIT_INSTANCES) {
+        const r = rig.radius * scaleFactor;
+        dummy.position.set(wx, gy + (rig.isAir ? 0.022 : 0.02), wz);
+        dummy.rotation.set(0, 0, 0);
+        dummy.scale.set(r, 1, r);
+        dummy.updateMatrix();
+        this.unitTeamRingInstanced.setMatrixAt(ringCount, dummy.matrix);
+        col.setHex(rig.isMine ? PALETTE.blueLight : PALETTE.redLight);
+        this.unitTeamRingInstanced.setColorAt(ringCount, col);
+        ringCount++;
+      }
+
+      if (!isDying && rig.isCharging && rig.chargeAuraRadius > 0 && chargeCount < MAX_UNIT_INSTANCES) {
+        const pulse = 1 + Math.sin(timeSec * 12) * 0.06;
+        const r = rig.chargeAuraRadius * pulse;
+        dummy.position.set(wx, gy + 0.028, wz);
+        dummy.rotation.set(0, 0, 0);
+        dummy.scale.set(r, 1, r);
+        dummy.updateMatrix();
+        this.unitChargeAuraInstanced.setMatrixAt(chargeCount++, dummy.matrix);
+      }
+
+      if (!isDying && rig.isStunned && stunCount < MAX_UNIT_INSTANCES) {
+        const r = rig.radius;
+        const y = (rig.isAir ? 0 : gy) + rig.bodyElevation + rig.stunHeight;
+        dummy.position.set(wx, y, wz);
+        dummy.rotation.set(0, stunSpin, 0);
+        dummy.scale.set(r, 1, r);
+        dummy.updateMatrix();
+        this.unitStunRingInstanced.setMatrixAt(stunCount++, dummy.matrix);
+      }
+    };
+
+    for (const rig of this.unitRigs.values()) {
+      emitRig(rig, false);
+    }
+    for (let i = 0; i < this.dyingUnits.length; i++) {
+      emitRig(this.dyingUnits[i].rig, true);
+    }
+
+    this.unitAoInstanced.count = aoCount;
+    if (aoCount > 0) this.unitAoInstanced.instanceMatrix.needsUpdate = true;
+
+    this.unitTeamRingInstanced.count = ringCount;
+    if (ringCount > 0) {
+      this.unitTeamRingInstanced.instanceMatrix.needsUpdate = true;
+      if (this.unitTeamRingInstanced.instanceColor) {
+        this.unitTeamRingInstanced.instanceColor.needsUpdate = true;
+      }
+    }
+
+    this.unitChargeAuraInstanced.count = chargeCount;
+    if (chargeCount > 0) this.unitChargeAuraInstanced.instanceMatrix.needsUpdate = true;
+
+    this.unitStunRingInstanced.count = stunCount;
+    if (stunCount > 0) this.unitStunRingInstanced.instanceMatrix.needsUpdate = true;
+  }
+
   private syncTraps(snap: GameStateSnapshot): void {
-    const active = new Set<string>();
+    const active = this.activeTrapIds;
+    active.clear();
     for (const tr of snap.traps) {
       active.add(tr.id);
       let rig = this.trapRigs.get(tr.id);
@@ -477,23 +1213,40 @@ export class ArenaRenderer3D {
     }
   }
 
-  private syncProjectiles(snap: GameStateSnapshot, timeSec: number): void {
-    const active = new Set<string>();
+  private syncProjectiles(snap: GameStateSnapshot, dt: number, timeSec: number): void {
+    const active = this.activeProjIds;
+    active.clear();
+    const lerpAlpha = 1 - Math.exp(-26 * dt);
+
     for (const p of snap.projectiles) {
       active.add(p.id);
       let entry = this.projMeshes.get(p.id);
       if (!entry) {
-        entry = this.createProjectileGroup(p);
+        entry = this.createProjectileGroup(p, p.owner === snap.mySide);
         this.projMeshes.set(p.id, entry);
         this.scene.add(entry.group);
+      } else {
+        const jump = Math.hypot(p.x - entry.visX, p.y - entry.visY);
+        if (jump > 5.0) {
+          entry.visX = p.x;
+          entry.visY = p.y;
+          entry.visProgress = p.progress;
+        } else {
+          entry.visX += (p.x - entry.visX) * lerpAlpha;
+          entry.visY += (p.y - entry.visY) * lerpAlpha;
+          entry.visProgress += (p.progress - entry.visProgress) * lerpAlpha;
+        }
       }
+
+      const prog = entry.visProgress;
       const arc =
         p.style === 'emp_pulse'
-          ? Math.sin(p.progress * Math.PI) * 5.2 + 1.2
+          ? Math.sin(prog * Math.PI) * 5.2 + 1.2
           : p.style === 'tower_shot'
-            ? 2.4 * TOWER_VISUAL_SCALE - p.progress * (2.4 * TOWER_VISUAL_SCALE - 0.95)
-            : 1.0 + Math.sin(p.progress * Math.PI) * 0.8;
-      entry.group.position.copy(worldToThree(p.x, p.y, arc));
+            ? 2.58 - prog * (2.58 - 0.95)
+            : 1.05 + Math.sin(prog * Math.PI) * 0.8;
+      entry.group.position.set(entry.visX - 9, arc, entry.visY - 16);
+
       if (entry.empRig) {
         entry.group.rotation.set(0, 0, 0);
         if (entry.empRig.ringA) {
@@ -517,19 +1270,24 @@ export class ArenaRenderer3D {
     }
   }
 
-  private createProjectileGroup(p: ProjectileSnapshot): ProjectileEntry {
+  private createProjectileGroup(p: ProjectileSnapshot, isMine: boolean): ProjectileEntry {
     const g = new THREE.Group();
-    const entry: ProjectileEntry = { group: g };
+    const entry: ProjectileEntry = {
+      group: g,
+      visX: p.x,
+      visY: p.y,
+      visProgress: p.progress
+    };
     if (p.style === 'emp_pulse') {
-      const orb = makeBox(0.55, 0.55, 0.55, PALETTE.purpleEmp, {
-        emissive: PALETTE.cyanGlow,
+      const orb = makeBox(0.55, 0.55, 0.55, isMine ? PALETTE.purpleEmp : PALETTE.redMain, {
+        emissive: isMine ? PALETTE.cyanGlow : PALETTE.redLight,
         emissiveIntensity: 0.9
       });
       g.add(orb);
 
       const attachEmp = (tpl: THREE.Group) => {
         if (entry.disposed || entry.empRig) return;
-        const rig = instantiateCustomModel(tpl, 'emp_pulse', true);
+        const rig = instantiateCustomModel(tpl, 'emp_pulse', isMine);
         rig.root.position.y = -0.42;
         orb.visible = false;
         g.add(rig.root);
@@ -548,8 +1306,8 @@ export class ArenaRenderer3D {
       const patch = makeBox(0.38, 0.14, 0.14, PALETTE.charcoal);
       g.add(ball, patch);
     } else if (p.style === 'emp_bolt') {
-      const bolt = makeBox(0.34, 0.34, 0.34, PALETTE.cyanGlow, {
-        emissive: PALETTE.cyanGlow,
+      const bolt = makeBox(0.34, 0.34, 0.34, isMine ? PALETTE.cyanGlow : PALETTE.redLight, {
+        emissive: isMine ? PALETTE.cyanGlow : PALETTE.redMain,
         emissiveIntensity: 1.0
       });
       g.add(bolt);
@@ -567,35 +1325,119 @@ export class ArenaRenderer3D {
   }
 
   private acquireParticleSlot(color: number): Particle3D | null {
-    const mat = getVoxelMat(color, { roughness: 0.85, metalness: 0.05 });
-    for (const slot of this.particlePool) {
+    const cap = this.maxActiveParticles;
+    let oldest: Particle3D | null = null;
+    for (let i = 0; i < cap; i++) {
+      const slot = this.particlePool[i];
       if (!slot.active) {
-        slot.mesh.material = mat;
+        slot.colorHex = color;
         return slot;
       }
+      if (!oldest || slot.life < oldest.life) {
+        oldest = slot;
+      }
     }
-    if (this.particlePool.length < MAX_PARTICLES) {
-      const mesh = new THREE.Mesh(this.particleGeo, mat);
-      mesh.castShadow = false;
-      mesh.receiveShadow = false;
-      mesh.visible = false;
-      this.scene.add(mesh);
-      const slot: Particle3D = {
-        mesh,
-        active: false,
-        baseSize: 1,
-        vx: 0,
-        vy: 0,
-        vz: 0,
-        gravity: 9.5,
-        life: 0,
-        maxLife: 1,
-        vRot: 0
-      };
-      this.particlePool.push(slot);
-      return slot;
+    // Recycle oldest near-expired particle instead of dropping high-priority bursts
+    if (oldest) {
+      oldest.colorHex = color;
+      return oldest;
     }
     return null;
+  }
+
+  private spawnVfxEffect(
+    kind: 'ring' | 'slash',
+    wx: number,
+    wy: number,
+    elevation: number,
+    color: number,
+    startScale: number,
+    endScale: number,
+    duration: number,
+    opacity = 0.85,
+    spinSpeed = 0
+  ): void {
+    let slot: VfxEffect3D | null = null;
+    let oldest: VfxEffect3D | null = null;
+    for (let i = 0; i < this.vfxPool.length; i++) {
+      const fx = this.vfxPool[i];
+      if (!fx.active) {
+        slot = fx;
+        break;
+      }
+      if (!oldest || fx.life < oldest.life) {
+        oldest = fx;
+      }
+    }
+    if (!slot) {
+      if (this.vfxPool.length < MAX_VFX_EFFECTS) {
+        const mat = new THREE.MeshBasicMaterial({
+          color,
+          transparent: true,
+          opacity,
+          side: THREE.DoubleSide,
+          depthWrite: false
+        });
+        const mesh = new THREE.Mesh(kind === 'ring' ? this.vfxRingGeo : this.vfxSlashGeo, mat);
+        mesh.castShadow = false;
+        mesh.receiveShadow = false;
+        mesh.visible = false;
+        this.scene.add(mesh);
+        slot = {
+          mesh,
+          mat,
+          active: false,
+          kind,
+          startScale,
+          endScale,
+          baseOpacity: opacity,
+          life: 0,
+          maxLife: duration,
+          spinSpeed
+        };
+        this.vfxPool.push(slot);
+      } else {
+        slot = oldest;
+      }
+    }
+    if (!slot) return;
+
+    slot.kind = kind;
+    slot.mesh.geometry = kind === 'ring' ? this.vfxRingGeo : this.vfxSlashGeo;
+    slot.mat.color.setHex(color);
+    slot.mat.opacity = opacity;
+    slot.baseOpacity = opacity;
+    slot.startScale = startScale;
+    slot.endScale = endScale;
+    slot.life = duration;
+    slot.maxLife = duration;
+    slot.spinSpeed = spinSpeed;
+    slot.active = true;
+    slot.mesh.position.set(wx - 9, elevation, wy - 16);
+    slot.mesh.rotation.set(0, kind === 'slash' ? Math.random() * Math.PI * 2 : 0, 0);
+    slot.mesh.scale.setScalar(startScale);
+    slot.mesh.visible = true;
+  }
+
+  private updateVfxEffects(dt: number): void {
+    for (let i = 0; i < this.vfxPool.length; i++) {
+      const fx = this.vfxPool[i];
+      if (!fx.active) continue;
+      fx.life -= dt;
+      if (fx.life <= 0) {
+        fx.active = false;
+        fx.mesh.visible = false;
+        continue;
+      }
+      const t = 1 - fx.life / Math.max(0.01, fx.maxLife);
+      const easeOut = 1 - (1 - t) * (1 - t);
+      const scale = fx.startScale + (fx.endScale - fx.startScale) * easeOut;
+      fx.mesh.scale.setScalar(scale);
+      if (fx.spinSpeed !== 0) {
+        fx.mesh.rotation.y += fx.spinSpeed * dt;
+      }
+      fx.mat.opacity = fx.baseOpacity * (1 - t);
+    }
   }
 
   private spawnParticleBurst(
@@ -607,15 +1449,20 @@ export class ArenaRenderer3D {
     life: number,
     gravity = 9.5
   ): void {
-    for (let i = 0; i < count; i++) {
+    const scaledCount =
+      this.graphicsSettings.particleDensity === 'reduced'
+        ? Math.max(1, Math.ceil(count * 0.45))
+        : count;
+    for (let i = 0; i < scaledCount; i++) {
       const slot = this.acquireParticleSlot(color);
       if (!slot) break;
       slot.active = true;
       slot.baseSize = size;
-      slot.mesh.position.copy(origin);
-      slot.mesh.rotation.set(0, 0, 0);
-      slot.mesh.scale.setScalar(size);
-      slot.mesh.visible = true;
+      slot.x = origin.x;
+      slot.y = origin.y;
+      slot.z = origin.z;
+      slot.rx = 0;
+      slot.ry = 0;
 
       const angle = Math.random() * Math.PI * 2;
       const spd = speed * (0.45 + Math.random() * 0.7);
@@ -630,77 +1477,151 @@ export class ArenaRenderer3D {
   }
 
   private processVfxParticles(snap: GameStateSnapshot): void {
+    const active = this.activeVfxIds;
+    active.clear();
+
     for (const v of snap.vfx) {
+      active.add(v.id);
       if (this.seenVfxIds.has(v.id)) continue;
       this.seenVfxIds.add(v.id);
-      const pos = worldToThree(v.x, v.y, 0.6);
+      const groundY = getTerrainHeight(v.x, v.y);
+      worldToThreeInto(v.x, v.y, groundY + 0.55, this.tmpPos);
 
       if (v.kind === 'crown_explosion') {
-        this.triggerShake(6, 0.35);
-        this.spawnParticleBurst(pos, 16, PALETTE.gold, 0.32, 5.5, 0.9);
-        this.spawnParticleBurst(pos, 12, PALETTE.stoneWall, 0.35, 4.5, 0.8);
+        this.triggerShake(7.0, 0.38);
+        this.spawnParticleBurst(this.tmpPos, 20, PALETTE.gold, 0.34, 5.8, 0.92);
+        this.spawnParticleBurst(this.tmpPos, 14, PALETTE.stoneWall, 0.35, 4.6, 0.85);
+        this.spawnVfxEffect('ring', v.x, v.y, groundY + 0.09, PALETTE.gold, 0.6, v.radius ?? 3.1, 0.58, 0.92);
       } else if (v.kind === 'emp_blast') {
+        const radius = v.radius ?? 3.2;
+        const empColor = parseHexColor(v.color, PALETTE.purpleEmp);
         this.triggerShake(4, 0.22);
-        this.spawnParticleBurst(pos, 14, PALETTE.cyanGlow, 0.24, 5.2, 0.55, 2.0);
+        this.spawnParticleBurst(this.tmpPos, 14, PALETTE.cyanGlow, 0.24, 5.2, 0.55, 2.0);
+        // Dramatic dual expanding 3D EMP shockwave rings matching exact blast radius
+        this.spawnVfxEffect('ring', v.x, v.y, groundY + 0.12, empColor, 0.45, radius, 0.48, 0.92);
+        this.spawnVfxEffect('ring', v.x, v.y, groundY + 0.16, PALETTE.cyanGlow, 0.25, radius * 0.88, 0.36, 0.85);
       } else if (v.kind === 'spike_pop') {
         this.triggerShake(2.5, 0.14);
-        this.spawnParticleBurst(pos, 10, PALETTE.chrome, 0.18, 3.8, 0.45);
+        this.spawnParticleBurst(this.tmpPos, 10, PALETTE.chrome, 0.18, 3.8, 0.45);
+        this.spawnVfxEffect('ring', v.x, v.y, groundY + 0.08, PALETTE.cyanGlow, 0.35, v.radius ?? 1.9, 0.34, 0.78);
       } else if (v.kind === 'summon_burst') {
-        this.spawnParticleBurst(pos, 12, 0x34d399, 0.22, 3.4, 0.6, 1.5);
+        const summonColor = parseHexColor(v.color, 0x34d399);
+        this.spawnParticleBurst(this.tmpPos, 12, summonColor, 0.22, 3.4, 0.6, 1.5);
+        this.spawnVfxEffect('ring', v.x, v.y, groundY + 0.08, summonColor, 0.3, v.radius ?? 1.5, 0.44, 0.8);
+      } else if (v.kind === 'deploy_ring') {
+        const deployColor = parseHexColor(v.color, 0x5ac8fa);
+        this.spawnVfxEffect('ring', v.x, v.y, groundY + 0.07, deployColor, 0.25, v.radius ?? 1.05, 0.42, 0.82);
+      } else if (v.kind === 'reveal_ping') {
+        const pingColor = parseHexColor(v.color, 0x38bdf8);
+        this.spawnVfxEffect('ring', v.x, v.y, groundY + 0.1, pingColor, 0.25, v.radius ?? 1.7, 0.55, 0.9);
+        this.spawnParticleBurst(this.tmpPos, 6, pingColor, 0.16, 2.8, 0.4, 1.5);
+      } else if (v.kind === 'bite_slash') {
+        const slashColor = parseHexColor(v.color, 0xf59e0b);
+        this.spawnVfxEffect('slash', v.x, v.y, groundY + 0.68, slashColor, 0.45, (v.radius ?? 0.55) * 1.9, 0.22, 0.92, 10);
+        this.spawnParticleBurst(this.tmpPos, 5, slashColor, 0.13, 2.6, 0.28, 6.0);
       }
     }
-    if (this.seenVfxIds.size > 500) {
-      this.seenVfxIds.clear();
+
+    // Sliding prune: evict only expired VFX IDs so active events never replay or double-shake
+    for (const id of this.seenVfxIds) {
+      if (!active.has(id)) {
+        this.seenVfxIds.delete(id);
+      }
     }
   }
 
   private updateParticles(dt: number): void {
-    for (const p of this.particlePool) {
+    const cap = this.maxActiveParticles;
+    const dummy = this.tmpDummy;
+    const col = this.tmpColor;
+    let writeIdx = 0;
+
+    for (let i = 0; i < cap; i++) {
+      const p = this.particlePool[i];
       if (!p.active) continue;
       p.life -= dt;
       if (p.life <= 0) {
         p.active = false;
-        p.mesh.visible = false;
         continue;
       }
       p.vy -= p.gravity * dt;
-      p.mesh.position.x += p.vx * dt;
-      p.mesh.position.y = Math.max(0.08, p.mesh.position.y + p.vy * dt);
-      p.mesh.position.z += p.vz * dt;
-      p.mesh.rotation.x += p.vRot * dt;
-      p.mesh.rotation.y += p.vRot * dt;
+      p.x += p.vx * dt;
+      p.y = Math.max(0.08, p.y + p.vy * dt);
+      p.z += p.vz * dt;
+      p.rx += p.vRot * dt;
+      p.ry += p.vRot * dt;
       const s = p.baseSize * Math.max(0.05, p.life / p.maxLife);
-      p.mesh.scale.setScalar(s);
+
+      dummy.position.set(p.x, p.y, p.z);
+      dummy.rotation.set(p.rx, p.ry, 0);
+      dummy.scale.setScalar(s);
+      dummy.updateMatrix();
+      this.particleInstanced.setMatrixAt(writeIdx, dummy.matrix);
+      col.setHex(p.colorHex);
+      this.particleInstanced.setColorAt(writeIdx, col);
+      writeIdx++;
+    }
+
+    this.particleInstanced.count = writeIdx;
+    if (writeIdx > 0) {
+      this.particleInstanced.instanceMatrix.needsUpdate = true;
+      if (this.particleInstanced.instanceColor) {
+        this.particleInstanced.instanceColor.needsUpdate = true;
+      }
     }
   }
 
   private updateDeployMask(snap: GameStateSnapshot, selectedCard: CardId | null): void {
     if (!selectedCard) {
       this.maskGroup.visible = false;
+      this.deployGridGroup.visible = false;
       return;
     }
     const card = CARD_DEFS[selectedCard];
-    if (!card || card.kind === 'spell') {
+    if (!card) {
       this.maskGroup.visible = false;
+      this.deployGridGroup.visible = false;
+      return;
+    }
+
+    const zFlip = snap.mySide === 0 ? 1 : -1;
+    this.deployGridGroup.visible = true;
+
+    if (card.kind === 'spell') {
+      this.maskGroup.visible = false;
+      this.gridFullArena.visible = true;
+      this.gridOwnHalf.visible = false;
+      this.gridLeftPocket.visible = false;
+      this.gridRightPocket.visible = false;
       return;
     }
 
     this.maskGroup.visible = true;
     const enemySide: Side = snap.mySide === 0 ? 1 : 0;
-    const enemyTowers = snap.towers.filter((t) => t.owner === enemySide);
-    const leftDown = enemyTowers.some(
-      (t) => t.destroyed && t.x < ARENA_WIDTH / 2 && t.role !== 'king'
-    );
-    const rightDown = enemyTowers.some(
-      (t) => t.destroyed && t.x > ARENA_WIDTH / 2 && t.role !== 'king'
-    );
+    let leftDown = false;
+    let rightDown = false;
+    for (const t of snap.towers) {
+      if (t.owner !== enemySide || !t.destroyed || t.role === 'king') continue;
+      if (t.x < ARENA_WIDTH / 2) leftDown = true;
+      else if (t.x > ARENA_WIDTH / 2) rightDown = true;
+    }
 
-    this.maskMainMesh.position.z = snap.mySide === 0 ? -8.5 : 8.5;
-    const pocketZ = snap.mySide === 0 ? -4.0 : 4.0;
+    // Red forbidden zone covers enemy half + river + bank buffer (wy in [0, 17.2] or [14.8, 32])
+    this.maskMainMesh.position.z = snap.mySide === 0 ? -7.4 : 7.4;
+    const pocketZ = snap.mySide === 0 ? -4.1 : 4.1;
     this.maskLeftPocket.visible = leftDown;
-    this.maskLeftPocket.position.set(-4.5, 0.08, pocketZ);
+    this.maskLeftPocket.position.set(-4.15, 0.082, pocketZ);
     this.maskRightPocket.visible = rightDown;
-    this.maskRightPocket.position.set(4.5, 0.08, pocketZ);
+    this.maskRightPocket.position.set(4.15, 0.082, pocketZ);
+
+    // 1x1 chessboard snap grid exclusively over legal deployable tiles
+    this.gridFullArena.visible = false;
+    this.gridOwnHalf.visible = true;
+    this.gridOwnHalf.scale.z = zFlip;
+    this.gridLeftPocket.visible = leftDown;
+    this.gridLeftPocket.scale.z = zFlip;
+    this.gridRightPocket.visible = rightDown;
+    this.gridRightPocket.scale.z = zFlip;
   }
 
   private updateDeployPreview3D(
@@ -708,13 +1629,16 @@ export class ArenaRenderer3D {
     preview: DeployPreview | null,
     timeSec: number
   ): void {
+    this.spellLockTargets.length = 0;
     if (!preview) {
       this.previewGroup.visible = false;
+      this.spellTargetRingInstanced.count = 0;
       return;
     }
     const card = CARD_DEFS[preview.cardId];
     if (!card) {
       this.previewGroup.visible = false;
+      this.spellTargetRingInstanced.count = 0;
       return;
     }
 
@@ -727,11 +1651,12 @@ export class ArenaRenderer3D {
     );
 
     this.previewGroup.visible = true;
-    const pos = worldToThree(preview.worldX, preview.worldY, 0);
+    const groundY = getTerrainHeight(preview.worldX, preview.worldY);
+    const pos = worldToThreeInto(preview.worldX, preview.worldY, groundY, this.tmpPos);
     const tileX = Math.floor(preview.worldX) + 0.5 - 9;
     const tileZ = Math.floor(preview.worldY) + 0.5 - 16;
 
-    this.previewTile.position.set(tileX, 0.09, tileZ);
+    this.previewTile.position.set(tileX, groundY + 0.045, tileZ);
     (this.previewTile.material as THREE.MeshBasicMaterial).color.setHex(
       check.ok ? 0x5ac8fa : 0xff453a
     );
@@ -742,22 +1667,97 @@ export class ArenaRenderer3D {
         : card.unit.radius + 0.35
       : undefined;
     const r = card.spell?.radius ?? card.trap?.triggerRadius ?? unitRadiusOrRange ?? 1.2;
-    this.previewRing.position.set(pos.x, 0.1, pos.z);
+    this.previewRing.position.set(pos.x, groundY + 0.055, pos.z);
     this.previewRing.scale.set(r, r, 1);
     (this.previewRing.material as THREE.MeshBasicMaterial).color.setHex(
       check.ok ? 0x5ac8fa : 0xff453a
     );
 
-    this.previewSolidDot.position.set(pos.x, 0.12, pos.z);
+    this.previewSolidDot.position.set(pos.x, groundY + 0.07, pos.z);
     (this.previewSolidDot.material as THREE.MeshBasicMaterial).color.setHex(
       check.ok ? 0xffffff : 0xff453a
     );
 
-    this.previewPinMesh.position.set(pos.x, 0.45 + Math.sin(timeSec * 8) * 0.1, pos.z);
+    this.previewPinMesh.position.set(pos.x, groundY + 0.4 + Math.sin(timeSec * 8) * 0.1, pos.z);
     this.previewPinMesh.rotation.y = timeSec * 3.5;
-    const pinMat = this.previewPinMesh.material as THREE.MeshStandardMaterial;
-    pinMat.color.setHex(check.ok ? 0xffffff : 0xff453a);
-    pinMat.emissive.setHex(check.ok ? 0x5ac8fa : 0xff453a);
+    this.previewPinMat.color.setHex(check.ok ? 0xffffff : 0xff453a);
+    this.previewPinMat.emissive.setHex(check.ok ? 0x5ac8fa : 0xff453a);
+
+    // Spell target lock-on highlights matching exact server blast radius formulas
+    let lockCount = 0;
+    if (card.spell && check.ok) {
+      const spellRad = card.spell.radius;
+      const enemySide: Side = snap.mySide === 0 ? 1 : 0;
+      const pulse = 1.18 + Math.sin(timeSec * 14) * 0.1;
+      const dummy = this.tmpDummy;
+
+      for (const u of snap.units) {
+        if (u.owner !== enemySide || u.hp <= 0) continue;
+        const rig = this.unitRigs.get(u.id);
+        const ux = rig ? rig.visX : u.x;
+        const uy = rig ? rig.visY : u.y;
+        if (Math.hypot(u.x - preview.worldX, u.y - preview.worldY) <= spellRad + u.radius * 0.4) {
+          const gy = getTerrainHeight(ux, uy);
+          if (lockCount < MAX_SPELL_TARGETS) {
+            const ringScale = Math.max(0.55, u.radius * 1.15) * pulse;
+            dummy.position.set(ux - 9, gy + 0.075, uy - 16);
+            dummy.rotation.set(0, 0, 0);
+            dummy.scale.set(ringScale, 1, ringScale);
+            dummy.updateMatrix();
+            this.spellTargetRingInstanced.setMatrixAt(lockCount++, dummy.matrix);
+          }
+          this.spellLockTargets.push({
+            wx: ux,
+            wy: uy,
+            elev: gy + (u.layer === 'air' ? 2.2 : 1.05),
+            isTower: false
+          });
+        }
+      }
+
+      for (const t of snap.towers) {
+        if (t.owner !== enemySide || t.destroyed) continue;
+        if (Math.hypot(t.x - preview.worldX, t.y - preview.worldY) <= spellRad + t.radius) {
+          if (lockCount < MAX_SPELL_TARGETS) {
+            const ringScale = t.radius * 1.18 * pulse;
+            dummy.position.set(t.x - 9, 0.12, t.y - 16);
+            dummy.rotation.set(0, 0, 0);
+            dummy.scale.set(ringScale, 1, ringScale);
+            dummy.updateMatrix();
+            this.spellTargetRingInstanced.setMatrixAt(lockCount++, dummy.matrix);
+          }
+          this.spellLockTargets.push({
+            wx: t.x,
+            wy: t.y,
+            elev: (t.role === 'king' ? 2.8 : 2.6) * TOWER_VISUAL_SCALE,
+            isTower: true
+          });
+        }
+      }
+
+      if (card.spell.destroysHiddenTraps) {
+        for (const tr of snap.traps) {
+          if (tr.owner !== enemySide) continue;
+          if (Math.hypot(tr.x - preview.worldX, tr.y - preview.worldY) <= spellRad + 0.5) {
+            const gy = getTerrainHeight(tr.x, tr.y);
+            if (lockCount < MAX_SPELL_TARGETS) {
+              const ringScale = 0.9 * pulse;
+              dummy.position.set(tr.x - 9, gy + 0.075, tr.y - 16);
+              dummy.rotation.set(0, 0, 0);
+              dummy.scale.set(ringScale, 1, ringScale);
+              dummy.updateMatrix();
+              this.spellTargetRingInstanced.setMatrixAt(lockCount++, dummy.matrix);
+            }
+            this.spellLockTargets.push({ wx: tr.x, wy: tr.y, elev: gy + 0.4, isTower: false });
+          }
+        }
+      }
+    }
+
+    this.spellTargetRingInstanced.count = lockCount;
+    if (lockCount > 0) {
+      this.spellTargetRingInstanced.instanceMatrix.needsUpdate = true;
+    }
   }
 
   private drawGlassPill(
@@ -825,16 +1825,22 @@ export class ArenaRenderer3D {
 
       const rig = this.towerRigs.get(tower.id);
       const isMine = tower.owner === snap.mySide;
-      const topScreen = this.worldToScreen(
-        tower.x,
-        tower.y,
-        (tower.role === 'king' ? 3.62 : 3.55) * TOWER_VISUAL_SCALE + 0.12
-      );
+      if (
+        !this.projectToHud(
+          tower.x,
+          tower.y,
+          (tower.role === 'king' ? 3.62 : 3.55) * TOWER_VISUAL_SCALE + 0.12
+        )
+      ) {
+        continue;
+      }
+      const sx = this.tmpHudPt.sx;
+      const sy = this.tmpHudPt.sy;
 
       this.drawHpBar(
         ctx,
-        topScreen.sx,
-        topScreen.sy - 4,
+        sx,
+        sy - 4,
         tower.role === 'king' ? 58 : 50,
         11,
         tower.hp,
@@ -845,8 +1851,8 @@ export class ArenaRenderer3D {
       );
 
       if (tower.role === 'king' && !tower.awake) {
-        const zY = topScreen.sy - 2 + Math.sin(timeSec * 3) * 2;
-        this.drawGlassPill(ctx, topScreen.sx + 34, zY, 'Zzz', {
+        const zY = sy - 2 + Math.sin(timeSec * 3) * 2;
+        this.drawGlassPill(ctx, sx + 34, zY, 'Zzz', {
           fontSize: 8.5,
           height: 13,
           padX: 5,
@@ -861,29 +1867,33 @@ export class ArenaRenderer3D {
       const rig = this.unitRigs.get(u.id);
       const wx = rig ? rig.visX : u.x;
       const wy = rig ? rig.visY : u.y;
+      const baseElev = u.layer === 'air' ? 0 : getTerrainHeight(wx, wy);
       const elev =
-        u.kind === 'club_drone'
+        baseElev +
+        (u.kind === 'club_drone'
           ? 2.85
           : u.kind === 'disco_zombie'
             ? 2.3
             : u.kind === 'campus_tesla'
               ? 2.4
               : u.kind === 'buyi_kennel'
-                ? 2.35
+                ? 1.92
                 : u.kind === 'pe_juggernaut'
                   ? 1.95
                   : u.kind === 'wild_dog' ||
                       u.kind === 'weak_wild_dog' ||
                       u.kind === 'buyi_wild_dog'
                     ? 1.35
-                    : 1.8;
-      const top = this.worldToScreen(wx, wy, elev);
+                    : 1.8);
+      if (!this.projectToHud(wx, wy, elev)) continue;
+      const sx = this.tmpHudPt.sx;
+      const sy = this.tmpHudPt.sy;
       const isMine = u.owner === snap.mySide;
 
       this.drawHpBar(
         ctx,
-        top.sx,
-        top.sy,
+        sx,
+        sy,
         28,
         4.5,
         u.hp,
@@ -893,8 +1903,14 @@ export class ArenaRenderer3D {
         false
       );
 
+      // CR-style circular 1s deploy countdown clock above activating units/buildings
+      if (u.deployTimer > 0 && u.maxDeployTime > 0) {
+        const progress = 1 - Math.max(0, Math.min(1, u.deployTimer / u.maxDeployTime));
+        this.drawDeployClock(ctx, sx, sy - 13, progress, isMine);
+      }
+
       if (u.slowTimer > 0) {
-        this.drawGlassPill(ctx, top.sx, top.sy + 13, '减速', {
+        this.drawGlassPill(ctx, sx, sy + 13, '减速', {
           fontSize: 9,
           height: 14,
           padX: 5.5,
@@ -906,9 +1922,15 @@ export class ArenaRenderer3D {
     }
 
     for (const tr of snap.traps) {
-      const pos = this.worldToScreen(tr.x, tr.y, 0.2);
+      if (!this.projectToHud(tr.x, tr.y, getTerrainHeight(tr.x, tr.y) + 0.2)) continue;
+      const sx = this.tmpHudPt.sx;
+      const sy = this.tmpHudPt.sy;
+      if (tr.armTimer > 0) {
+        const armProgress = 1 - Math.max(0, Math.min(1, tr.armTimer / 0.6));
+        this.drawDeployClock(ctx, sx, sy - 10, armProgress, tr.owner === snap.mySide);
+      }
       const label = tr.revealed ? '已显形地刺' : `隐形地刺 · ${tr.charges}`;
-      this.drawGlassPill(ctx, pos.sx, pos.sy + 14, label, {
+      this.drawGlassPill(ctx, sx, sy + 14, label, {
         fontSize: 9.5,
         height: 15,
         padX: 6.5,
@@ -916,6 +1938,25 @@ export class ArenaRenderer3D {
         border: tr.revealed ? 'rgba(255, 105, 97, 0.42)' : 'rgba(90, 200, 250, 0.36)',
         textColor: tr.revealed ? '#fda4af' : '#bae6fd'
       });
+    }
+
+    // Draw crisp HUD lock-on chevrons over enemy units/towers inside spell blast preview
+    if (this.spellLockTargets.length > 0) {
+      const pulseR = 11 + Math.sin(timeSec * 14) * 1.8;
+      ctx.save();
+      ctx.strokeStyle = 'rgba(255, 69, 58, 0.95)';
+      ctx.fillStyle = 'rgba(255, 59, 48, 0.22)';
+      ctx.lineWidth = 1.75;
+      for (let i = 0; i < this.spellLockTargets.length; i++) {
+        const tgt = this.spellLockTargets[i];
+        if (!this.projectToHud(tgt.wx, tgt.wy, tgt.elev)) continue;
+        const r = tgt.isTower ? pulseR * 1.35 : pulseR;
+        ctx.beginPath();
+        ctx.arc(this.tmpHudPt.sx, this.tmpHudPt.sy, r, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.stroke();
+      }
+      ctx.restore();
     }
 
     if (preview) {
@@ -928,34 +1969,47 @@ export class ArenaRenderer3D {
           card,
           snap.towers
         );
-        const pt = this.worldToScreen(preview.worldX, preview.worldY, 0.12);
-        const pinCol = check.ok ? '#5ac8fa' : '#ff453a';
+        if (
+          this.projectToHud(
+            preview.worldX,
+            preview.worldY,
+            getTerrainHeight(preview.worldX, preview.worldY) + 0.12
+          )
+        ) {
+          const sx = this.tmpHudPt.sx;
+          const sy = this.tmpHudPt.sy;
+          const pinCol = check.ok ? '#5ac8fa' : '#ff453a';
 
-        ctx.save();
-        ctx.fillStyle = pinCol;
-        ctx.strokeStyle = 'rgba(12, 13, 18, 0.85)';
-        ctx.lineWidth = 2;
-        ctx.beginPath();
-        ctx.arc(pt.sx, pt.sy, 6, 0, Math.PI * 2);
-        ctx.fill();
-        ctx.stroke();
+          ctx.save();
+          ctx.fillStyle = pinCol;
+          ctx.strokeStyle = 'rgba(12, 13, 18, 0.85)';
+          ctx.lineWidth = 2;
+          ctx.beginPath();
+          ctx.arc(sx, sy, 6, 0, Math.PI * 2);
+          ctx.fill();
+          ctx.stroke();
 
-        ctx.fillStyle = '#ffffff';
-        ctx.beginPath();
-        ctx.arc(pt.sx - 1.3, pt.sy - 1.3, 2, 0, Math.PI * 2);
-        ctx.fill();
-        ctx.restore();
+          ctx.fillStyle = '#ffffff';
+          ctx.beginPath();
+          ctx.arc(sx - 1.3, sy - 1.3, 2, 0, Math.PI * 2);
+          ctx.fill();
+          ctx.restore();
 
-        const msg = check.ok ? `落点 · ${card.name}` : '不可部署';
-        this.drawGlassPill(ctx, pt.sx, pt.sy - 20, msg, {
-          fontSize: 10.5,
-          height: 18,
-          padX: 8,
-          bg: 'rgba(14, 15, 22, 0.78)',
-          border: check.ok ? 'rgba(90, 200, 250, 0.5)' : 'rgba(255, 69, 58, 0.52)',
-          textColor: check.ok ? '#f5f5f7' : '#fecaca',
-          dotColor: pinCol
-        });
+          const lockSuffix =
+            card.spell && check.ok && this.spellLockTargets.length > 0
+              ? ` · 命中 ${this.spellLockTargets.length}`
+              : '';
+          const msg = check.ok ? `落点 · ${card.name}${lockSuffix}` : '不可部署';
+          this.drawGlassPill(ctx, sx, sy - 20, msg, {
+            fontSize: 10.5,
+            height: 18,
+            padX: 8,
+            bg: 'rgba(14, 15, 22, 0.78)',
+            border: check.ok ? 'rgba(90, 200, 250, 0.5)' : 'rgba(255, 69, 58, 0.52)',
+            textColor: check.ok ? '#f5f5f7' : '#fecaca',
+            dotColor: pinCol
+          });
+        }
       }
     }
 
@@ -966,8 +2020,57 @@ export class ArenaRenderer3D {
     }
   }
 
+  private drawDeployClock(
+    ctx: CanvasRenderingContext2D,
+    cx: number,
+    cy: number,
+    progress: number,
+    isMine: boolean
+  ): void {
+    const r = 9;
+    const startAngle = -Math.PI / 2;
+    const endAngle = startAngle + progress * Math.PI * 2;
+
+    ctx.save();
+    // Dark recessed circular clock dial
+    ctx.fillStyle = 'rgba(12, 16, 26, 0.88)';
+    ctx.beginPath();
+    ctx.arc(cx, cy, r + 1.4, 0, Math.PI * 2);
+    ctx.fill();
+
+    // Glowing sweeping team-colored sector
+    ctx.fillStyle = isMine ? '#38bdf8' : '#fb7185';
+    ctx.beginPath();
+    ctx.moveTo(cx, cy);
+    ctx.arc(cx, cy, r - 0.8, startAngle, endAngle, false);
+    ctx.closePath();
+    ctx.fill();
+
+    // Outer crisp rim
+    ctx.strokeStyle = 'rgba(255, 255, 255, 0.85)';
+    ctx.lineWidth = 1.4;
+    ctx.beginPath();
+    ctx.arc(cx, cy, r, 0, Math.PI * 2);
+    ctx.stroke();
+
+    // Sweeping white clock hand + center dot
+    ctx.strokeStyle = '#ffffff';
+    ctx.lineWidth = 1.6;
+    ctx.lineCap = 'round';
+    ctx.beginPath();
+    ctx.moveTo(cx, cy);
+    ctx.lineTo(cx + Math.cos(endAngle) * (r - 2), cy + Math.sin(endAngle) * (r - 2));
+    ctx.stroke();
+
+    ctx.fillStyle = '#ffffff';
+    ctx.beginPath();
+    ctx.arc(cx, cy, 1.6, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.restore();
+  }
+
   private drawCallout(ctx: CanvasRenderingContext2D, v: VfxEvent): void {
-    const pos = this.worldToScreen(v.x, v.y, 1.9);
+    if (!this.projectToHud(v.x, v.y, 1.9)) return;
     const progress = 1 - Math.max(0, v.ttl / Math.max(0.05, v.maxTtl));
     const popScale =
       progress < 0.16
@@ -978,7 +2081,7 @@ export class ArenaRenderer3D {
 
     ctx.save();
     ctx.globalAlpha = Math.max(0, 1 - Math.max(0, progress - 0.55) / 0.45);
-    ctx.translate(pos.sx, pos.sy - progress * 26);
+    ctx.translate(this.tmpHudPt.sx, this.tmpHudPt.sy - progress * 26);
     ctx.scale(popScale, popScale);
 
     ctx.font = `700 11.5px ${HUD_FONT}`;
@@ -1016,11 +2119,12 @@ export class ArenaRenderer3D {
     const r = showNumber ? 3 : 2;
 
     ctx.save();
+    ctx.translate(x, y);
 
     // Recessed architectural dark bezel
     ctx.fillStyle = 'rgba(12, 14, 18, 0.92)';
     ctx.beginPath();
-    ctx.roundRect(x - 1.5, y - 1.5, width + 3, height + 3, r + 1);
+    ctx.roundRect(-1.5, -1.5, width + 3, height + 3, r + 1);
     ctx.fill();
 
     ctx.strokeStyle = 'rgba(255, 255, 255, 0.14)';
@@ -1030,34 +2134,32 @@ export class ArenaRenderer3D {
     // Deep empty bar trough
     ctx.fillStyle = 'rgba(22, 24, 30, 0.95)';
     ctx.beginPath();
-    ctx.roundRect(x, y, width, height, r);
+    ctx.roundRect(0, 0, width, height, r);
     ctx.fill();
 
     if (trailRatio > ratio) {
       ctx.fillStyle = 'rgba(255, 244, 214, 0.9)';
       ctx.beginPath();
-      ctx.roundRect(x, y, width * trailRatio, height, r);
+      ctx.roundRect(0, 0, width * trailRatio, height, r);
       ctx.fill();
     }
 
     if (ratio > 0) {
       const fillW = Math.max(2, width * ratio);
-      const barGrad = ctx.createLinearGradient(x, y, x, y + height);
-      if (isMine) {
-        barGrad.addColorStop(0, '#3b8ef3');
-        barGrad.addColorStop(1, '#1a62d6');
-      } else {
-        barGrad.addColorStop(0, '#eb4446');
-        barGrad.addColorStop(1, '#b91c24');
-      }
-      ctx.fillStyle = barGrad;
+      ctx.fillStyle = showNumber
+        ? isMine
+          ? this.hpGradTowerMine
+          : this.hpGradTowerEnemy
+        : isMine
+          ? this.hpGradUnitMine
+          : this.hpGradUnitEnemy;
       ctx.beginPath();
-      ctx.roundRect(x, y, fillW, height, r);
+      ctx.roundRect(0, 0, fillW, height, r);
       ctx.fill();
 
       // Delicate 1px specular top edge
       ctx.fillStyle = 'rgba(255, 255, 255, 0.22)';
-      ctx.fillRect(x + 0.5, y, Math.max(0, fillW - 1), 1);
+      ctx.fillRect(0.5, 0, Math.max(0, fillW - 1), 1);
     }
 
     if (showNumber) {
@@ -1068,7 +2170,7 @@ export class ArenaRenderer3D {
       ctx.shadowBlur = 2;
       ctx.shadowOffsetY = 1;
       ctx.fillStyle = '#ffffff';
-      ctx.fillText(String(Math.max(0, Math.round(hp))), cx, y + height / 2 + 0.5);
+      ctx.fillText(String(Math.max(0, Math.round(hp))), width / 2, height / 2 + 0.5);
     }
 
     ctx.restore();

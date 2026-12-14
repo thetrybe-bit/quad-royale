@@ -11,7 +11,10 @@
     "build": "npm run build:client && npm run build:server",
     "start": "node dist/server/index.mjs",
     "dev": "npm run build && npm start",
-    "dev:watch": "tsx watch server/index.ts"
+    "dev:client": "vite",
+    "dev:watch": "tsx watch server/index.ts",
+    "studio": "node tools/model-studio/src/studio_server.mjs",
+    "models:build": "node tools/model-studio/src/build_all.mjs"
   },
   "dependencies": {
     "express": "^4.21.2",

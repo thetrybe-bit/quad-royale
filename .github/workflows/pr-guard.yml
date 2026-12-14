@@ -5,6 +5,7 @@ on:
     branches: [main]
   pull_request:
     branches: [main]
+    types: [opened, synchronize, reopened, labeled, unlabeled]
 
 permissions:
   contents: read
@@ -45,20 +46,22 @@ jobs:
 
       - name: Enforce card-and-model-only contributor scope
         env:
-          PR_ACTOR: ${{ github.actor }}
+          PR_AUTHOR: ${{ github.event.pull_request.user.login }}
           HAS_OVERRIDE: ${{ contains(github.event.pull_request.labels.*.name, 'allow-core-changes') }}
           BASE_SHA: ${{ github.event.pull_request.base.sha }}
           HEAD_SHA: ${{ github.event.pull_request.head.sha }}
         run: |
-          if [ "$PR_ACTOR" = "thetrybe-bit" ] || [ "$HAS_OVERRIDE" = "true" ]; then
-            echo "Bypassing path guard for maintainer or allow-core-changes label."
+          if [ "$PR_AUTHOR" = "thetrybe-bit" ] || [ "$HAS_OVERRIDE" = "true" ]; then
+            echo "Bypassing path guard for maintainer PR or allow-core-changes label."
             exit 0
           fi
 
           if git cat-file -e "${HEAD_SHA}^{commit}" 2>/dev/null; then
             CHANGED_FILES=$(git -c core.quotepath=false diff --name-only "${BASE_SHA}...${HEAD_SHA}")
+          elif git rev-parse --verify -q HEAD^2 >/dev/null 2>&1; then
+            CHANGED_FILES=$(git -c core.quotepath=false diff --name-only HEAD^1...HEAD^2)
           else
-            CHANGED_FILES=$(git -c core.quotepath=false diff --name-only "${BASE_SHA}" HEAD)
+            CHANGED_FILES=$(git -c core.quotepath=false diff --name-only "${BASE_SHA}...HEAD")
           fi
 
           if [ -z "$CHANGED_FILES" ]; then
@@ -66,23 +69,66 @@ jobs:
             exit 0
           fi
 
+          MAX_GLB_BYTES=$((10 * 1024 * 1024))
           BLOCKED=""
+          OVERSIZE=""
+          SYMLINKS=""
+
           while IFS= read -r file; do
             [ -z "$file" ] && continue
+
+            # Reject symlinks inside PR changes
+            if git ls-files -s -- "$file" | awk '{print $1}' | grep -qx '120000'; then
+              echo "BLOCKED (symlink): $file"
+              SYMLINKS="${SYMLINKS}\n - ${file}"
+              continue
+            fi
+
             case "$file" in
-              tools/model-studio/*|public/models/*|public/art/cards/*|public/audio/*|shared/cards.ts|card-ideas/*|models/README.md)
+              tools/model-studio/*.html|tools/model-studio/src/*.mjs|\
+              public/models/*.glb|\
+              public/art/cards/*.png|public/art/cards/*.jpg|public/art/cards/*.jpeg|public/art/cards/*.webp|\
+              public/art/sprites/*.png|public/art/sprites/*.jpg|public/art/sprites/*.jpeg|public/art/sprites/*.webp|\
+              public/audio/manifest.json|public/audio/*.mp3|public/audio/*.wav|public/audio/*.ogg|public/audio/*.md|\
+              public/audio/*/*.mp3|public/audio/*/*.wav|public/audio/*/*.ogg|public/audio/*/*.md|\
+              public/audio/*/*/*.mp3|public/audio/*/*/*.wav|public/audio/*/*/*.ogg|public/audio/*/*/*.md|\
+              shared/cards.ts|card-ideas/*.md|models/README.md)
                 echo "ALLOWED: $file"
                 ;;
               *)
                 echo "BLOCKED: $file"
                 BLOCKED="${BLOCKED}\n - ${file}"
+                continue
+                ;;
+            esac
+
+            # Enforce 10MB max size for .glb assets
+            case "$file" in
+              public/models/*.glb)
+                if [ -f "$file" ]; then
+                  SIZE=$(wc -c < "$file")
+                  if [ "$SIZE" -gt "$MAX_GLB_BYTES" ]; then
+                    echo "BLOCKED (>10MB GLB): $file (${SIZE} bytes)"
+                    OVERSIZE="${OVERSIZE}\n - ${file} (${SIZE} bytes)"
+                  fi
+                fi
                 ;;
             esac
           done <<< "$CHANGED_FILES"
 
+          if [ -n "$SYMLINKS" ]; then
+            echo "::error::Symlinks are not permitted in contributor PRs:${SYMLINKS}"
+            exit 1
+          fi
+
+          if [ -n "$OVERSIZE" ]; then
+            echo "::error::GLB model exceeds 10MB size limit:${OVERSIZE}"
+            exit 1
+          fi
+
           if [ -n "$BLOCKED" ]; then
-            echo "::error::This PR modifies locked core files outside the card/model contributor scope:${BLOCKED}"
-            echo "Allowed paths: tools/model-studio/, public/models/, public/art/cards/, public/audio/, shared/cards.ts, card-ideas/, models/README.md"
+            echo "::error::This PR modifies locked core files or disallowed asset extensions outside the card/model contributor scope:${BLOCKED}"
+            echo "Allowed paths: tools/model-studio/(*.html, src/*.mjs), public/models/*.glb (<=10MB), public/art/{cards,sprites}/*.{png,jpg,jpeg,webp}, public/audio/(manifest.json, *.{mp3,wav,ogg,md}), shared/cards.ts, card-ideas/*.md, models/README.md"
             echo "Maintainer @thetrybe-bit can add label 'allow-core-changes' if intentional."
             exit 1
           fi

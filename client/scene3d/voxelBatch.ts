@@ -1,5 +1,10 @@
 import * as THREE from 'three';
-import { getVoxelMat, type VoxelMatOpts } from './palette.js';
+import {
+  DEFAULT_VOXEL_METALNESS,
+  DEFAULT_VOXEL_ROUGHNESS,
+  getVoxelMat,
+  type VoxelMatOpts
+} from './palette.js';
 
 interface BoxInstance {
   x: number;
@@ -19,7 +24,20 @@ interface Bucket {
   items: BoxInstance[];
 }
 
-const unitBoxGeo = new THREE.BoxGeometry(1, 1, 1);
+let unitBoxGeo: THREE.BoxGeometry | null = null;
+function getUnitBoxGeo(): THREE.BoxGeometry {
+  if (!unitBoxGeo) {
+    unitBoxGeo = new THREE.BoxGeometry(1, 1, 1);
+  }
+  return unitBoxGeo;
+}
+
+export function disposeVoxelBatchCache(): void {
+  if (unitBoxGeo) {
+    unitBoxGeo.dispose();
+    unitBoxGeo = null;
+  }
+}
 
 /**
  * Batches thousands of static micro-voxels into a handful of InstancedMesh draw calls
@@ -42,8 +60,8 @@ export class VoxelBatcher {
     const receiveShadow = opts?.receiveShadow ?? true;
     const rotY = opts?.rotY ?? 0;
 
-    const r = opts?.roughness ?? 0.78;
-    const m = opts?.metalness ?? 0.05;
+    const r = opts?.roughness ?? DEFAULT_VOXEL_ROUGHNESS;
+    const m = opts?.metalness ?? DEFAULT_VOXEL_METALNESS;
     const em = opts?.emissive ?? 0x000000;
     const ei = opts?.emissiveIntensity ?? 0;
     const tr = opts?.transparent ?? false;
@@ -60,6 +78,7 @@ export class VoxelBatcher {
 
   public build(targetGroup: THREE.Group): number {
     const dummy = new THREE.Object3D();
+    const sharedBox = getUnitBoxGeo();
     let totalInstances = 0;
 
     for (const bucket of this.buckets.values()) {
@@ -68,7 +87,7 @@ export class VoxelBatcher {
       totalInstances += count;
 
       const mat = getVoxelMat(bucket.color, bucket.opts);
-      const inst = new THREE.InstancedMesh(unitBoxGeo, mat, count);
+      const inst = new THREE.InstancedMesh(sharedBox, mat, count);
       inst.castShadow = bucket.castShadow;
       inst.receiveShadow = bucket.receiveShadow;
 
@@ -81,6 +100,7 @@ export class VoxelBatcher {
         inst.setMatrixAt(i, dummy.matrix);
       }
       inst.instanceMatrix.needsUpdate = true;
+      inst.computeBoundingSphere();
       targetGroup.add(inst);
     }
     return totalInstances;

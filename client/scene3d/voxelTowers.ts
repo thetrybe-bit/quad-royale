@@ -3,15 +3,20 @@ import type { TowerSnapshot } from '../../shared/types.js';
 import {
   disposeLoadedJointRig,
   getCachedModelSync,
+  getHitFlashMaterial,
   instantiateCustomModel,
+  setJointRigHitFlash,
   tryLoadCustomModel,
   type LoadedJointRig
 } from './modelLoader.js';
-import { makeBox, PALETTE, worldToThree } from './palette.js';
+import { makeBox, PALETTE, worldToThreeInto } from './palette.js';
 import { createContactShadow } from './proceduralTextures.js';
 import { VoxelBatcher } from './voxelBatch.js';
 
 export const TOWER_VISUAL_SCALE = 0.85;
+
+const tmpTargetPos = new THREE.Vector3();
+const tmpSmokePos = new THREE.Vector3();
 
 function lerpAngle(current: number, target: number, alpha: number): number {
   let diff = ((target - current + Math.PI) % (Math.PI * 2)) - Math.PI;
@@ -27,18 +32,28 @@ export class VoxelTowerRig {
   private rubbleGroup = new THREE.Group();
   private turretPivot = new THREE.Group();
   private barrelGroup = new THREE.Group();
-  private muzzleFlash: THREE.Mesh;
+  private muzzleFlash: THREE.Mesh | null = null;
   private awakeRing: THREE.Mesh | null = null;
 
   private glbRig: LoadedJointRig | null = null;
   private glbMuzzleFlash: THREE.Mesh | null = null;
+  private fallbackBuilt = false;
+  private fallbackMeshes: THREE.Mesh[] = [];
+  private fallbackOrigMats: (THREE.Material | THREE.Material[])[] = [];
+  private fallbackFlashing = false;
+  private rubbleBuilt = false;
   private disposed = false;
   private ownedGeos: THREE.BufferGeometry[] = [];
   private ownedMats: THREE.Material[] = [];
   private baseFacingYaw: number;
+  private teamMain: number;
 
-  private role: TowerSnapshot['role'];
+  public readonly role: TowerSnapshot['role'];
+  public readonly worldX: number;
+  public readonly worldY: number;
+  public wasDestroyed: boolean;
   private isMine: boolean;
+  private currentAwake: boolean;
   private turretYaw = 0;
   private baseTurretY = 2.65;
   private lastHp: number;
@@ -49,12 +64,15 @@ export class VoxelTowerRig {
 
   constructor(tower: TowerSnapshot, isMine: boolean) {
     this.role = tower.role;
+    this.worldX = tower.x;
+    this.worldY = tower.y;
+    this.wasDestroyed = tower.destroyed;
     this.isMine = isMine;
+    this.currentAwake = tower.awake;
     this.lastHp = tower.hp;
     this.trailHp = tower.hp;
 
-    const pos = worldToThree(tower.x, tower.y, 0);
-    this.group.position.copy(pos);
+    worldToThreeInto(tower.x, tower.y, 0, this.group.position);
     this.group.scale.setScalar(TOWER_VISUAL_SCALE);
 
     const frontDir = tower.owner === 0 ? -1 : 1; // Faces toward center river
@@ -63,10 +81,10 @@ export class VoxelTowerRig {
 
     // Soft ground contact shadow AO decal + grounded stone pad so tower anchors into courtyard
     const towerAo = createContactShadow(
-      tower.role === 'king' ? 2.45 : 2.02,
-      tower.role === 'king' ? 2.45 : 2.02,
-      0.58,
-      0.054 / TOWER_VISUAL_SCALE
+      tower.role === 'king' ? 2.65 : 2.2,
+      tower.role === 'king' ? 2.65 : 2.2,
+      0.56,
+      0.056 / TOWER_VISUAL_SCALE
     );
     this.intactGroup.add(towerAo);
 
@@ -80,28 +98,86 @@ export class VoxelTowerRig {
     courtyardPad.position.y = 0.042 / TOWER_VISUAL_SCALE;
     this.intactGroup.add(courtyardPad);
 
-    // Ground team identification ring
+    // Ground team identification ring positioned cleanly above courtyardPad top (local 0.0794)
     const teamRingGeo =
       tower.role === 'king'
-        ? new THREE.RingGeometry(1.62, 1.78, 40)
-        : new THREE.RingGeometry(1.28, 1.42, 36);
+        ? new THREE.RingGeometry(1.76, 1.94, 44)
+        : new THREE.RingGeometry(1.42, 1.58, 40);
     teamRingGeo.rotateX(-Math.PI / 2);
     const teamRingMat = new THREE.MeshBasicMaterial({
       color: isMine ? PALETTE.blueLight : PALETTE.redLight,
       transparent: true,
-      opacity: 0.52,
-      side: THREE.DoubleSide
+      opacity: 0.65,
+      side: THREE.DoubleSide,
+      depthWrite: false
     });
     this.ownedGeos.push(teamRingGeo);
     this.ownedMats.push(teamRingMat);
     const teamRing = new THREE.Mesh(teamRingGeo, teamRingMat);
-    teamRing.position.y = 0.064 / TOWER_VISUAL_SCALE;
+    teamRing.position.y = 0.092;
     this.intactGroup.add(teamRing);
+
+    // Golden awake ring for King Tower (built unconditionally so GLB & fallback both display it)
+    if (tower.role === 'king') {
+      const ringGeo = new THREE.RingGeometry(1.98, 2.2, 44);
+      ringGeo.rotateX(-Math.PI / 2);
+      const ringMat = new THREE.MeshBasicMaterial({
+        color: PALETTE.gold,
+        transparent: true,
+        opacity: 0.78,
+        side: THREE.DoubleSide,
+        depthWrite: false
+      });
+      this.ownedGeos.push(ringGeo);
+      this.ownedMats.push(ringMat);
+      this.awakeRing = new THREE.Mesh(ringGeo, ringMat);
+      this.awakeRing.position.y = 0.102;
+      this.awakeRing.visible = tower.awake;
+      this.intactGroup.add(this.awakeRing);
+    }
 
     const teamMain = isMine ? PALETTE.blueMain : PALETTE.redMain;
     const teamDark = isMine ? PALETTE.blueDark : PALETTE.redDark;
     const teamLight = isMine ? PALETTE.blueLight : PALETTE.redLight;
     const roofTileHighlight = isMine ? PALETTE.roofTileBlueLight : PALETTE.roofTileRedLight;
+    this.teamMain = teamMain;
+
+    // Custom GLB Container facing center river
+    this.glbContainer.rotation.y = this.baseFacingYaw;
+    this.intactGroup.add(this.glbContainer);
+
+    // Lazy fallback: only construct procedural voxel fallback & GPU buffers if GLB isn't cached yet
+    const modelId = tower.role === 'king' ? 'tower_king' : 'tower_princess';
+    const cached = getCachedModelSync(modelId);
+    if (cached) {
+      this.attachGlb(cached);
+    } else {
+      this.buildFallbackTower(tower, teamMain, teamDark, teamLight, roofTileHighlight, frontDir);
+      void tryLoadCustomModel(modelId).then((tpl) => {
+        if (tpl && !this.disposed) this.attachGlb(tpl);
+      });
+    }
+
+    if (tower.destroyed) {
+      this.ensureRubbleBuilt();
+    }
+    this.intactGroup.visible = !tower.destroyed;
+    this.rubbleGroup.visible = tower.destroyed;
+
+    this.group.add(this.intactGroup);
+    this.group.add(this.rubbleGroup);
+  }
+
+  private buildFallbackTower(
+    tower: TowerSnapshot,
+    teamMain: number,
+    teamDark: number,
+    teamLight: number,
+    roofTileHighlight: number,
+    frontDir: number
+  ): void {
+    if (this.fallbackBuilt) return;
+    this.fallbackBuilt = true;
 
     const staticBatch = new VoxelBatcher();
     if (tower.role === 'king') {
@@ -114,7 +190,9 @@ export class VoxelTowerRig {
     staticBatch.build(this.fallbackGroup);
 
     // Fine Detailed Rooftop Rotating Turret & Recoiling Barrel (Procedural Fallback)
-    this.turretPivot.position.set(0, this.baseTurretY, 0);
+    const startRetracted = tower.role === 'king' && !tower.awake;
+    this.turretPivot.position.set(0, startRetracted ? this.baseTurretY - 0.85 : this.baseTurretY, 0);
+    this.turretPivot.visible = !startRetracted;
     this.turretPivot.rotation.y = this.turretYaw;
 
     const turretRing = makeBox(0.84, 0.14, 0.84, PALETTE.slate);
@@ -167,28 +245,36 @@ export class VoxelTowerRig {
 
     this.turretPivot.add(this.barrelGroup);
     this.fallbackGroup.add(this.turretPivot);
-
     this.intactGroup.add(this.fallbackGroup);
 
-    // Custom GLB Container facing center river
-    this.glbContainer.rotation.y = this.baseFacingYaw;
-    this.intactGroup.add(this.glbContainer);
+    this.fallbackGroup.traverse((obj) => {
+      const mesh = obj as THREE.Mesh;
+      if (mesh.isMesh && mesh !== this.muzzleFlash) {
+        this.fallbackMeshes.push(mesh);
+        this.fallbackOrigMats.push(mesh.material);
+      }
+    });
+  }
 
-    const modelId = tower.role === 'king' ? 'tower_king' : 'tower_princess';
-    const cached = getCachedModelSync(modelId);
-    if (cached) {
-      this.attachGlb(cached);
+  private ensureRubbleBuilt(): void {
+    if (this.rubbleBuilt) return;
+    this.rubbleBuilt = true;
+    this.buildRubble(this.teamMain);
+  }
+
+  private setFallbackHitFlash(active: boolean): void {
+    if (!this.fallbackBuilt || this.fallbackFlashing === active) return;
+    this.fallbackFlashing = active;
+    if (active) {
+      const flashMat = getHitFlashMaterial();
+      for (let i = 0; i < this.fallbackMeshes.length; i++) {
+        this.fallbackMeshes[i].material = flashMat;
+      }
     } else {
-      void tryLoadCustomModel(modelId).then((tpl) => {
-        if (tpl && !this.disposed) this.attachGlb(tpl);
-      });
+      for (let i = 0; i < this.fallbackMeshes.length; i++) {
+        this.fallbackMeshes[i].material = this.fallbackOrigMats[i];
+      }
     }
-
-    this.buildRubble(teamMain);
-    this.rubbleGroup.visible = false;
-
-    this.group.add(this.intactGroup);
-    this.group.add(this.rubbleGroup);
   }
 
   private attachGlb(template: THREE.Group): void {
@@ -197,7 +283,17 @@ export class VoxelTowerRig {
     const rig = instantiateCustomModel(template, modelId, this.isMine);
     this.glbRig = rig;
     this.glbContainer.add(rig.root);
-    this.fallbackGroup.visible = false;
+    if (this.fallbackBuilt) {
+      this.setFallbackHitFlash(false);
+      this.fallbackGroup.visible = false;
+    }
+
+    // Keep sleeping King Tower turret retracted immediately on frame 0 (no pop-down flash)
+    if (this.role === 'king' && rig.turret && !this.currentAwake) {
+      const restY = rig.rest.turret?.pos.y ?? 2.82;
+      rig.turret.position.y = restY - 0.72;
+      rig.turret.visible = false;
+    }
 
     if (rig.barrel) {
       const flash = makeBox(0.38, 0.38, 0.38, PALETTE.warmLamp, {
@@ -216,12 +312,15 @@ export class VoxelTowerRig {
   public dispose(): void {
     if (this.disposed) return;
     this.disposed = true;
+    this.setFallbackHitFlash(false);
     disposeLoadedJointRig(this.glbRig);
     this.glbRig = null;
     for (const geo of this.ownedGeos) geo.dispose();
     for (const mat of this.ownedMats) mat.dispose();
     this.ownedGeos.length = 0;
     this.ownedMats.length = 0;
+    this.fallbackMeshes.length = 0;
+    this.fallbackOrigMats.length = 0;
     for (const grp of [this.fallbackGroup, this.rubbleGroup]) {
       grp.traverse((obj) => {
         if (obj instanceof THREE.InstancedMesh) {
@@ -396,21 +495,6 @@ export class VoxelTowerRig {
     b.add(0, 2.85, 0, 1.06, 0.08, 1.06, PALETTE.slate);
     b.add(0, 2.93, 0, 0.78, 0.1, 0.78, teamDark);
     b.add(0, 3.01, 0, 0.36, 0.08, 0.36, PALETTE.goldDark);
-
-    const ringGeo = new THREE.RingGeometry(1.48, 1.68, 36);
-    ringGeo.rotateX(-Math.PI / 2);
-    const ringMat = new THREE.MeshBasicMaterial({
-      color: PALETTE.gold,
-      transparent: true,
-      opacity: 0.65,
-      side: THREE.DoubleSide
-    });
-    this.ownedGeos.push(ringGeo);
-    this.ownedMats.push(ringMat);
-    this.awakeRing = new THREE.Mesh(ringGeo, ringMat);
-    this.awakeRing.position.y = 0.06;
-    this.awakeRing.visible = false;
-    this.intactGroup.add(this.awakeRing);
   }
 
   private buildRubble(teamMain: number): void {
@@ -436,8 +520,9 @@ export class VoxelTowerRig {
     timeSec: number,
     onSmoke?: (worldPos: THREE.Vector3) => void
   ): void {
+    this.currentAwake = tower.awake;
     if (tower.hp < this.lastHp) {
-      this.hitFlash = 0.11;
+      this.hitFlash = 0.08;
       this.recoil = 1.0;
     }
     this.lastHp = tower.hp;
@@ -445,9 +530,21 @@ export class VoxelTowerRig {
     this.hitFlash = Math.max(0, this.hitFlash - dt);
     this.recoil = Math.max(0, this.recoil - dt * 5);
 
+    if (tower.destroyed) {
+      this.ensureRubbleBuilt();
+      setJointRigHitFlash(this.glbRig, false);
+      this.setFallbackHitFlash(false);
+    }
     this.intactGroup.visible = !tower.destroyed;
     this.rubbleGroup.visible = tower.destroyed;
     if (tower.destroyed) return;
+
+    // Zero-clone pure-white hit flash on damage
+    if (this.glbRig) {
+      setJointRigHitFlash(this.glbRig, this.hitFlash > 0);
+    } else {
+      this.setFallbackHitFlash(this.hitFlash > 0);
+    }
 
     const shake = this.recoil * 0.06;
     this.intactGroup.position.set(
@@ -458,14 +555,16 @@ export class VoxelTowerRig {
 
     if (this.role === 'king' && this.awakeRing) {
       this.awakeRing.visible = tower.awake;
-      const s = 1 + Math.sin(timeSec * 5) * 0.04;
-      this.awakeRing.scale.set(s, 1, s);
+      if (tower.awake) {
+        const s = 1 + Math.sin(timeSec * 5) * 0.04;
+        this.awakeRing.scale.set(s, 1, s);
+      }
     }
 
     if (tower.awake && tower.targetX !== undefined && tower.targetY !== undefined) {
-      const targetPos = worldToThree(tower.targetX, tower.targetY, 0);
-      const dx = targetPos.x - this.group.position.x;
-      const dz = targetPos.z - this.group.position.z;
+      worldToThreeInto(tower.targetX, tower.targetY, 0, tmpTargetPos);
+      const dx = tmpTargetPos.x - this.group.position.x;
+      const dz = tmpTargetPos.z - this.group.position.z;
       const desiredYaw = Math.atan2(dx, dz);
       this.turretYaw = lerpAngle(this.turretYaw, desiredYaw, Math.min(1, dt * 12));
     } else if (tower.awake) {
@@ -494,7 +593,7 @@ export class VoxelTowerRig {
       if (this.glbMuzzleFlash) {
         this.glbMuzzleFlash.visible = tower.attackAnim > 0.12;
       }
-    } else {
+    } else if (this.fallbackBuilt) {
       if (this.role === 'king') {
         const targetY = tower.awake ? this.baseTurretY : this.baseTurretY - 0.85;
         this.turretPivot.position.y += (targetY - this.turretPivot.position.y) * Math.min(1, dt * 8);
@@ -504,20 +603,21 @@ export class VoxelTowerRig {
       this.turretPivot.rotation.y = this.turretYaw;
       const kick = tower.attackAnim > 0 ? Math.sin((tower.attackAnim / 0.22) * Math.PI) * 0.28 : 0;
       this.barrelGroup.position.z = 0.24 - kick;
-      this.muzzleFlash.visible = tower.attackAnim > 0.12;
+      if (this.muzzleFlash) {
+        this.muzzleFlash.visible = tower.attackAnim > 0.12;
+      }
     }
 
     if (tower.hp < tower.maxHp * 0.5 && onSmoke) {
       this.smokeTimer -= dt;
       if (this.smokeTimer <= 0) {
         this.smokeTimer = 0.22;
-        onSmoke(
-          new THREE.Vector3(
-            this.group.position.x + (Math.random() - 0.5) * 0.62,
-            2.45 * TOWER_VISUAL_SCALE,
-            this.group.position.z + (Math.random() - 0.5) * 0.62
-          )
+        tmpSmokePos.set(
+          this.group.position.x + (Math.random() - 0.5) * 0.62,
+          2.45 * TOWER_VISUAL_SCALE,
+          this.group.position.z + (Math.random() - 0.5) * 0.62
         );
+        onSmoke(tmpSmokePos);
       }
     }
   }

@@ -27,7 +27,6 @@ async function main() {
   const noseWet = mats.satin(0x141414);
   const eyeAmber = mats.glow(0xd97706, 0x92400e, 0.25);
   const eyePupil = mats.satin(0x0f172a);
-  const mouthDark = mats.clay(0x4a1920);
   const tongue = mats.satin(0xe05d6d);
   const fang = mats.satin(0xfaf6ee);
   const claw = mats.clay(0x1f1d1b);

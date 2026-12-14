@@ -1,4 +1,4 @@
-import type { CardDef, CardId, UnitStats } from './types.js';
+import type { CardDef, CardId, UnitKind, UnitStats } from './types.js';
 
 export const WEAK_WILD_DOG_STATS: UnitStats = {
   kind: 'weak_wild_dog',
@@ -316,6 +316,15 @@ export const ALL_CARD_IDS: CardId[] = [
   'buyi_kennel'
 ];
 
+export function getUnitStatsByKind(kind: UnitKind): UnitStats | undefined {
+  if (kind === 'weak_wild_dog') return WEAK_WILD_DOG_STATS;
+  if (kind === 'buyi_wild_dog') return BUYI_WILD_DOG_STATS;
+  if (Object.hasOwn(CARD_DEFS, kind)) {
+    return CARD_DEFS[kind as CardId].unit;
+  }
+  return undefined;
+}
+
 export const DEFAULT_DECK: CardId[] = [
   'wild_dog',
   'hidden_spikes',
@@ -327,13 +336,59 @@ export const DEFAULT_DECK: CardId[] = [
   'disco_zombie'
 ];
 
+export const BOT_DECK_POOL: readonly CardId[][] = [
+  [
+    'wild_dog',
+    'hidden_spikes',
+    'roller_charger',
+    'club_drone',
+    'archery_senior',
+    'emp_pulse',
+    'campus_tesla',
+    'buyi_kennel'
+  ],
+  [
+    'wild_dog',
+    'hidden_spikes',
+    'club_drone',
+    'archery_senior',
+    'emp_pulse',
+    'pe_juggernaut',
+    'disco_zombie',
+    'buyi_kennel'
+  ],
+  [
+    'wild_dog',
+    'hidden_spikes',
+    'roller_charger',
+    'club_drone',
+    'archery_senior',
+    'emp_pulse',
+    'pe_juggernaut',
+    'campus_tesla'
+  ]
+];
+
+export function pickBotDeck(index?: number): CardId[] {
+  const poolIdx =
+    typeof index === 'number' && Number.isInteger(index)
+      ? ((index % BOT_DECK_POOL.length) + BOT_DECK_POOL.length) % BOT_DECK_POOL.length
+      : Math.floor(Math.random() * BOT_DECK_POOL.length);
+  return [...BOT_DECK_POOL[poolIdx]];
+}
+
+const VALID_CARD_ID_SET = new Set<string>(ALL_CARD_IDS);
+
 export function validateDeck(deck?: unknown): CardId[] {
-  if (!Array.isArray(deck)) return [...DEFAULT_DECK];
+  if (!Array.isArray(deck) || deck.length === 0 || deck.length > 32) {
+    return [...DEFAULT_DECK];
+  }
   const unique: CardId[] = [];
   for (const item of deck) {
     if (
       typeof item === 'string' &&
-      item in CARD_DEFS &&
+      Object.hasOwn(CARD_DEFS, item) &&
+      VALID_CARD_ID_SET.has(item) &&
       !unique.includes(item as CardId)
     ) {
       unique.push(item as CardId);

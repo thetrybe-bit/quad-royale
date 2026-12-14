@@ -7,6 +7,7 @@ import {
 import {
   ARENA_HEIGHT,
   ARENA_WIDTH,
+  BRIDGES,
   DOUBLE_ELIXIR_START,
   ELIXIR_REGEN_BASE,
   ELIXIR_REGEN_DOUBLE,
@@ -14,6 +15,8 @@ import {
   isOnBridgeX,
   isValidDeployPosition,
   MAX_ELIXIR,
+  MAX_SPELLS_IN_FLIGHT_PER_SIDE,
+  MAX_TRAPS_PER_SIDE,
   MAX_UNITS_PER_SIDE,
   nearestBridgeX,
   OVERTIME_DURATION,
@@ -23,6 +26,12 @@ import {
   START_ELIXIR,
   TICK_DT
 } from '../shared/constants.js';
+import {
+  toWireProjectile,
+  toWireTower,
+  toWireTrap,
+  toWireUnit
+} from '../shared/snapshotCodec.js';
 import type {
   CardId,
   CardTag,
@@ -46,6 +55,7 @@ interface InternalTower extends TowerSnapshot {
   attackInterval: number;
   attackCooldown: number;
   stunTimer: number;
+  lockedTargetId?: string;
 }
 
 interface InternalUnit {
@@ -68,6 +78,8 @@ interface InternalUnit {
   facing: number;
   charging: boolean;
   chargeOnEnemyHalf: boolean;
+  chargeConsumed: boolean;
+  chargeCooldown: number;
   chargeTime: number;
   chargeTimer: number;
   chargeProgress: number;
@@ -91,6 +103,8 @@ interface InternalUnit {
   projectileSpeed?: number;
   projectileStyle?: 'arrow' | 'soccer' | 'emp_bolt';
   detectRadius?: number;
+  lockedTargetId?: string;
+  lockedTargetKind?: 'unit' | 'tower' | 'trap';
 }
 
 interface InternalTrap {
@@ -145,10 +159,69 @@ interface PlayerState {
   queue: CardId[];
 }
 
-function shuffleArray<T>(items: T[]): T[] {
+export interface BotGameView {
+  readonly tick: number;
+  readonly elapsed: number;
+  readonly phase: MatchPhase;
+  readonly doubleElixir: boolean;
+  readonly elixir: number;
+  readonly hand: readonly CardId[];
+  readonly towers: readonly TowerSnapshot[];
+  readonly units: readonly BotUnitView[];
+  readonly traps: readonly TrapSnapshot[];
+  readonly vfx: readonly VfxEvent[];
+}
+
+export interface BotUnitView {
+  readonly id: string;
+  readonly owner: Side;
+  readonly kind: UnitKind;
+  readonly layer: LayerType;
+  readonly x: number;
+  readonly y: number;
+  readonly hp: number;
+  readonly maxHp: number;
+  readonly radius: number;
+  readonly facing: number;
+  readonly charging: boolean;
+  readonly slowTimer: number;
+  readonly stunTimer: number;
+  readonly deployTimer: number;
+  readonly tags: readonly CardTag[];
+}
+
+export interface ProtocolSyncConfig {
+  deltaSync: boolean;
+  keyframeIntervalTicks: number;
+  omitStaticFields: boolean;
+  oneShotVfx: boolean;
+}
+
+function generateDefaultSeed(): number {
+  const webCrypto = globalThis.crypto;
+  if (webCrypto && typeof webCrypto.getRandomValues === 'function') {
+    const buf = new Uint32Array(1);
+    webCrypto.getRandomValues(buf);
+    return (buf[0] % 0x7ffffffe) + 1;
+  }
+  return Math.floor(Math.random() * 0x7ffffffe) + 1;
+}
+
+export function createSeededRng(seed: number): () => number {
+  let state = seed >>> 0;
+  if (state === 0) state = 0x6d2b79f5;
+  return () => {
+    state = (state + 0x6d2b79f5) >>> 0;
+    let t = Math.imul(state ^ (state >>> 15), 1 | state);
+    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
+}
+
+function shuffleArray<T>(items: T[], rng: () => number): T[] {
   const arr = [...items];
   for (let i = arr.length - 1; i > 0; i--) {
-    const j = Math.floor(Math.random() * (i + 1));
+    const j = Math.floor(rng() * (i + 1));
     [arr[i], arr[j]] = [arr[j], arr[i]];
   }
   return arr;
@@ -156,6 +229,18 @@ function shuffleArray<T>(items: T[]): T[] {
 
 function dist(ax: number, ay: number, bx: number, by: number): number {
   return Math.hypot(bx - ax, by - ay);
+}
+
+function round2(val: number): number {
+  return Math.round(val * 100) / 100;
+}
+
+function round3(val: number): number {
+  return Math.round(val * 1000) / 1000;
+}
+
+function floor2(val: number): number {
+  return Math.floor(val * 100 + 1e-6) / 100;
 }
 
 export class GameEngine {
@@ -166,12 +251,18 @@ export class GameEngine {
   public crowns: [number, number] = [0, 0];
   public winner: Side | 'draw' | null = null;
   public winReason = '';
+  public readonly seed: number;
+  public readonly initialDeck0: CardId[];
+  public readonly initialDeck1: CardId[];
 
+  private rng: () => number;
   private nextId = 1;
+  private nextSecretId = 1;
   private infiniteElixirSides = new Set<Side>();
   private players: [PlayerState, PlayerState];
   private towers: InternalTower[] = [];
   private units: InternalUnit[] = [];
+  private unitById = new Map<string, InternalUnit>();
   private traps: InternalTrap[] = [];
   private projectiles: InternalProjectile[] = [];
   private vfx: VfxEvent[] = [];
@@ -179,12 +270,20 @@ export class GameEngine {
   constructor(
     deck0?: CardId[],
     deck1?: CardId[],
-    options?: { skipShuffle?: boolean; infiniteElixirSides?: Side[] }
+    options?: { skipShuffle?: boolean; infiniteElixirSides?: Side[]; seed?: number }
   ) {
+    this.seed =
+      typeof options?.seed === 'number' && Number.isFinite(options.seed)
+        ? (options.seed >>> 0) || 1
+        : generateDefaultSeed();
+    this.rng = createSeededRng(this.seed);
+
     const d0 = validateDeck(deck0);
     const d1 = validateDeck(deck1);
-    const order0 = options?.skipShuffle ? d0 : shuffleArray(d0);
-    const order1 = options?.skipShuffle ? d1 : shuffleArray(d1);
+    this.initialDeck0 = [...d0];
+    this.initialDeck1 = [...d1];
+    const order0 = options?.skipShuffle ? d0 : shuffleArray(d0, this.rng);
+    const order1 = options?.skipShuffle ? d1 : shuffleArray(d1, this.rng);
 
     for (const side of options?.infiniteElixirSides ?? []) {
       this.infiniteElixirSides.add(side);
@@ -209,6 +308,10 @@ export class GameEngine {
 
   private genId(prefix: string): string {
     return `${prefix}_${this.nextId++}`;
+  }
+
+  private genSecretId(prefix: string): string {
+    return `${prefix}_s${this.nextSecretId++}`;
   }
 
   private initTowersForSide(side: Side): void {
@@ -283,18 +386,20 @@ export class GameEngine {
     }
   ): void {
     const ttl = opts?.ttl ?? 0.9;
-    this.vfx.push({
-      id: this.genId('vfx'),
+    const id = opts?.visibleTo !== undefined ? this.genSecretId('pvfx') : this.genId('vfx');
+    const ev: VfxEvent = {
+      id,
       kind,
       x,
       y,
-      radius: opts?.radius,
-      text: opts?.text,
-      color: opts?.color,
       ttl,
-      maxTtl: ttl,
-      visibleTo: opts?.visibleTo
-    });
+      maxTtl: ttl
+    };
+    if (opts?.radius !== undefined) ev.radius = round2(opts.radius);
+    if (opts?.text !== undefined) ev.text = opts.text;
+    if (opts?.color !== undefined) ev.color = opts.color;
+    if (opts?.visibleTo !== undefined) ev.visibleTo = opts.visibleTo;
+    this.vfx.push(ev);
   }
 
   public playCard(
@@ -312,7 +417,9 @@ export class GameEngine {
 
     const player = this.players[side];
     const cardId = player.hand[slotIndex];
-    const card = CARD_DEFS[cardId];
+    const card = typeof cardId === 'string' && Object.hasOwn(CARD_DEFS, cardId)
+      ? CARD_DEFS[cardId]
+      : undefined;
     if (!card) {
       return { ok: false, reason: '卡牌不存在' };
     }
@@ -322,9 +429,36 @@ export class GameEngine {
       return { ok: false, reason: '圣水不足' };
     }
 
-    const posCheck = isValidDeployPosition(side, x, y, card, this.towers);
+    const posCheck = isValidDeployPosition(side, x, y, card, this.towers, {
+      units: this.units,
+      traps: this.traps
+    });
     if (!posCheck.ok) {
       return { ok: false, reason: posCheck.reason ?? '无效部署位置' };
+    }
+
+    // Pre-check entity caps BEFORE deducting elixir or cycling hand
+    if (card.kind === 'trap' && card.trap) {
+      const ownedTrapCount = this.traps.filter(
+        (tr) => tr.owner === side && tr.hp > 0 && tr.charges > 0
+      ).length;
+      if (ownedTrapCount >= MAX_TRAPS_PER_SIDE) {
+        return { ok: false, reason: '场上己方陷阱已达上限' };
+      }
+    } else if (card.kind === 'spell' && card.spell) {
+      const ownedSpellCount = this.projectiles.filter(
+        (p) => p.owner === side && p.spellCardId !== undefined
+      ).length;
+      if (ownedSpellCount >= MAX_SPELLS_IN_FLIGHT_PER_SIDE) {
+        return { ok: false, reason: '法术施放过于频繁，请稍候' };
+      }
+    } else if (card.unit) {
+      const ownedUnitCount = this.units.filter((u) => u.owner === side && u.hp > 0).length;
+      if (ownedUnitCount >= MAX_UNITS_PER_SIDE) {
+        return { ok: false, reason: '场上己方单位已达上限' };
+      }
+    } else {
+      return { ok: false, reason: '未知卡牌类型' };
     }
 
     // Deduct elixir (or keep capped in infinite mode) & cycle hand
@@ -339,7 +473,7 @@ export class GameEngine {
     if (card.kind === 'trap' && card.trap) {
       const t = card.trap;
       this.traps.push({
-        id: this.genId('trap'),
+        id: this.genSecretId('trap'),
         owner: side,
         cardId: 'hidden_spikes',
         x,
@@ -446,14 +580,19 @@ export class GameEngine {
       facing: owner === 0 ? -Math.PI / 2 : Math.PI / 2,
       charging: false,
       chargeOnEnemyHalf: Boolean(stats.chargeOnEnemyHalf),
+      chargeConsumed: false,
+      chargeCooldown: 0,
       chargeTime: stats.chargeTime ?? 0,
       chargeTimer: 0,
       chargeProgress: 0,
       chargeSpeedMultiplier: stats.chargeSpeedMultiplier ?? 1,
       chargeDamageMultiplier: stats.chargeDamageMultiplier ?? 1,
       attackAnim: 0,
-      bitePhase: Math.random() * Math.PI * 2,
-      dancePhase: Math.random() * Math.PI * 2,
+      bitePhase:
+        stats.kind === 'wild_dog' || stats.kind === 'weak_wild_dog' || stats.kind === 'buyi_wild_dog'
+          ? this.rng() * Math.PI * 2
+          : 0,
+      dancePhase: stats.kind === 'disco_zombie' ? this.rng() * Math.PI * 2 : 0,
       slowTimer: 0,
       slowFactor: 1,
       stunTimer: 0,
@@ -471,7 +610,11 @@ export class GameEngine {
       detectRadius: stats.detectRadius
     };
 
+    if (unit.layer !== 'building') {
+      this.clampUnitBounds(unit);
+    }
     this.units.push(unit);
+    this.unitById.set(unit.id, unit);
     return unit;
   }
 
@@ -562,11 +705,18 @@ export class GameEngine {
       if (u.hp <= 0) continue;
 
       if (u.attackAnim > 0) u.attackAnim = Math.max(0, u.attackAnim - dt);
-      if (u.attackCooldown > 0) u.attackCooldown = Math.max(0, u.attackCooldown - dt);
-      if (u.stunTimer > 0) u.stunTimer = Math.max(0, u.stunTimer - dt);
+      if (u.stunTimer > 0) {
+        u.stunTimer = Math.max(0, u.stunTimer - dt);
+      } else if (u.attackCooldown > 0) {
+        u.attackCooldown = Math.max(0, u.attackCooldown - dt);
+      }
+      if (u.chargeCooldown > 0) u.chargeCooldown = Math.max(0, u.chargeCooldown - dt);
       if (u.slowTimer > 0) {
         u.slowTimer = Math.max(0, u.slowTimer - dt);
         if (u.slowTimer === 0) u.slowFactor = 1;
+        u.charging = false;
+        u.chargeTimer = 0;
+        u.chargeProgress = 0;
       }
 
       if (u.kind === 'wild_dog' || u.kind === 'weak_wild_dog' || u.kind === 'buyi_wild_dog') {
@@ -578,7 +728,13 @@ export class GameEngine {
 
       if (u.deployTimer > 0) {
         u.deployTimer = Math.max(0, u.deployTimer - dt);
-        if (u.deployTimer === 0 && u.summonInterval > 0 && u.summonCount > 0 && !u.summonedOnDeploy) {
+        if (
+          u.deployTimer === 0 &&
+          u.stunTimer <= 0 &&
+          u.summonInterval > 0 &&
+          u.summonCount > 0 &&
+          !u.summonedOnDeploy
+        ) {
           u.summonedOnDeploy = true;
           this.summonUnits(u);
           u.summonTimer = u.summonInterval;
@@ -590,6 +746,18 @@ export class GameEngine {
       if (u.layer === 'building' && u.lifetime && u.lifetime > 0) {
         u.hp -= (u.maxHp / u.lifetime) * dt;
         if (u.hp <= 0) continue;
+      }
+
+      // Delayed deploy summon (if summoner was stunned when deployTimer reached 0)
+      if (
+        !u.summonedOnDeploy &&
+        u.summonInterval > 0 &&
+        u.summonCount > 0 &&
+        u.stunTimer <= 0
+      ) {
+        u.summonedOnDeploy = true;
+        this.summonUnits(u);
+        u.summonTimer = u.summonInterval;
       }
 
       // Periodic summoner
@@ -605,6 +773,11 @@ export class GameEngine {
         u.charging = false;
         u.chargeTimer = 0;
         u.chargeProgress = 0;
+        u.lockedTargetId = undefined;
+        u.lockedTargetKind = undefined;
+        if (u.chargeOnEnemyHalf && !u.chargeConsumed) {
+          u.chargeCooldown = Math.max(u.chargeCooldown, 1.5);
+        }
         continue;
       }
 
@@ -616,7 +789,13 @@ export class GameEngine {
       if (target) {
         const d = dist(u.x, u.y, target.x, target.y);
         if (d <= u.range + target.radius) {
+          u.lockedTargetId = target.id;
+          u.lockedTargetKind = target.kind;
           u.facing = Math.atan2(target.y - u.y, target.x - u.x);
+          if (!u.charging && u.chargeTime > 0) {
+            u.chargeTimer = 0;
+            u.chargeProgress = 0;
+          }
           if (u.attackCooldown <= 0) {
             this.performUnitAttack(u, target);
             u.attackCooldown = u.attackInterval;
@@ -629,12 +808,14 @@ export class GameEngine {
           this.moveUnitToward(u, target.x, target.y, dt);
         }
       } else if (u.moveSpeed > 0) {
+        u.lockedTargetId = undefined;
+        u.lockedTargetKind = undefined;
         const fallback = this.getDefaultLaneObjective(u);
         this.moveUnitToward(u, fallback.x, fallback.y, dt);
       }
     }
 
-    // Soft separation between mobile units
+    // Soft separation between mobile units (AABB + squared-distance pruning skips >95% sqrt calls)
     for (let i = 0; i < this.units.length; i++) {
       const a = this.units[i];
       if (a.hp <= 0 || a.deployTimer > 0 || a.layer === 'building') continue;
@@ -642,19 +823,32 @@ export class GameEngine {
         const b = this.units[j];
         if (b.hp <= 0 || b.deployTimer > 0 || b.layer === 'building') continue;
         if (a.layer !== b.layer) continue;
-        const dx = b.x - a.x;
-        const dy = b.y - a.y;
         const minD = a.radius + b.radius;
-        const d = Math.hypot(dx, dy);
-        if (d > 0.001 && d < minD) {
-          const push = (minD - d) * 0.35;
-          const nx = dx / d;
-          const ny = dy / d;
-          a.x -= nx * push;
-          a.y -= ny * push;
-          b.x += nx * push;
-          b.y += ny * push;
+        const dx = b.x - a.x;
+        if (dx >= minD || dx <= -minD) continue;
+        const dy = b.y - a.y;
+        if (dy >= minD || dy <= -minD) continue;
+        const d2 = dx * dx + dy * dy;
+        if (d2 >= minD * minD) continue;
+
+        let nx: number;
+        let ny: number;
+        let push: number;
+        if (d2 > 1e-6) {
+          const d = Math.sqrt(d2);
+          nx = dx / d;
+          ny = dy / d;
+          push = (minD - d) * 0.35;
+        } else {
+          const angle = ((i * 7 + j * 13) % 12) * (Math.PI / 6);
+          nx = Math.cos(angle);
+          ny = Math.sin(angle);
+          push = minD * 0.35;
         }
+        a.x -= nx * push;
+        a.y -= ny * push;
+        b.x += nx * push;
+        b.y += ny * push;
       }
       this.clampUnitBounds(a);
     }
@@ -682,11 +876,31 @@ export class GameEngine {
     let navX = destX;
     let navY = destY;
 
-    // Ground units must cross via bridges
+    // Ground units must cross via bridges (covers bank edges >= / <= AND while mid-bridge)
     if (u.layer === 'ground') {
-      const fromBottomToTop = u.y > RIVER_MAX_Y && destY < RIVER_MIN_Y;
-      const fromTopToBottom = u.y < RIVER_MIN_Y && destY > RIVER_MAX_Y;
-      if (fromBottomToTop || fromTopToBottom) {
+      const onBridgeBand = u.y > RIVER_MIN_Y + 0.02 && u.y < RIVER_MAX_Y - 0.02;
+      const fromBottomToTop = u.y >= RIVER_MAX_Y - 0.02 && destY < RIVER_MAX_Y - 0.02;
+      const fromTopToBottom = u.y <= RIVER_MIN_Y + 0.02 && destY > RIVER_MIN_Y + 0.02;
+
+      if (onBridgeBand) {
+        const bx = nearestBridgeX(u.x);
+        if (destY < RIVER_MIN_Y) {
+          navX = bx;
+          navY = RIVER_MIN_Y - 0.45;
+        } else if (destY > RIVER_MAX_Y) {
+          navX = bx;
+          navY = RIVER_MAX_Y + 0.45;
+        } else {
+          const destBx = nearestBridgeX(destX);
+          if (Math.abs(destBx - bx) < 0.1 && isOnBridgeX(destX)) {
+            navX = Math.max(bx - 1.1, Math.min(bx + 1.1, destX));
+            navY = destY;
+          } else {
+            navX = bx;
+            navY = u.owner === 0 ? RIVER_MIN_Y - 0.45 : RIVER_MAX_Y + 0.45;
+          }
+        }
+      } else if (fromBottomToTop || fromTopToBottom) {
         const bx = nearestBridgeX(u.x);
         if (Math.abs(u.x - bx) > 1.05) {
           navX = bx;
@@ -703,10 +917,10 @@ export class GameEngine {
     const d = Math.hypot(dx, dy);
     if (d < 0.001) return;
 
-    // Charger buildup (time-based or enemy-half sprint trigger)
+    // Charger buildup (time-based or one-shot enemy-half sprint trigger)
     if (u.chargeOnEnemyHalf) {
       const inEnemyHalf = u.owner === 0 ? u.y < RIVER_MIN_Y : u.y > RIVER_MAX_Y;
-      if (inEnemyHalf && u.slowTimer <= 0) {
+      if (inEnemyHalf && !u.chargeConsumed && u.chargeCooldown <= 0 && u.slowTimer <= 0) {
         u.charging = true;
         u.chargeProgress = 1;
       } else {
@@ -734,7 +948,7 @@ export class GameEngine {
 
     if (u.chargeOnEnemyHalf) {
       const inEnemyHalfAfter = u.owner === 0 ? u.y < RIVER_MIN_Y : u.y > RIVER_MAX_Y;
-      if (inEnemyHalfAfter && u.slowTimer <= 0) {
+      if (inEnemyHalfAfter && !u.chargeConsumed && u.chargeCooldown <= 0 && u.slowTimer <= 0) {
         u.charging = true;
         u.chargeProgress = 1;
       }
@@ -747,13 +961,25 @@ export class GameEngine {
 
     if (u.layer === 'ground' && !isOnBridgeX(u.x)) {
       if (u.y > RIVER_MIN_Y && u.y < RIVER_MAX_Y) {
-        const distTop = Math.abs(u.y - RIVER_MIN_Y);
-        const distBot = Math.abs(RIVER_MAX_Y - u.y);
-        u.y = distTop < distBot ? RIVER_MIN_Y : RIVER_MAX_Y;
+        let snappedToBridge = false;
+        if (u.y > RIVER_MIN_Y + 0.2 && u.y < RIVER_MAX_Y - 0.2) {
+          for (const b of BRIDGES) {
+            if (u.x >= b.xMin - 0.65 && u.x <= b.xMax + 0.65) {
+              u.x = Math.max(b.xMin + 0.05, Math.min(b.xMax - 0.05, u.x));
+              snappedToBridge = true;
+              break;
+            }
+          }
+        }
+        if (!snappedToBridge) {
+          const distTop = Math.abs(u.y - RIVER_MIN_Y);
+          const distBot = Math.abs(RIVER_MAX_Y - u.y);
+          u.y = distTop < distBot ? RIVER_MIN_Y : RIVER_MAX_Y;
+        }
       }
     }
 
-    // Keep units from overlapping intact towers
+    // Keep units from overlapping intact towers (including exact zero-distance overlaps)
     for (const t of this.towers) {
       if (t.destroyed) continue;
       if (u.layer === 'air') continue;
@@ -761,11 +987,19 @@ export class GameEngine {
       const dy = u.y - t.y;
       const minD = u.radius + t.radius * 0.9;
       const d = Math.hypot(dx, dy);
-      if (d > 0.001 && d < minD) {
-        u.x = t.x + (dx / d) * minD;
-        u.y = t.y + (dy / d) * minD;
+      if (d < minD) {
+        if (d > 0.001) {
+          u.x = t.x + (dx / d) * minD;
+          u.y = t.y + (dy / d) * minD;
+        } else {
+          const dirY = u.owner === 0 ? -1 : 1;
+          u.y = t.y + dirY * minD;
+        }
       }
     }
+
+    u.x = Math.max(u.radius + 0.25, Math.min(ARENA_WIDTH - u.radius - 0.25, u.x));
+    u.y = Math.max(0.9, Math.min(ARENA_HEIGHT - 0.9, u.y));
   }
 
   private canTargetLayer(mode: TargetMode, layer: LayerType): boolean {
@@ -779,12 +1013,62 @@ export class GameEngine {
   ): { kind: 'unit' | 'tower' | 'trap'; id: string; x: number; y: number; radius: number } | null {
     const enemySide: Side = u.owner === 0 ? 1 : 0;
 
-    // 1. Detector units can disarm revealed enemy traps within detectRadius/range
+    // 0. Keep sticky lock on current engaged target while still alive and in attack range
+    if (u.lockedTargetId && u.lockedTargetKind) {
+      if (u.lockedTargetKind === 'trap' && u.tags.includes('detector')) {
+        const tr = this.traps.find(
+          (x) =>
+            x.id === u.lockedTargetId &&
+            x.owner === enemySide &&
+            x.revealed &&
+            x.hp > 0 &&
+            x.charges > 0
+        );
+        if (tr && dist(u.x, u.y, tr.x, tr.y) <= (u.detectRadius ?? u.range)) {
+          return { kind: 'trap', id: tr.id, x: tr.x, y: tr.y, radius: 0.45 };
+        }
+      } else if (u.lockedTargetKind === 'unit') {
+        const locked = this.unitById.get(u.lockedTargetId);
+        if (
+          locked &&
+          locked.owner === enemySide &&
+          locked.hp > 0 &&
+          locked.deployTimer <= 0 &&
+          this.canTargetLayer(u.targets, locked.layer) &&
+          dist(u.x, u.y, locked.x, locked.y) <= u.range + locked.radius + 0.15
+        ) {
+          return {
+            kind: 'unit',
+            id: locked.id,
+            x: locked.x,
+            y: locked.y,
+            radius: locked.radius
+          };
+        }
+      } else if (u.lockedTargetKind === 'tower') {
+        const locked = this.towers.find(
+          (t) => t.id === u.lockedTargetId && t.owner === enemySide && !t.destroyed
+        );
+        if (locked && dist(u.x, u.y, locked.x, locked.y) <= u.range + locked.radius + 0.15) {
+          return {
+            kind: 'tower',
+            id: locked.id,
+            x: locked.x,
+            y: locked.y,
+            radius: locked.radius
+          };
+        }
+      }
+      u.lockedTargetId = undefined;
+      u.lockedTargetKind = undefined;
+    }
+
+    // 1. Detector units can disarm revealed active enemy traps within detectRadius/range
     if (u.tags.includes('detector')) {
       let bestTrap: { kind: 'trap'; id: string; x: number; y: number; radius: number } | null = null;
       let bestTrapDist = Infinity;
       for (const tr of this.traps) {
-        if (tr.owner !== enemySide || !tr.revealed || tr.hp <= 0) continue;
+        if (tr.owner !== enemySide || !tr.revealed || tr.hp <= 0 || tr.charges <= 0) continue;
         const d = dist(u.x, u.y, tr.x, tr.y);
         if (d <= (u.detectRadius ?? u.range) && d < bestTrapDist) {
           bestTrapDist = d;
@@ -888,16 +1172,22 @@ export class GameEngine {
       u.charging = false;
       u.chargeTimer = 0;
       u.chargeProgress = 0;
+      if (u.chargeOnEnemyHalf) {
+        u.chargeConsumed = true;
+      }
       this.emitVfx('callout', target.x, target.y - 0.6, {
         text: '冲锋重击!',
         color: '#f472b6',
         ttl: 0.9
       });
+    } else if (u.chargeTime > 0) {
+      u.chargeTimer = 0;
+      u.chargeProgress = 0;
     }
 
     let empBonus = false;
     if (u.tags.includes('emp') && target.kind === 'unit') {
-      const tu = this.units.find((x) => x.id === target.id);
+      const tu = this.unitById.get(target.id);
       if (tu && (tu.tags.includes('mech') || tu.layer === 'building')) {
         dmg = Math.round(dmg * 1.35);
         empBonus = true;
@@ -970,26 +1260,47 @@ export class GameEngine {
       if (t.destroyed || !t.awake) {
         t.targetX = undefined;
         t.targetY = undefined;
+        t.lockedTargetId = undefined;
         continue;
       }
       if (t.attackAnim > 0) t.attackAnim = Math.max(0, t.attackAnim - dt);
-      if (t.attackCooldown > 0) t.attackCooldown = Math.max(0, t.attackCooldown - dt);
       if (t.stunTimer > 0) {
         t.stunTimer = Math.max(0, t.stunTimer - dt);
+        t.lockedTargetId = undefined;
         continue;
       }
+      if (t.attackCooldown > 0) t.attackCooldown = Math.max(0, t.attackCooldown - dt);
 
       const enemySide: Side = t.owner === 0 ? 1 : 0;
       let target: InternalUnit | null = null;
       let bestDist = Infinity;
 
-      for (const u of this.units) {
-        if (u.owner !== enemySide || u.hp <= 0 || u.deployTimer > 0) continue;
-        const d = dist(t.x, t.y, u.x, u.y);
-        if (d <= t.range + u.radius && d < bestDist) {
-          bestDist = d;
-          target = u;
+      // Sticky target lock: stay on current target until it dies, leaves range, or tower is stunned
+      if (t.lockedTargetId) {
+        const locked = this.unitById.get(t.lockedTargetId);
+        if (locked && locked.owner === enemySide && locked.hp > 0 && locked.deployTimer <= 0) {
+          const ld = dist(t.x, t.y, locked.x, locked.y);
+          if (ld <= t.range + locked.radius) {
+            target = locked;
+            bestDist = ld;
+          } else {
+            t.lockedTargetId = undefined;
+          }
+        } else {
+          t.lockedTargetId = undefined;
         }
+      }
+
+      if (!target) {
+        for (const u of this.units) {
+          if (u.owner !== enemySide || u.hp <= 0 || u.deployTimer > 0) continue;
+          const d = dist(t.x, t.y, u.x, u.y);
+          if (d <= t.range + u.radius && d < bestDist) {
+            bestDist = d;
+            target = u;
+          }
+        }
+        t.lockedTargetId = target?.id;
       }
 
       if (target) {
@@ -1030,7 +1341,10 @@ export class GameEngine {
 
   private updateTraps(dt: number): void {
     for (const tr of this.traps) {
-      if (tr.hp <= 0 || tr.charges <= 0) continue;
+      if (tr.hp <= 0) continue;
+
+      if (tr.triggeredFlash > 0) tr.triggeredFlash = Math.max(0, tr.triggeredFlash - dt);
+      if (tr.charges <= 0) continue;
 
       tr.lifeTimer -= dt;
       if (tr.lifeTimer <= 0) {
@@ -1040,17 +1354,17 @@ export class GameEngine {
 
       if (tr.armTimer > 0) tr.armTimer = Math.max(0, tr.armTimer - dt);
       if (tr.rearmTimer > 0) tr.rearmTimer = Math.max(0, tr.rearmTimer - dt);
-      if (tr.triggeredFlash > 0) tr.triggeredFlash = Math.max(0, tr.triggeredFlash - dt);
 
       const enemySide: Side = tr.owner === 0 ? 1 : 0;
 
-      // Anti-stealth radar reveal by enemy detectors (e.g. club_drone)
+      // Anti-stealth radar reveal by non-stunned enemy detectors (e.g. club_drone)
       if (!tr.revealed) {
         const detector = this.units.find(
           (u) =>
             u.owner === enemySide &&
             u.hp > 0 &&
             u.deployTimer <= 0 &&
+            u.stunTimer <= 0 &&
             u.tags.includes('detector') &&
             dist(u.x, u.y, tr.x, tr.y) <= (u.detectRadius ?? 4.5)
         );
@@ -1132,20 +1446,24 @@ export class GameEngine {
           });
         }
 
+        // Keep trap briefly when final charge triggers so clients render triggeredFlash
         if (tr.charges <= 0) {
-          tr.hp = 0;
+          tr.charges = 0;
         }
       }
     }
   }
 
   private updateProjectiles(dt: number): void {
-    const remaining: InternalProjectile[] = [];
-    for (const p of this.projectiles) {
+    if (this.projectiles.length === 0) return;
+
+    let writeIdx = 0;
+    for (let i = 0; i < this.projectiles.length; i++) {
+      const p = this.projectiles[i];
       // Track live unit/tower/trap target position
       if (p.targetId && p.targetKind === 'unit') {
-        const u = this.units.find((x) => x.id === p.targetId && x.hp > 0);
-        if (u) {
+        const u = this.unitById.get(p.targetId);
+        if (u && u.hp > 0) {
           p.targetX = u.x;
           p.targetY = u.y;
         }
@@ -1163,7 +1481,7 @@ export class GameEngine {
       p.y = p.startY + (p.targetY - p.startY) * progress;
 
       if (progress < 1) {
-        remaining.push(p);
+        this.projectiles[writeIdx++] = p;
         continue;
       }
 
@@ -1171,8 +1489,8 @@ export class GameEngine {
       if (p.spellCardId === 'emp_pulse') {
         this.detonateEmpPulse(p);
       } else if (p.targetKind && p.targetId) {
-        this.applyDamage(p.targetKind, p.targetId, p.damage);
-        if (p.empBonus) {
+        const applied = this.applyDamage(p.targetKind, p.targetId, p.damage);
+        if (applied && p.empBonus) {
           this.emitVfx('callout', p.targetX, p.targetY - 0.6, {
             text: '电磁克制!',
             color: '#38bdf8',
@@ -1181,7 +1499,7 @@ export class GameEngine {
         }
       }
     }
-    this.projectiles = remaining;
+    this.projectiles.length = writeIdx;
   }
 
   private detonateEmpPulse(p: InternalProjectile): void {
@@ -1252,13 +1570,21 @@ export class GameEngine {
     }
   }
 
-  private applyDamage(kind: 'unit' | 'tower' | 'trap', id: string, dmg: number): void {
+  private applyDamage(kind: 'unit' | 'tower' | 'trap', id: string, dmg: number): boolean {
     if (kind === 'unit') {
-      const u = this.units.find((x) => x.id === id);
-      if (u && u.hp > 0) u.hp -= dmg;
+      const u = this.unitById.get(id);
+      if (u && u.hp > 0) {
+        u.hp -= dmg;
+        return true;
+      }
+      return false;
     } else if (kind === 'tower') {
       const t = this.towers.find((x) => x.id === id);
-      if (t && !t.destroyed) t.hp -= dmg;
+      if (t && !t.destroyed) {
+        t.hp -= dmg;
+        return true;
+      }
+      return false;
     } else if (kind === 'trap') {
       const tr = this.traps.find((x) => x.id === id);
       if (tr && tr.hp > 0) {
@@ -1270,21 +1596,56 @@ export class GameEngine {
             ttl: 1.15
           });
         }
+        return true;
       }
+      return false;
     }
+    return false;
   }
 
   private cleanupAndCheckEnd(dt: number): void {
-    this.units = this.units.filter((u) => u.hp > 0);
-    this.traps = this.traps.filter((tr) => tr.hp > 0 && tr.charges > 0);
-
-    for (const v of this.vfx) {
-      v.ttl -= dt;
+    // In-place compaction avoids per-tick array allocation when nothing died/expired
+    if (this.units.length > 0) {
+      let writeIdx = 0;
+      for (let i = 0; i < this.units.length; i++) {
+        const u = this.units[i];
+        if (u.hp > 0) {
+          if (writeIdx !== i) this.units[writeIdx] = u;
+          writeIdx++;
+        } else {
+          this.unitById.delete(u.id);
+        }
+      }
+      this.units.length = writeIdx;
     }
-    this.vfx = this.vfx.filter((v) => v.ttl > 0);
 
-    let kingDestroyedBy: Side | null = null;
-    let towerFellInOvertimeBy: Side | null = null;
+    if (this.traps.length > 0) {
+      let writeIdx = 0;
+      for (let i = 0; i < this.traps.length; i++) {
+        const tr = this.traps[i];
+        if (tr.hp > 0 && (tr.charges > 0 || tr.triggeredFlash > 0)) {
+          if (writeIdx !== i) this.traps[writeIdx] = tr;
+          writeIdx++;
+        }
+      }
+      this.traps.length = writeIdx;
+    }
+
+    if (this.vfx.length > 0) {
+      let writeIdx = 0;
+      for (let i = 0; i < this.vfx.length; i++) {
+        const v = this.vfx[i];
+        v.ttl -= dt;
+        if (v.ttl > 1e-4) {
+          if (writeIdx !== i) this.vfx[writeIdx] = v;
+          writeIdx++;
+        }
+      }
+      this.vfx.length = writeIdx;
+    }
+
+    const kingsDestroyedBy = new Set<Side>();
+    const towerFellInOvertimeBy = new Set<Side>();
 
     for (const t of this.towers) {
       if (!t.destroyed && t.hp <= 0) {
@@ -1298,21 +1659,30 @@ export class GameEngine {
         });
         if (t.role === 'king') {
           this.crowns[attacker] = 3;
-          kingDestroyedBy = attacker;
+          kingsDestroyedBy.add(attacker);
         } else {
           this.crowns[attacker] = Math.min(3, this.crowns[attacker] + 1);
-          towerFellInOvertimeBy = attacker;
+          towerFellInOvertimeBy.add(attacker);
         }
       }
     }
 
-    if (kingDestroyedBy !== null) {
-      this.finishMatch(kingDestroyedBy, '摧毁敌方国王塔，完美胜利！');
+    if (kingsDestroyedBy.size === 2) {
+      this.finishMatch('draw', '双方同时摧毁国王塔，本局平局！');
+      return;
+    }
+    if (kingsDestroyedBy.size === 1) {
+      const [winner] = kingsDestroyedBy;
+      this.finishMatch(winner, '摧毁敌方国王塔，完美胜利！');
       return;
     }
 
-    if (this.phase === 'overtime' && towerFellInOvertimeBy !== null) {
-      this.finishMatch(towerFellInOvertimeBy, '加时赛率先破塔，突然死亡获胜！');
+    if (this.phase === 'overtime' && towerFellInOvertimeBy.size > 0) {
+      if (this.crowns[0] !== this.crowns[1]) {
+        const winner: Side = this.crowns[0] > this.crowns[1] ? 0 : 1;
+        this.finishMatch(winner, '加时赛率先破塔，突然死亡获胜！');
+      }
+      // If both sides destroyed a princess tower on the exact same tick and crowns stay tied, keep playing!
     }
   }
 
@@ -1345,30 +1715,95 @@ export class GameEngine {
     this.winReason = reason;
   }
 
+  /**
+   * Zero-clone read-only observation strictly matching the player's `getSnapshot(viewerSide)`
+   * visibility boundary: never exposes unrevealed enemy traps, enemy private VFX, enemy hand,
+   * enemy elixir, or internal engine fields.
+   */
+  public getBotView(viewerSide: Side): BotGameView {
+    const player = this.players[viewerSide];
+    return {
+      tick: this.tick,
+      elapsed: this.elapsed,
+      phase: this.phase,
+      doubleElixir: this.doubleElixir,
+      elixir: floor2(player.elixir),
+      hand: player.hand,
+      towers: this.towers,
+      units: this.units,
+      traps: this.traps.filter((tr) => tr.owner === viewerSide || tr.revealed),
+      vfx: this.vfx.filter((v) => v.visibleTo === undefined || v.visibleTo === viewerSide)
+    };
+  }
+
+  public getTimeRemaining(): number {
+    return this.phase === 'playing'
+      ? Math.max(0, REGULAR_DURATION - this.elapsed)
+      : this.phase === 'overtime'
+        ? Math.max(0, REGULAR_DURATION + OVERTIME_DURATION - this.elapsed)
+        : 0;
+  }
+
+  /** @internal Shared public & per-side data accessor used by EngineWireSyncer */
+  public _getWireSource(): {
+    tick: number;
+    timeRemaining: number;
+    elapsed: number;
+    phase: MatchPhase;
+    doubleElixir: boolean;
+    crowns: [number, number];
+    winner: Side | 'draw' | null;
+    winReason: string;
+    infiniteElixir: [boolean, boolean];
+    players: [PlayerState, PlayerState];
+    towers: readonly InternalTower[];
+    units: readonly InternalUnit[];
+    traps: readonly InternalTrap[];
+    projectiles: readonly InternalProjectile[];
+    vfx: readonly VfxEvent[];
+  } {
+    return {
+      tick: this.tick,
+      timeRemaining: round2(this.getTimeRemaining()),
+      elapsed: round2(this.elapsed),
+      phase: this.phase,
+      doubleElixir: this.doubleElixir,
+      crowns: [this.crowns[0], this.crowns[1]],
+      winner: this.winner,
+      winReason: this.winReason,
+      infiniteElixir: [this.infiniteElixirSides.has(0), this.infiniteElixirSides.has(1)],
+      players: this.players,
+      towers: this.towers,
+      units: this.units,
+      traps: this.traps,
+      projectiles: this.projectiles,
+      vfx: this.vfx
+    };
+  }
+
+  public createWireSyncer(cfg: ProtocolSyncConfig): EngineWireSyncer {
+    return new EngineWireSyncer(this, cfg);
+  }
+
   public getSnapshot(viewerSide: Side): GameStateSnapshot {
-    const timeRemaining =
-      this.phase === 'playing'
-        ? Math.max(0, REGULAR_DURATION - this.elapsed)
-        : this.phase === 'overtime'
-          ? Math.max(0, REGULAR_DURATION + OVERTIME_DURATION - this.elapsed)
-          : 0;
+    const timeRemaining = this.getTimeRemaining();
 
     const towers: TowerSnapshot[] = this.towers.map((t) => ({
       id: t.id,
       owner: t.owner,
       role: t.role,
       name: t.name,
-      x: t.x,
-      y: t.y,
+      x: round2(t.x),
+      y: round2(t.y),
       hp: Math.max(0, Math.round(t.hp)),
       maxHp: t.maxHp,
       radius: t.radius,
       range: t.range,
       awake: t.awake,
       destroyed: t.destroyed,
-      attackAnim: t.attackAnim,
-      targetX: t.targetX,
-      targetY: t.targetY
+      attackAnim: round3(t.attackAnim),
+      targetX: t.targetX !== undefined ? round2(t.targetX) : undefined,
+      targetY: t.targetY !== undefined ? round2(t.targetY) : undefined
     }));
 
     const units: UnitSnapshot[] = this.units.map((u) => ({
@@ -1377,23 +1812,23 @@ export class GameEngine {
       kind: u.kind,
       name: u.name,
       layer: u.layer,
-      x: u.x,
-      y: u.y,
+      x: round2(u.x),
+      y: round2(u.y),
       hp: Math.max(0, Math.round(u.hp)),
       maxHp: u.maxHp,
       radius: u.radius,
-      facing: u.facing,
+      facing: round3(u.facing),
       charging: u.charging,
-      chargeProgress: u.chargeProgress,
-      attackAnim: u.attackAnim,
-      bitePhase: u.bitePhase,
-      dancePhase: u.dancePhase,
-      slowTimer: u.slowTimer,
-      stunTimer: u.stunTimer,
-      deployTimer: u.deployTimer,
+      chargeProgress: round3(u.chargeProgress),
+      attackAnim: round3(u.attackAnim),
+      bitePhase: round2(u.bitePhase),
+      dancePhase: round2(u.dancePhase),
+      slowTimer: round2(u.slowTimer),
+      stunTimer: round2(u.stunTimer),
+      deployTimer: round2(u.deployTimer),
       maxDeployTime: u.maxDeployTime,
-      summonTimer: u.summonTimer,
-      tags: u.tags,
+      summonTimer: round2(u.summonTimer),
+      tags: [...u.tags],
       detectRadius: u.detectRadius
     }));
 
@@ -1404,45 +1839,50 @@ export class GameEngine {
         id: tr.id,
         owner: tr.owner,
         cardId: tr.cardId,
-        x: tr.x,
-        y: tr.y,
+        x: round2(tr.x),
+        y: round2(tr.y),
         revealed: tr.revealed,
         charges: tr.charges,
         maxCharges: tr.maxCharges,
-        armTimer: tr.armTimer,
-        lifeTimer: tr.lifeTimer,
+        armTimer: round2(tr.armTimer),
+        lifeTimer: round2(tr.lifeTimer),
         maxLife: tr.maxLife,
         triggerRadius: tr.triggerRadius,
         damageRadius: tr.damageRadius,
-        triggeredFlash: tr.triggeredFlash
+        triggeredFlash: round2(tr.triggeredFlash)
       }));
 
     const projectiles: ProjectileSnapshot[] = this.projectiles.map((p) => ({
       id: p.id,
       owner: p.owner,
       style: p.style,
-      x: p.x,
-      y: p.y,
-      targetX: p.targetX,
-      targetY: p.targetY,
-      progress: p.duration > 0 ? Math.min(1, p.elapsed / p.duration) : 1,
+      x: round2(p.x),
+      y: round2(p.y),
+      targetX: round2(p.targetX),
+      targetY: round2(p.targetY),
+      progress: round3(p.duration > 0 ? Math.min(1, p.elapsed / p.duration) : 1),
       radius: p.spellCardId === 'emp_pulse' ? CARD_DEFS.emp_pulse.spell?.radius : undefined
     }));
 
-    const vfx = this.vfx.filter(
-      (v) => v.visibleTo === undefined || v.visibleTo === viewerSide
-    );
+    const vfx: VfxEvent[] = this.vfx
+      .filter((v) => v.visibleTo === undefined || v.visibleTo === viewerSide)
+      .map((v) => ({
+        ...v,
+        x: round2(v.x),
+        y: round2(v.y),
+        ttl: round2(v.ttl)
+      }));
 
     const player = this.players[viewerSide];
     return {
       tick: this.tick,
-      timeRemaining,
-      elapsed: this.elapsed,
+      timeRemaining: round2(timeRemaining),
+      elapsed: round2(this.elapsed),
       phase: this.phase,
       doubleElixir: this.doubleElixir,
       infiniteElixir: this.infiniteElixirSides.has(viewerSide),
       mySide: viewerSide,
-      elixir: Number(player.elixir.toFixed(2)),
+      elixir: floor2(player.elixir),
       maxElixir: MAX_ELIXIR,
       hand: [...player.hand],
       nextCard: player.queue[0] ?? player.hand[0],
@@ -1455,5 +1895,552 @@ export class GameEngine {
       projectiles,
       vfx
     };
+  }
+}
+
+interface SideScalarState {
+  elixir: number;
+  handKey: string;
+  nextCard: CardId;
+  infiniteElixir: boolean;
+}
+
+export interface SerializedSideFrame {
+  side: Side;
+  json: string;
+  isKeyframe: boolean;
+}
+
+export class EngineWireSyncer {
+  private engine: GameEngine;
+  private cfg: ProtocolSyncConfig;
+
+  private lastTick = -1;
+  private prevPhase: MatchPhase = 'playing';
+  private prevDoubleElixir = false;
+  private prevCrowns: [number, number] = [0, 0];
+  private prevWinner: Side | 'draw' | null = null;
+  private prevWinReason = '';
+
+  private prevTowerJson = new Map<string, string>();
+  private prevUnitJson = new Map<string, string>();
+  private prevProjJson = new Map<string, string>();
+  private prevTrapJsonBySide: [Map<string, string>, Map<string, string>] = [
+    new Map<string, string>(),
+    new Map<string, string>()
+  ];
+  private prevSideScalar: [SideScalarState | null, SideScalarState | null] = [null, null];
+
+  private deliveredPublicVfxIds = new Set<string>();
+  private deliveredPrivateVfxIds: [Set<string>, Set<string>] = [
+    new Set<string>(),
+    new Set<string>()
+  ];
+
+  constructor(engine: GameEngine, cfg: ProtocolSyncConfig) {
+    this.engine = engine;
+    this.cfg = { ...cfg };
+  }
+
+  private encodeTower(t: InternalTower): string {
+    return JSON.stringify(
+      toWireTower(
+        {
+          id: t.id,
+          owner: t.owner,
+          role: t.role,
+          name: t.name,
+          x: round2(t.x),
+          y: round2(t.y),
+          hp: Math.max(0, Math.round(t.hp)),
+          maxHp: t.maxHp,
+          radius: t.radius,
+          range: t.range,
+          awake: t.awake,
+          destroyed: t.destroyed,
+          attackAnim: round3(t.attackAnim),
+          targetX: t.targetX !== undefined ? round2(t.targetX) : undefined,
+          targetY: t.targetY !== undefined ? round2(t.targetY) : undefined
+        },
+        this.cfg.omitStaticFields
+      )
+    );
+  }
+
+  private encodeUnit(u: InternalUnit): string {
+    return JSON.stringify(
+      toWireUnit(
+        {
+          id: u.id,
+          owner: u.owner,
+          kind: u.kind,
+          name: u.name,
+          layer: u.layer,
+          x: round2(u.x),
+          y: round2(u.y),
+          hp: Math.max(0, Math.round(u.hp)),
+          maxHp: u.maxHp,
+          radius: u.radius,
+          facing: round3(u.facing),
+          charging: u.charging,
+          chargeProgress: round3(u.chargeProgress),
+          attackAnim: round3(u.attackAnim),
+          bitePhase: round2(u.bitePhase),
+          dancePhase: round2(u.dancePhase),
+          slowTimer: round2(u.slowTimer),
+          stunTimer: round2(u.stunTimer),
+          deployTimer: round2(u.deployTimer),
+          maxDeployTime: u.maxDeployTime,
+          summonTimer: round2(u.summonTimer),
+          tags: u.tags,
+          detectRadius: u.detectRadius
+        },
+        this.cfg.omitStaticFields
+      )
+    );
+  }
+
+  private encodeTrap(tr: InternalTrap): string {
+    return JSON.stringify(
+      toWireTrap(
+        {
+          id: tr.id,
+          owner: tr.owner,
+          cardId: tr.cardId,
+          x: round2(tr.x),
+          y: round2(tr.y),
+          revealed: tr.revealed,
+          charges: tr.charges,
+          maxCharges: tr.maxCharges,
+          armTimer: round2(tr.armTimer),
+          lifeTimer: round2(tr.lifeTimer),
+          maxLife: tr.maxLife,
+          triggerRadius: tr.triggerRadius,
+          damageRadius: tr.damageRadius,
+          triggeredFlash: round2(tr.triggeredFlash)
+        },
+        this.cfg.omitStaticFields
+      )
+    );
+  }
+
+  private encodeProjectile(p: InternalProjectile): string {
+    return JSON.stringify(
+      toWireProjectile(
+        {
+          id: p.id,
+          owner: p.owner,
+          style: p.style,
+          x: round2(p.x),
+          y: round2(p.y),
+          targetX: round2(p.targetX),
+          targetY: round2(p.targetY),
+          progress: round3(p.duration > 0 ? Math.min(1, p.elapsed / p.duration) : 1),
+          radius: p.spellCardId === 'emp_pulse' ? CARD_DEFS.emp_pulse.spell?.radius : undefined
+        },
+        this.cfg.omitStaticFields
+      )
+    );
+  }
+
+  private encodeVfx(v: VfxEvent): string {
+    return JSON.stringify({
+      ...v,
+      x: round2(v.x),
+      y: round2(v.y),
+      ttl: round2(v.ttl)
+    });
+  }
+
+  private assembleKeyframeJson(
+    side: Side,
+    src: ReturnType<GameEngine['_getWireSource']>,
+    towersJson: string,
+    unitsJson: string,
+    trapsJson: string,
+    projsJson: string,
+    vfxJson: string,
+    includeOneShotFlag: boolean
+  ): string {
+    const player = src.players[side];
+    const elixir = floor2(player.elixir);
+    const nextCard = player.queue[0] ?? player.hand[0];
+    const inf = src.infiniteElixir[side];
+
+    let body =
+      `{"tick":${src.tick},"timeRemaining":${src.timeRemaining},"elapsed":${src.elapsed}` +
+      `,"phase":${JSON.stringify(src.phase)},"doubleElixir":${src.doubleElixir}` +
+      `,"infiniteElixir":${inf},"mySide":${side},"elixir":${elixir}`;
+    if (!this.cfg.omitStaticFields) {
+      body += `,"maxElixir":${MAX_ELIXIR}`;
+    }
+    body +=
+      `,"hand":${JSON.stringify(player.hand)},"nextCard":${JSON.stringify(nextCard)}` +
+      `,"crowns":[${src.crowns[0]},${src.crowns[1]}],"winner":${JSON.stringify(src.winner)}`;
+    if (src.winReason || !this.cfg.omitStaticFields) {
+      body += `,"winReason":${JSON.stringify(src.winReason)}`;
+    }
+    if (includeOneShotFlag) {
+      body += `,"oneShotVfx":true`;
+    }
+    body +=
+      `,"towers":${towersJson},"units":${unitsJson},"traps":${trapsJson}` +
+      `,"projectiles":${projsJson},"vfx":${vfxJson}}`;
+
+    this.prevSideScalar[side] = {
+      elixir,
+      handKey: player.hand.join(','),
+      nextCard,
+      infiniteElixir: inf
+    };
+
+    return `{"type":"STATE_SNAPSHOT","snapshot":${body}}`;
+  }
+
+  /**
+   * Builds a self-contained keyframe for a single client (e.g. reconnect or sandbox toggle).
+   * Always includes all currently alive VFX visible to `side` so reconnecting clients resync cleanly.
+   */
+  public buildSingleKeyframePayload(side: Side): string {
+    const src = this.engine._getWireSource();
+    const towersJson = `[${src.towers.map((t) => this.encodeTower(t)).join(',')}]`;
+    const unitsJson = `[${src.units.map((u) => this.encodeUnit(u)).join(',')}]`;
+    const projsJson = `[${src.projectiles.map((p) => this.encodeProjectile(p)).join(',')}]`;
+
+    const trapMap = new Map<string, string>();
+    const trapStrs: string[] = [];
+    for (const tr of src.traps) {
+      if (tr.owner !== side && !tr.revealed) continue;
+      const s = this.encodeTrap(tr);
+      trapMap.set(tr.id, s);
+      trapStrs.push(s);
+    }
+    this.prevTrapJsonBySide[side] = trapMap;
+
+    const vfxStrs: string[] = [];
+    for (const v of src.vfx) {
+      if (v.visibleTo !== undefined && v.visibleTo !== side) continue;
+      vfxStrs.push(this.encodeVfx(v));
+      if (v.visibleTo === side) {
+        this.deliveredPrivateVfxIds[side].add(v.id);
+      }
+    }
+
+    return this.assembleKeyframeJson(
+      side,
+      src,
+      towersJson,
+      unitsJson,
+      `[${trapStrs.join(',')}]`,
+      projsJson,
+      `[${vfxStrs.join(',')}]`,
+      false
+    );
+  }
+
+  /**
+   * Produces serialized wire frames for all active seats on the current tick.
+   * Shared public sections (`towers`, `units`, `projectiles`, public `vfx`) are built and
+   * JSON-serialized ONCE per tick and shared across both PvP clients.
+   */
+  public buildTickPayloads(
+    activeSides: readonly Side[],
+    opts?: { forceKeyframe?: boolean; forceKeyframeSides?: ReadonlySet<Side> }
+  ): SerializedSideFrame[] {
+    if (activeSides.length === 0) return [];
+    const src = this.engine._getWireSource();
+
+    const interval = Math.max(1, this.cfg.keyframeIntervalTicks);
+    const allMustBeKeyframe =
+      Boolean(opts?.forceKeyframe) ||
+      !this.cfg.deltaSync ||
+      this.lastTick < 0 ||
+      src.tick <= this.lastTick ||
+      src.tick % interval === 0 ||
+      src.phase === 'ended';
+
+    // Prune delivered VFX sets against currently alive VFX IDs
+    const alivePublicVfx = new Set<string>();
+    const alivePrivateVfx: [Set<string>, Set<string>] = [new Set<string>(), new Set<string>()];
+    for (const v of src.vfx) {
+      if (v.visibleTo === undefined) {
+        alivePublicVfx.add(v.id);
+      } else {
+        alivePrivateVfx[v.visibleTo].add(v.id);
+      }
+    }
+    for (const id of this.deliveredPublicVfxIds) {
+      if (!alivePublicVfx.has(id)) this.deliveredPublicVfxIds.delete(id);
+    }
+    for (const side of [0, 1] as Side[]) {
+      for (const id of this.deliveredPrivateVfxIds[side]) {
+        if (!alivePrivateVfx[side].has(id)) this.deliveredPrivateVfxIds[side].delete(id);
+      }
+    }
+
+    // Encode shared public entities ONCE per tick
+    const nextTowerMap = new Map<string, string>();
+    const allTowerStrs: string[] = [];
+    const changedTowerStrs: string[] = [];
+    for (const t of src.towers) {
+      const s = this.encodeTower(t);
+      nextTowerMap.set(t.id, s);
+      allTowerStrs.push(s);
+      if (!allMustBeKeyframe && this.prevTowerJson.get(t.id) !== s) {
+        changedTowerStrs.push(s);
+      }
+    }
+
+    const nextUnitMap = new Map<string, string>();
+    const allUnitStrs: string[] = [];
+    const changedUnitStrs: string[] = [];
+    for (const u of src.units) {
+      const s = this.encodeUnit(u);
+      nextUnitMap.set(u.id, s);
+      allUnitStrs.push(s);
+      if (!allMustBeKeyframe && this.prevUnitJson.get(u.id) !== s) {
+        changedUnitStrs.push(s);
+      }
+    }
+    const removedUnitIds: string[] = [];
+    if (!allMustBeKeyframe) {
+      for (const prevId of this.prevUnitJson.keys()) {
+        if (!nextUnitMap.has(prevId)) removedUnitIds.push(prevId);
+      }
+    }
+
+    const nextProjMap = new Map<string, string>();
+    const allProjStrs: string[] = [];
+    const changedProjStrs: string[] = [];
+    for (const p of src.projectiles) {
+      const s = this.encodeProjectile(p);
+      nextProjMap.set(p.id, s);
+      allProjStrs.push(s);
+      if (!allMustBeKeyframe && this.prevProjJson.get(p.id) !== s) {
+        changedProjStrs.push(s);
+      }
+    }
+    const removedProjIds: string[] = [];
+    if (!allMustBeKeyframe) {
+      for (const prevId of this.prevProjJson.keys()) {
+        if (!nextProjMap.has(prevId)) removedProjIds.push(prevId);
+      }
+    }
+
+    // Encode traps ONCE (each trap serialized once, partitioned by visibility per side below)
+    const encodedTraps: Array<{ tr: InternalTrap; json: string }> = [];
+    for (const tr of src.traps) {
+      encodedTraps.push({ tr, json: this.encodeTrap(tr) });
+    }
+
+    // Encode public VFX ONCE
+    const allPublicVfxStrs: string[] = [];
+    const newPublicVfxStrs: string[] = [];
+    const allPrivateVfxBySide: [string[], string[]] = [[], []];
+    const newPrivateVfxBySide: [string[], string[]] = [[], []];
+
+    for (const v of src.vfx) {
+      const s = this.encodeVfx(v);
+      if (v.visibleTo === undefined) {
+        allPublicVfxStrs.push(s);
+        if (!this.deliveredPublicVfxIds.has(v.id)) {
+          newPublicVfxStrs.push(s);
+        }
+      } else {
+        const vs = v.visibleTo;
+        allPrivateVfxBySide[vs].push(s);
+        if (!this.deliveredPrivateVfxIds[vs].has(v.id)) {
+          newPrivateVfxBySide[vs].push(s);
+        }
+      }
+    }
+
+    // Build shared keyframe strings lazily (only if at least one side gets a keyframe)
+    const anyKeyframe =
+      allMustBeKeyframe ||
+      activeSides.some((s) => opts?.forceKeyframeSides?.has(s) || this.prevSideScalar[s] === null);
+
+    let fullTowersJson = '';
+    let fullUnitsJson = '';
+    let fullProjsJson = '';
+    let keyframePublicVfxJson = '';
+    const keyframeOnlyOneShotVfx = !this.cfg.deltaSync && this.cfg.oneShotVfx && this.lastTick >= 0;
+
+    if (anyKeyframe) {
+      fullTowersJson = `[${allTowerStrs.join(',')}]`;
+      fullUnitsJson = `[${allUnitStrs.join(',')}]`;
+      fullProjsJson = `[${allProjStrs.join(',')}]`;
+      keyframePublicVfxJson = keyframeOnlyOneShotVfx
+        ? `[${newPublicVfxStrs.join(',')}]`
+        : `[${allPublicVfxStrs.join(',')}]`;
+    }
+
+    // Build shared delta public fragment ONCE (only if at least one side gets a delta)
+    const anyDelta =
+      !allMustBeKeyframe &&
+      activeSides.some((s) => !opts?.forceKeyframeSides?.has(s) && this.prevSideScalar[s] !== null);
+
+    let sharedDeltaFields = '';
+    if (anyDelta) {
+      if (src.phase !== this.prevPhase) sharedDeltaFields += `,"phase":${JSON.stringify(src.phase)}`;
+      if (src.doubleElixir !== this.prevDoubleElixir) {
+        sharedDeltaFields += `,"doubleElixir":${src.doubleElixir}`;
+      }
+      if (src.crowns[0] !== this.prevCrowns[0] || src.crowns[1] !== this.prevCrowns[1]) {
+        sharedDeltaFields += `,"crowns":[${src.crowns[0]},${src.crowns[1]}]`;
+      }
+      if (src.winner !== this.prevWinner) {
+        sharedDeltaFields += `,"winner":${JSON.stringify(src.winner)}`;
+      }
+      if (src.winReason !== this.prevWinReason) {
+        sharedDeltaFields += `,"winReason":${JSON.stringify(src.winReason)}`;
+      }
+      if (changedTowerStrs.length > 0) {
+        sharedDeltaFields += `,"towers":[${changedTowerStrs.join(',')}]`;
+      }
+      if (changedUnitStrs.length > 0) {
+        sharedDeltaFields += `,"units":[${changedUnitStrs.join(',')}]`;
+      }
+      if (removedUnitIds.length > 0) {
+        sharedDeltaFields += `,"removedUnitIds":${JSON.stringify(removedUnitIds)}`;
+      }
+      if (changedProjStrs.length > 0) {
+        sharedDeltaFields += `,"projectiles":[${changedProjStrs.join(',')}]`;
+      }
+      if (removedProjIds.length > 0) {
+        sharedDeltaFields += `,"removedProjectileIds":${JSON.stringify(removedProjIds)}`;
+      }
+    }
+
+    const baseTick = this.lastTick;
+    const frames: SerializedSideFrame[] = [];
+
+    for (const side of activeSides) {
+      const sideMustBeKeyframe =
+        allMustBeKeyframe ||
+        Boolean(opts?.forceKeyframeSides?.has(side)) ||
+        this.prevSideScalar[side] === null;
+
+      // Per-side visible traps map (true stealth boundary!)
+      const prevSideTraps = this.prevTrapJsonBySide[side];
+      const nextSideTraps = new Map<string, string>();
+      const allSideTrapStrs: string[] = [];
+      const changedSideTrapStrs: string[] = [];
+
+      for (const item of encodedTraps) {
+        if (item.tr.owner !== side && !item.tr.revealed) continue;
+        nextSideTraps.set(item.tr.id, item.json);
+        allSideTrapStrs.push(item.json);
+        if (!sideMustBeKeyframe && prevSideTraps.get(item.tr.id) !== item.json) {
+          changedSideTrapStrs.push(item.json);
+        }
+      }
+      const removedSideTrapIds: string[] = [];
+      if (!sideMustBeKeyframe) {
+        for (const prevId of prevSideTraps.keys()) {
+          if (!nextSideTraps.has(prevId)) removedSideTrapIds.push(prevId);
+        }
+      }
+      this.prevTrapJsonBySide[side] = nextSideTraps;
+
+      if (sideMustBeKeyframe) {
+        const privVfx = keyframeOnlyOneShotVfx
+          ? newPrivateVfxBySide[side]
+          : allPrivateVfxBySide[side];
+        let vfxJson = keyframePublicVfxJson;
+        if (privVfx.length > 0) {
+          const pubVfx = keyframeOnlyOneShotVfx ? newPublicVfxStrs : allPublicVfxStrs;
+          vfxJson = `[${[...pubVfx, ...privVfx].join(',')}]`;
+        }
+        const trapsJson = allSideTrapStrs.length === 0 ? '[]' : `[${allSideTrapStrs.join(',')}]`;
+        const json = this.assembleKeyframeJson(
+          side,
+          src,
+          fullTowersJson,
+          fullUnitsJson,
+          trapsJson,
+          fullProjsJson,
+          vfxJson,
+          keyframeOnlyOneShotVfx
+        );
+        frames.push({ side, json, isKeyframe: true });
+      } else {
+        const player = src.players[side];
+        const elixir = floor2(player.elixir);
+        const handKey = player.hand.join(',');
+        const nextCard = player.queue[0] ?? player.hand[0];
+        const inf = src.infiniteElixir[side];
+        const prevSc = this.prevSideScalar[side]!;
+
+        let deltaBody =
+          `{"baseTick":${baseTick},"tick":${src.tick},"elapsed":${src.elapsed}` +
+          `,"timeRemaining":${src.timeRemaining}`;
+
+        if (elixir !== prevSc.elixir) deltaBody += `,"elixir":${elixir}`;
+        if (inf !== prevSc.infiniteElixir) deltaBody += `,"infiniteElixir":${inf}`;
+        if (handKey !== prevSc.handKey) deltaBody += `,"hand":${JSON.stringify(player.hand)}`;
+        if (nextCard !== prevSc.nextCard) deltaBody += `,"nextCard":${JSON.stringify(nextCard)}`;
+
+        deltaBody += sharedDeltaFields;
+
+        if (changedSideTrapStrs.length > 0) {
+          deltaBody += `,"traps":[${changedSideTrapStrs.join(',')}]`;
+        }
+        if (removedSideTrapIds.length > 0) {
+          deltaBody += `,"removedTrapIds":${JSON.stringify(removedSideTrapIds)}`;
+        }
+
+        if (this.cfg.oneShotVfx) {
+          const privNew = newPrivateVfxBySide[side];
+          if (newPublicVfxStrs.length > 0 || privNew.length > 0) {
+            const combined =
+              privNew.length === 0 ? newPublicVfxStrs : [...newPublicVfxStrs, ...privNew];
+            deltaBody += `,"vfx":[${combined.join(',')}]`;
+          }
+        } else {
+          const privAll = allPrivateVfxBySide[side];
+          const combined =
+            privAll.length === 0 ? allPublicVfxStrs : [...allPublicVfxStrs, ...privAll];
+          deltaBody += `,"vfx":[${combined.join(',')}],"vfxReplace":true`;
+        }
+
+        deltaBody += '}';
+
+        this.prevSideScalar[side] = {
+          elixir,
+          handKey,
+          nextCard,
+          infiniteElixir: inf
+        };
+
+        frames.push({
+          side,
+          json: `{"type":"STATE_DELTA","delta":${deltaBody}}`,
+          isKeyframe: false
+        });
+      }
+    }
+
+    // Mark all currently alive VFX as delivered to active seats
+    for (const v of src.vfx) {
+      if (v.visibleTo === undefined) {
+        this.deliveredPublicVfxIds.add(v.id);
+      } else if (activeSides.includes(v.visibleTo)) {
+        this.deliveredPrivateVfxIds[v.visibleTo].add(v.id);
+      }
+    }
+
+    // Advance shared baseline state
+    this.lastTick = src.tick;
+    this.prevPhase = src.phase;
+    this.prevDoubleElixir = src.doubleElixir;
+    this.prevCrowns = [src.crowns[0], src.crowns[1]];
+    this.prevWinner = src.winner;
+    this.prevWinReason = src.winReason;
+    this.prevTowerJson = nextTowerMap;
+    this.prevUnitJson = nextUnitMap;
+    this.prevProjJson = nextProjMap;
+
+    return frames;
   }
 }

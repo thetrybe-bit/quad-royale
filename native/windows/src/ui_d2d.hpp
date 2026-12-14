@@ -1,0 +1,277 @@
+#pragma once
+
+#include <windows.h>
+#include <d2d1_1.h>
+#include <dwrite.h>
+#include <wincodec.h>
+#include <dxgi.h>
+#include <wrl/client.h>
+
+#include <array>
+#include <deque>
+#include <filesystem>
+#include <string>
+#include <unordered_map>
+#include <vector>
+
+#include "game_data.hpp"
+#include "renderer3d.hpp"
+#include "settings.hpp"
+
+namespace qr {
+
+enum class ScreenMode {
+  Splash,
+  Lobby,
+  Waiting,
+  Battle,
+  Replay,
+  Result
+};
+
+enum class SplashStage {
+  None = 0,
+  Logo,
+  Loading,
+  Exiting
+};
+
+enum class LobbyTab {
+  Battle = 0,
+  Deck = 1,
+  Encyclopedia = 2,
+  Replays = 3
+};
+
+enum class FocusField {
+  None = 0,
+  ServerAddress,
+  RoomCode
+};
+
+enum class UiAction {
+  None = 0,
+  SwitchTab,
+  FocusServer,
+  ApplyServer,
+  ToggleInfiniteLobby,
+  SetBotDifficulty,
+  StartBot,
+  QuickMatch,
+  CreateRoom,
+  FocusRoomCode,
+  JoinRoom,
+  ToggleDeckCard,
+  RefreshReplays,
+  ReplaySplash,
+  WatchReplay,
+  ReplayTogglePause,
+  ReplaySetSpeed,
+  ReplayFlipSide,
+  StopReplay,
+  OpenSettings,
+  CloseSettings,
+  SetGfxPreset,
+  SetGfxShadow,
+  SetGfxScale,
+  ToggleGfxMsaa,
+  ToggleGfxParticles,
+  CancelWaiting,
+  ToggleMute,
+  ToggleInfiniteBattle,
+  LeaveMatch,
+  HandSlotDown,
+  PlayAgain,
+  BackToLobby,
+  ModalBackdrop
+};
+
+struct HitRect {
+  D2D1_RECT_F rect = {};
+  UiAction action = UiAction::None;
+  std::string param;
+  int index = -1;
+};
+
+struct FlyingCrownAnim {
+  float startX = 0.0f;
+  float startY = 0.0f;
+  bool forMine = true;
+  float progress = 0.0f;  // 0..1 over ~0.75s
+};
+
+struct UiViewState {
+  ScreenMode screen = ScreenMode::Lobby;
+  LobbyTab lobbyTab = LobbyTab::Battle;
+  FocusField focusedField = FocusField::None;
+  bool settingsModalOpen = false;
+
+  bool wsConnected = false;
+  bool wsConnecting = false;
+  std::string serverInput = "127.0.0.1:3000";
+  std::string roomCodeInput;
+  bool infiniteElixirPref = false;  // Default OFF!
+  std::string botDifficulty = "normal";
+  bool muted = false;
+  GraphicsSettings graphics = makeGraphicsPreset("high");
+  PlayerRecord record;
+
+  std::vector<std::string> deck;
+  std::string inspectedCard = "wild_dog";
+  float deckScroll = 0.0f;
+  float encyScroll = 0.0f;
+  float replayScroll = 0.0f;
+  std::vector<ReplaySummary> replays;
+  bool replaysLoading = false;
+  std::string replaysError;
+
+  // Waiting state
+  std::string waitingMode;   // "quick" or "room"
+  std::string waitingCode;
+
+  // Match state
+  std::string matchMode = "bot";  // "bot" or "pvp"
+  bool opponentDisconnected = false;
+  int opponentGraceSec = 0;
+  int selectedSlot = -1;
+  bool draggingCard = false;
+  std::string dragCardId;
+  float mouseX = 0.0f;
+  float mouseY = 0.0f;
+  DeployPreviewState preview;
+
+  // CR HUD juice states
+  std::array<float, 4> cardReadyFlash = {0, 0, 0, 0};
+  std::vector<FlyingCrownAnim> flyingCrowns;
+  float myCrownBounce = 0.0f;
+  float enemyCrownBounce = 0.0f;
+  float countdownPop = 0.0f;
+  int lastCountdownSec = -1;
+
+  // Result state
+  std::string resultWinner;
+  int resultCrowns[2] = {0, 0};
+  std::string resultReason;
+  int resultMySide = 0;
+
+  // Opening splash state (strictly no skip button, 1:1 Web parity)
+  SplashStage splashStage = SplashStage::None;
+  float splashStageElapsed = 0.0f;
+  float splashExitAlpha = 1.0f;
+  float splashProgress = 0.0f;  // 0.0 .. 1.0
+  std::string splashTipText;
+  float splashBarkPulse = 0.0f;  // 0.0 .. 1.0 progress of 0.36s posterBarkPunch
+
+  // 3D Match Replay state (matching REPLAY_STATE protocol)
+  std::string replayId;
+  int replayTick = 0;
+  int replayTotalTicks = 0;
+  int replaySpeed = 1;
+  bool replayPaused = false;
+  int replayViewSide = 0;
+  bool replayEnded = false;
+
+  // Toast
+  std::string toastText;
+  float toastTimer = 0.0f;
+  float timeSec = 0.0f;
+};
+
+class UiD2D {
+ public:
+  UiD2D() = default;
+  ~UiD2D();
+
+  UiD2D(const UiD2D&) = delete;
+  UiD2D& operator=(const UiD2D&) = delete;
+
+  bool init(
+      ID3D11Device* d3dDevice,
+      IDXGISwapChain* swapChain,
+      const std::filesystem::path& assetsDir,
+      std::string* outErr = nullptr,
+      bool deferCardArt = false);
+  void shutdown();
+
+  void releaseBackBufferTarget();
+  bool attachBackBufferTarget(IDXGISwapChain* swapChain);
+
+  int stepProgressiveArtLoad(int maxPerFrame = 2);
+  bool allArtReady() const { return pendingArtQueue_.empty(); }
+  bool hasSplashArt() const { return hasSplashArt_; }
+  int loadedArtCount() const { return uniqueArtCount_; }
+  int totalArtExpected() const { return totalArtExpected_; }
+
+  void render(
+      const UiViewState& ui,
+      const GameStateSnapshot* snap,
+      const Renderer3D& renderer,
+      float width,
+      float height);
+
+  HitRect hitTest(float x, float y) const;
+  bool isPointOverBattleHud(float x, float y, float width, float height) const;
+
+ private:
+  struct PendingArtItem {
+    std::filesystem::path path;
+    std::string key;
+    std::string aliasKey;
+  };
+
+  void queueAllArt(const std::filesystem::path& assetsDir);
+  bool loadImageBitmap(const std::filesystem::path& path, const std::string& key, const std::string& aliasKey = {}, bool countTowardsDeckArt = true);
+  ID2D1Bitmap1* getArt(const std::string& key) const;
+
+  void addHit(const D2D1_RECT_F& r, UiAction action, std::string param = {}, int index = -1);
+  D2D1_COLOR_F colorFromHex(uint32_t hex, float alpha = 1.0f) const;
+  void fillRoundRect(const D2D1_RECT_F& r, float radius, D2D1_COLOR_F fill, D2D1_COLOR_F border = D2D1::ColorF(0, 0, 0, 0), float strokeW = 1.0f);
+  void drawText(const std::string& utf8, const D2D1_RECT_F& r, IDWriteTextFormat* fmt, D2D1_COLOR_F col, DWRITE_TEXT_ALIGNMENT align = DWRITE_TEXT_ALIGNMENT_LEADING);
+  void drawGlassPill(float cx, float cy, const std::string& text, D2D1_COLOR_F textCol, D2D1_COLOR_F bg, D2D1_COLOR_F border, float fontSize = 11.0f, float height = 18.0f);
+  void drawHpBar(float cx, float y, float w, float h, float hp, float trailHp, float maxHp, bool isMine, bool showNumber);
+  void drawDeployClock(float cx, float cy, float radius, float progressRemaining);
+  void drawWifiDisconnectIcon(float cx, float cy, float timeSec);
+
+  void drawWorldHud(const UiViewState& ui, const GameStateSnapshot& snap, const Renderer3D& renderer);
+  void drawBattleChrome(const UiViewState& ui, const GameStateSnapshot& snap, float W, float H);
+  void drawReplayHud(const UiViewState& ui, const GameStateSnapshot& snap, float W, float H);
+  void drawSplashOverlay(const UiViewState& ui, float W, float H);
+  void ensureEmblemMaskBitmap();
+  void drawLobby(const UiViewState& ui, float W, float H);
+  void drawLobbyBattleTab(const UiViewState& ui, const D2D1_RECT_F& area);
+  void drawLobbyDeckTab(const UiViewState& ui, const D2D1_RECT_F& area);
+  void drawLobbyEncyTab(const UiViewState& ui, const D2D1_RECT_F& area);
+  void drawLobbyReplaysTab(const UiViewState& ui, const D2D1_RECT_F& area);
+  void drawSettingsModal(const UiViewState& ui, float W, float H);
+  void drawWaitingModal(const UiViewState& ui, float W, float H);
+  void drawResultModal(const UiViewState& ui, float W, float H);
+  void drawReconnectBanner(const UiViewState& ui, float W);
+  void drawToast(const UiViewState& ui, float W);
+
+  Microsoft::WRL::ComPtr<ID2D1Factory1> d2dFactory_;
+  Microsoft::WRL::ComPtr<ID2D1Device> d2dDevice_;
+  Microsoft::WRL::ComPtr<ID2D1DeviceContext> dc_;
+  Microsoft::WRL::ComPtr<ID2D1Bitmap1> targetBitmap_;
+  Microsoft::WRL::ComPtr<ID2D1SolidColorBrush> brush_;
+  Microsoft::WRL::ComPtr<IDWriteFactory> dwrite_;
+  Microsoft::WRL::ComPtr<IWICImagingFactory> wic_;
+
+  Microsoft::WRL::ComPtr<IDWriteTextFormat> fmtTitle_;
+  Microsoft::WRL::ComPtr<IDWriteTextFormat> fmtHeading_;
+  Microsoft::WRL::ComPtr<IDWriteTextFormat> fmtBody_;
+  Microsoft::WRL::ComPtr<IDWriteTextFormat> fmtSmall_;
+  Microsoft::WRL::ComPtr<IDWriteTextFormat> fmtTiny_;
+  Microsoft::WRL::ComPtr<IDWriteTextFormat> fmtBigNum_;
+  Microsoft::WRL::ComPtr<IDWriteTextFormat> fmtGiantCountdown_;
+  Microsoft::WRL::ComPtr<IDWriteTextFormat> fmtSplashChar_;
+  Microsoft::WRL::ComPtr<ID2D1Bitmap1> emblemMaskBmp_;
+
+  std::unordered_map<std::string, Microsoft::WRL::ComPtr<ID2D1Bitmap1>> artCache_;
+  std::deque<PendingArtItem> pendingArtQueue_;
+  int uniqueArtCount_ = 0;
+  int totalArtExpected_ = 14;
+  bool hasSplashArt_ = false;
+  std::vector<HitRect> hitRects_;
+};
+
+}  // namespace qr

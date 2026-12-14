@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>Campus Royale · 3D 影棚卡面实拍工作台</title>
+  <title>Quad Royale · 3D 影棚卡面实拍工作台</title>
   <style>
     * { box-sizing: border-box; margin: 0; padding: 0; }
     body {
@@ -115,24 +115,16 @@
       font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
     }
   </style>
-  <script type="importmap">
-    {
-      "imports": {
-        "three": "/node_modules/three/build/three.module.js",
-        "three/addons/": "/node_modules/three/examples/jsm/"
-      }
-    }
-  </script>
 </head>
 <body>
   <div class="header">
     <div>
-      <h1>Campus Royale · 3D 影棚实拍工作台</h1>
-      <p>直接从 public/models/ 的 12 个 .glb 与实时 3D 校园沙盘出图，替换 public/art/ 全部 13 张 UI 美术资产</p>
+      <h1>Quad Royale · 3D 影棚实拍工作台</h1>
+      <p>直接从 public/models/ 的 14 个 .glb 与实时 3D 校园沙盘出图，替换 public/art/ 全部 15 张 UI 美术资产</p>
     </div>
     <div class="actions">
       <span class="status" id="statusText">准备渲染...</span>
-      <button id="btnSaveAll" disabled>一键保存全部 13 张到 public/art/</button>
+      <button id="btnSaveAll" disabled>一键保存全部 15 张到 public/art/</button>
     </div>
   </div>
 
@@ -327,6 +319,40 @@
         pose: (j) => {
           if (j.Ring_A) j.Ring_A.rotation.y = 0.45;
           if (j.Ring_B) j.Ring_B.rotation.x = -0.65;
+        }
+      },
+      {
+        target: 'cards/buyi_kennel.png',
+        title: '布依狗窝 (buyi_kennel)',
+        glb: '/models/buyi_kennel.glb',
+        gradInner: '#3b82f6',
+        gradOuter: '#172554',
+        rimColor: 0xfbbf24,
+        shadowPlane: true,
+        cam: [2.35, 1.85, 2.65],
+        lookAt: [0, 0.82, 0.04],
+        fov: 33,
+        pose: () => {}
+      },
+      {
+        target: 'sprites/buyi_wild_dog.png',
+        title: '布依野狗 (buyi_wild_dog)',
+        glb: '/models/buyi_wild_dog.glb',
+        gradInner: '#60a5fa',
+        gradOuter: '#1e1b4b',
+        rimColor: 0xfde047,
+        shadowPlane: true,
+        cam: [1.46, 0.98, 1.62],
+        lookAt: [0, 0.44, 0.06],
+        fov: 32,
+        pose: (j) => {
+          if (j.Body) j.Body.position.y = 0.04;
+          if (j.Jaw) j.Jaw.rotation.x = 0.48;
+          if (j.Leg_FL) j.Leg_FL.rotation.x = 0.40;
+          if (j.Leg_BR) j.Leg_BR.rotation.x = 0.40;
+          if (j.Leg_FR) j.Leg_FR.rotation.x = -0.34;
+          if (j.Leg_BL) j.Leg_BL.rotation.x = -0.34;
+          if (j.Tail) j.Tail.rotation.y = 0.25;
         }
       },
       {

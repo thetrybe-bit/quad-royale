@@ -167,14 +167,29 @@ test('campus_tesla distracts buyi_wild_dog away from Princess Tower', () => {
   assert.equal(engine.playCard(1, 0, 6.5, 11.2).ok, true);
   assert.equal(engine.playCard(0, 0, 4.0, 20.5).ok, true);
 
-  advanceSeconds(engine, 8.0);
+  let sawDogDivertTowardTesla = false;
+  let teslaDamagedByDog = false;
+  const teslaMaxHp = CARD_DEFS.campus_tesla.unit!.hp;
+  for (let i = 0; i < Math.round(8.0 / TICK_DT); i++) {
+    engine.step(TICK_DT);
+    const snap = engine.getSnapshot(0);
+    const tesla = snap.units.find((u) => u.owner === 1 && u.kind === 'campus_tesla');
+    const bdog = snap.units.find((u) => u.owner === 0 && u.kind === 'buyi_wild_dog');
+    if (bdog && tesla && bdog.y < RIVER_MIN_Y && bdog.x > 4.6) {
+      sawDogDivertTowardTesla = true;
+    }
+    if (tesla && tesla.hp < teslaMaxHp - (teslaMaxHp / 32) * (i * TICK_DT) - 20) {
+      teslaDamagedByDog = true;
+    }
+  }
   const snap = engine.getSnapshot(0);
   const enemyPrincess = snap.towers.find((t) => t.owner === 1 && t.role === 'princess_left')!;
-  const enemyTesla = snap.units.find((u) => u.owner === 1 && u.kind === 'campus_tesla');
   assert.equal(enemyPrincess.hp, enemyPrincess.maxHp, 'Expected campus_tesla to pull buyi_wild_dog cleanly');
-  if (enemyTesla) {
-    assert.ok(enemyTesla.hp < enemyTesla.maxHp || BUYI_WILD_DOG_STATS.hp > 0);
-  }
+  assert.equal(
+    sawDogDivertTowardTesla || teslaDamagedByDog,
+    true,
+    'Expected buyi_wild_dog to divert toward and/or hit campus_tesla'
+  );
 });
 
 test('buyi_kennel acts as a defensive building pull against enemy pe_juggernaut', () => {
@@ -196,46 +211,55 @@ test('buyi_kennel acts as a defensive building pull against enemy pe_juggernaut'
 });
 
 test('full 180s Bot-vs-Bot match with buyi_kennel in deck runs cleanly with balanced pacing', () => {
-  const buyiDeck: CardId[] = [
-    'wild_dog',
-    'hidden_spikes',
-    'roller_charger',
-    'club_drone',
-    'archery_senior',
-    'emp_pulse',
-    'pe_juggernaut',
-    'buyi_kennel'
-  ];
-  const engine = new GameEngine(buyiDeck, DEFAULT_DECK);
-  const bot0 = new BotAI(0);
-  const bot1 = new BotAI(1);
+  const origRandom = Math.random;
+  let seed = 0x12345678;
+  Math.random = () => {
+    seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0;
+    return seed / 0x100000000;
+  };
+  try {
+    const buyiDeck: CardId[] = [
+      'buyi_kennel',
+      'wild_dog',
+      'hidden_spikes',
+      'roller_charger',
+      'club_drone',
+      'archery_senior',
+      'emp_pulse',
+      'pe_juggernaut'
+    ];
+    const engine = new GameEngine(buyiDeck, DEFAULT_DECK, { skipShuffle: true });
+    const bot0 = new BotAI(0);
+    const bot1 = new BotAI(1);
 
-  let playedKennelCount = 0;
-  let spawnedBuyiDogCount = 0;
-  const seenDogs = new Set<string>();
+    const seenKennels = new Set<string>();
+    const seenDogs = new Set<string>();
 
-  for (let i = 0; i < Math.round(180 / TICK_DT); i++) {
-    if (engine.phase === 'ended') break;
-    bot0.update(engine, TICK_DT);
-    bot1.update(engine, TICK_DT);
-    engine.step(TICK_DT);
+    for (let i = 0; i < Math.round(180 / TICK_DT); i++) {
+      if (engine.phase === 'ended') break;
+      bot0.update(engine, TICK_DT);
+      bot1.update(engine, TICK_DT);
+      engine.step(TICK_DT);
 
-    const snap = engine.getSnapshot(0);
-    for (const u of snap.units) {
-      if (u.kind === 'buyi_kennel' && u.deployTimer === 0 && u.hp >= u.maxHp - 25) {
-        playedKennelCount++;
-      }
-      if (u.kind === 'buyi_wild_dog' && !seenDogs.has(u.id)) {
-        seenDogs.add(u.id);
-        spawnedBuyiDogCount++;
+      const snap = engine.getSnapshot(0);
+      for (const u of snap.units) {
+        if (u.kind === 'buyi_kennel') {
+          seenKennels.add(u.id);
+        }
+        if (u.kind === 'buyi_wild_dog') {
+          seenDogs.add(u.id);
+        }
       }
     }
-  }
 
-  console.log(
-    `  [bot-vs-bot] phase=${engine.phase}, crowns=${engine.crowns[0]}-${engine.crowns[1]}, buyiDogsSpawned=${spawnedBuyiDogCount}`
-  );
-  assert.ok(CARD_DEFS.buyi_kennel.cost === 3);
-  assert.ok(playedKennelCount >= 1, 'Expected Bot0 to deploy buyi_kennel during 180s match');
-  assert.ok(spawnedBuyiDogCount >= 3, 'Expected spawned buyi_wild_dogs in live Bot battle');
+    console.log(
+      `  [bot-vs-bot] phase=${engine.phase}, crowns=${engine.crowns[0]}-${engine.crowns[1]}, kennels=${seenKennels.size}, buyiDogsSpawned=${seenDogs.size}`
+    );
+    assert.ok(CARD_DEFS.buyi_kennel.cost === 3);
+    assert.ok(BUYI_WILD_DOG_STATS.hp === 200);
+    assert.ok(seenKennels.size >= 1, `Expected Bot0 to deploy buyi_kennel >=1 time, got ${seenKennels.size}`);
+    assert.ok(seenDogs.size >= 3, `Expected spawned buyi_wild_dogs >=3, got ${seenDogs.size}`);
+  } finally {
+    Math.random = origRandom;
+  }
 });

@@ -1,6 +1,6 @@
 import * as THREE from 'three';
 import { BRIDGES, RIVER_MAX_Y, RIVER_MIN_Y } from '../../shared/constants.js';
-import { getVoxelMat, makeBox, PALETTE } from './palette.js';
+import { makeBox, PALETTE } from './palette.js';
 import {
   cloneWithRepeat,
   createContactShadow,
@@ -24,6 +24,44 @@ interface WaterWave {
 export interface CampusMapHandle {
   group: THREE.Group;
   update: (timeSec: number) => void;
+  dispose: () => void;
+}
+
+/**
+ * Exact visual terrain elevation in Three.js world Y for arena coordinates (wx, wy):
+ * - Arched timber bridges: smoothstep approach ramp (0.048 -> 0.21) + deck arch (0.21 -> 0.38)
+ * - Limestone cobblestone walkways: 0.048
+ * - Meadow turf lawn: 0.042
+ */
+export function getTerrainHeight(wx: number, wy: number): number {
+  const x = wx - 9;
+  const z = wy - 16;
+  const absZ = Math.abs(z);
+
+  if (absZ <= 1.58) {
+    for (let i = 0; i < BRIDGES.length; i++) {
+      const b = BRIDGES[i];
+      if (wx >= b.xMin - 0.12 && wx <= b.xMax + 0.12) {
+        if (absZ <= 1.27) {
+          const t = z / 2.54;
+          return 0.21 + (1 - 4 * t * t) * 0.17;
+        }
+        const u = (1.58 - absZ) / (1.58 - 1.27);
+        const smooth = u * u * (3 - 2 * u);
+        return 0.048 + (0.21 - 0.048) * smooth;
+      }
+    }
+  }
+
+  // Cobblestone lane strips & horizontal plaza strips
+  if (
+    ((Math.abs(x + 5) <= 1.04 || Math.abs(x - 5) <= 1.04) && absZ >= 1.1 && absZ <= 10.0) ||
+    (Math.abs(x) <= 5.6 && (Math.abs(z + 9) <= 1.02 || Math.abs(z - 9) <= 1.02))
+  ) {
+    return 0.048;
+  }
+
+  return 0.042;
 }
 
 function hash2(a: number, b: number): number {
@@ -190,6 +228,9 @@ export function buildCampusMap(): CampusMapHandle {
   const group = new THREE.Group();
   const batch = new VoxelBatcher();
   const waves: WaterWave[] = [];
+  const ownedGeos: THREE.BufferGeometry[] = [];
+  const ownedMats: THREE.Material[] = [];
+  const ownedTextures: THREE.Texture[] = [];
 
   // 1. Geological Floating Diorama Plinth Cutaway
   batch.add(0, -1.9, 0, 25.4, 1.2, 38.6, PALETTE.plinthDark, { castShadow: false });
@@ -220,12 +261,17 @@ export function buildCampusMap(): CampusMapHandle {
 
   // 2. Painterly Meadow Turf & Staggered Limestone Cobblestone Walkways
   const grassTex = getGrassTextures();
+  const lawnGeo = new THREE.PlaneGeometry(24.1, 17.6);
+  lawnGeo.rotateX(-Math.PI / 2);
+  ownedGeos.push(lawnGeo);
+
   for (const [lz, zAlignOffset] of [
-    [-9.85, 0.475],
+    [-9.85, 0.525],
     [9.85, 0.475]
   ] as const) {
     const lawnMap = cloneWithRepeat(grassTex.map, 24.1 / 2, 17.6 / 2, -0.025, zAlignOffset);
     const lawnBump = cloneWithRepeat(grassTex.bumpMap, 24.1 / 2, 17.6 / 2, -0.025, zAlignOffset);
+    ownedTextures.push(lawnMap, lawnBump);
     const lawnMat = new THREE.MeshStandardMaterial({
       map: lawnMap,
       bumpMap: lawnBump,
@@ -233,8 +279,7 @@ export function buildCampusMap(): CampusMapHandle {
       roughness: 0.94,
       metalness: 0.0
     });
-    const lawnGeo = new THREE.PlaneGeometry(24.1, 17.6);
-    lawnGeo.rotateX(-Math.PI / 2);
+    ownedMats.push(lawnMat);
     const lawnMesh = new THREE.Mesh(lawnGeo, lawnMat);
     lawnMesh.position.set(0, 0.042, lz);
     lawnMesh.receiveShadow = true;
@@ -242,21 +287,31 @@ export function buildCampusMap(): CampusMapHandle {
     group.add(lawnMesh);
   }
 
-  // Mortar backing + textured cobblestone walkway strips
+  // Mortar backing + textured cobblestone walkway strips (deduplicated by dimensions)
   const cobbleTex = getCobbleTextures();
+  const cobbleTemplates = new Map<string, { geo: THREE.PlaneGeometry; mat: THREE.MeshStandardMaterial }>();
   const addCobbleStrip = (w: number, d: number, cx: number, cz: number) => {
-    const map = cloneWithRepeat(cobbleTex.map, w / 2, d / 2);
-    const bumpMap = cloneWithRepeat(cobbleTex.bumpMap, w / 2, d / 2);
-    const mat = new THREE.MeshStandardMaterial({
-      map,
-      bumpMap,
-      bumpScale: 0.065,
-      roughness: 0.9,
-      metalness: 0.02
-    });
-    const geo = new THREE.PlaneGeometry(w, d);
-    geo.rotateX(-Math.PI / 2);
-    const mesh = new THREE.Mesh(geo, mat);
+    const key = `${w}_${d}`;
+    let tpl = cobbleTemplates.get(key);
+    if (!tpl) {
+      const map = cloneWithRepeat(cobbleTex.map, w / 2, d / 2);
+      const bumpMap = cloneWithRepeat(cobbleTex.bumpMap, w / 2, d / 2);
+      ownedTextures.push(map, bumpMap);
+      const mat = new THREE.MeshStandardMaterial({
+        map,
+        bumpMap,
+        bumpScale: 0.065,
+        roughness: 0.9,
+        metalness: 0.02
+      });
+      const geo = new THREE.PlaneGeometry(w, d);
+      geo.rotateX(-Math.PI / 2);
+      ownedGeos.push(geo);
+      ownedMats.push(mat);
+      tpl = { geo, mat };
+      cobbleTemplates.set(key, tpl);
+    }
+    const mesh = new THREE.Mesh(tpl.geo, tpl.mat);
     mesh.position.set(cx, 0.048, cz);
     mesh.receiveShadow = true;
     mesh.castShadow = false;
@@ -352,8 +407,10 @@ export function buildCampusMap(): CampusMapHandle {
   const waterTex = getWaterTextures();
   const waterMap = cloneWithRepeat(waterTex.map, 6, 1);
   const waterBump = cloneWithRepeat(waterTex.bumpMap, 6, 1);
+  ownedTextures.push(waterMap, waterBump);
   const waterGeo = new THREE.PlaneGeometry(23.9, 1.94);
   waterGeo.rotateX(-Math.PI / 2);
+  ownedGeos.push(waterGeo);
   const waterMat = new THREE.MeshStandardMaterial({
     map: waterMap,
     bumpMap: waterBump,
@@ -363,6 +420,7 @@ export function buildCampusMap(): CampusMapHandle {
     transparent: true,
     opacity: 0.92
   });
+  ownedMats.push(waterMat);
   const waterSurface = new THREE.Mesh(waterGeo, waterMat);
   waterSurface.position.set(0, -0.2, 0);
   waterSurface.receiveShadow = true;
@@ -394,6 +452,16 @@ export function buildCampusMap(): CampusMapHandle {
 
   // 4. Textured Arched Timber Bridges + Contact Shadows
   const woodTex = getWoodBridgeTextures();
+  const deckMat = new THREE.MeshStandardMaterial({
+    map: woodTex.map,
+    bumpMap: woodTex.bumpMap,
+    bumpScale: 0.05,
+    roughness: 0.88,
+    metalness: 0.02
+  });
+  ownedMats.push(deckMat);
+  const deckGeoCache = new Map<number, THREE.BoxGeometry>();
+
   for (const b of BRIDGES) {
     const bx = b.centerX - 9;
     const bw = b.xMax - b.xMin;
@@ -418,23 +486,21 @@ export function buildCampusMap(): CampusMapHandle {
       batch.add(sx, 0.08, 0, 0.22, 0.16, 2.58, PALETTE.barkDark);
     }
 
-    // Arched textured cedar deck mesh with seamless grain & seams
-    const deckGeo = new THREE.BoxGeometry(bw - 0.08, 0.08, 2.54, 1, 1, 16);
-    const posAttr = deckGeo.attributes.position;
-    for (let vi = 0; vi < posAttr.count; vi++) {
-      const z = posAttr.getZ(vi);
-      const t = z / 2.54;
-      const archLift = (1 - 4 * t * t) * 0.17;
-      posAttr.setY(vi, posAttr.getY(vi) + archLift);
+    // Arched textured cedar deck mesh with seamless grain & seams (shared by width)
+    let deckGeo = deckGeoCache.get(bw);
+    if (!deckGeo) {
+      deckGeo = new THREE.BoxGeometry(bw - 0.08, 0.08, 2.54, 1, 1, 16);
+      const posAttr = deckGeo.attributes.position;
+      for (let vi = 0; vi < posAttr.count; vi++) {
+        const z = posAttr.getZ(vi);
+        const t = z / 2.54;
+        const archLift = (1 - 4 * t * t) * 0.17;
+        posAttr.setY(vi, posAttr.getY(vi) + archLift);
+      }
+      deckGeo.computeVertexNormals();
+      deckGeoCache.set(bw, deckGeo);
+      ownedGeos.push(deckGeo);
     }
-    deckGeo.computeVertexNormals();
-    const deckMat = new THREE.MeshStandardMaterial({
-      map: woodTex.map,
-      bumpMap: woodTex.bumpMap,
-      bumpScale: 0.05,
-      roughness: 0.88,
-      metalness: 0.02
-    });
     const deckMesh = new THREE.Mesh(deckGeo, deckMat);
     deckMesh.position.set(bx, 0.17, 0);
     deckMesh.castShadow = true;
@@ -477,23 +543,27 @@ export function buildCampusMap(): CampusMapHandle {
 
   // 5. Micro-Voxel Campus Perimeter (Textured Running Tracks, Hedges, Trees, Benches, Bleachers, Lamps)
   const trackTex = getTrackTextures();
+  const trackMap = cloneWithRepeat(trackTex.map, 1, 8);
+  const trackBump = cloneWithRepeat(trackTex.bumpMap, 1, 8);
+  ownedTextures.push(trackMap, trackBump);
+  const trackMat = new THREE.MeshStandardMaterial({
+    map: trackMap,
+    bumpMap: trackBump,
+    bumpScale: 0.045,
+    roughness: 0.94,
+    metalness: 0.0
+  });
+  const trackGeo = new THREE.PlaneGeometry(1.85, 15.8);
+  trackGeo.rotateX(-Math.PI / 2);
+  ownedGeos.push(trackGeo);
+  ownedMats.push(trackMat);
+
   for (const sideSign of [-1, 1]) {
     const trackX = sideSign * 10.1;
 
-    // Textured terracotta running track + dual-lane white markings
+    // Textured terracotta running track + dual-lane white markings (shared geo/mat across all 4 halves)
     for (const halfZ of [-9.0, 9.0]) {
-      const tMap = cloneWithRepeat(trackTex.map, 1, 8);
-      const tBump = cloneWithRepeat(trackTex.bumpMap, 1, 8);
-      const tMat = new THREE.MeshStandardMaterial({
-        map: tMap,
-        bumpMap: tBump,
-        bumpScale: 0.045,
-        roughness: 0.94,
-        metalness: 0.0
-      });
-      const tGeo = new THREE.PlaneGeometry(1.85, 15.8);
-      tGeo.rotateX(-Math.PI / 2);
-      const tMesh = new THREE.Mesh(tGeo, tMat);
+      const tMesh = new THREE.Mesh(trackGeo, trackMat);
       tMesh.position.set(trackX, 0.048, halfZ);
       tMesh.receiveShadow = true;
       group.add(tMesh);
@@ -584,6 +654,21 @@ export function buildCampusMap(): CampusMapHandle {
           w.mesh.position.y = -0.17 + Math.cos(timeSec * 4.2 + w.phase) * 0.015;
         }
       }
+    },
+    dispose() {
+      group.traverse((obj) => {
+        if (obj instanceof THREE.InstancedMesh) {
+          obj.dispose();
+        }
+      });
+      for (const geo of ownedGeos) geo.dispose();
+      for (const mat of ownedMats) mat.dispose();
+      for (const tex of ownedTextures) tex.dispose();
+      ownedGeos.length = 0;
+      ownedMats.length = 0;
+      ownedTextures.length = 0;
+      waves.length = 0;
+      group.clear();
     }
   };
 }
