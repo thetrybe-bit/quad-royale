@@ -6,6 +6,7 @@
 #include <deque>
 #include <memory>
 #include <mutex>
+#include <optional>
 #include <string>
 #include <thread>
 #include <vector>
@@ -24,6 +25,7 @@ enum class ServerEventType {
   MatchStarted,
   StateSnapshot,
   StateDelta,
+  ReplayState,
   PlayRejected,
   MatchEnded,
   ErrorMsg
@@ -44,6 +46,15 @@ struct ServerEvent {
   bool oneShotVfx = false;
   GameStateSnapshot snapshot;
   GameStateDelta delta;
+
+  // REPLAY_STATE fields (matching shared/types.ts)
+  std::string replayId;
+  int replayTick = 0;
+  int replayTotalTicks = 0;
+  int replaySpeed = 1;
+  bool replayPaused = false;
+  int replayViewSide = 0;
+  bool replayEnded = false;
 };
 
 struct ParsedEndpoint {
@@ -73,7 +84,7 @@ class NetworkClient {
   std::string currentAddress() const;
   std::string sessionId() const;
 
-  // All 9 ClientMessage protocol methods (matching shared/types.ts)
+  // All 12 ClientMessage protocol methods (matching shared/types.ts)
   void sendHello();
   void sendStartBot(const std::vector<std::string>& deck, bool infiniteElixir, const std::string& difficulty = "normal");
   void sendSetInfiniteElixir(bool enabled);
@@ -83,6 +94,12 @@ class NetworkClient {
   void sendCancelMatch();
   void sendPlayCard(int slotIndex, float x, float y);
   void sendLeaveRoom();
+  void sendStartReplay(const std::string& replayId, int viewSide = 0);
+  void sendReplayControl(std::optional<bool> paused, std::optional<int> speed, std::optional<int> viewSide);
+  void sendStopReplay();
+
+  // Helper exposed for --smoke-test protocol verification
+  static bool parseServerMessageJson(const std::string& raw, ServerEvent& outEvent);
 
   // Drain incoming events on the UI/main thread
   std::vector<ServerEvent> pollEvents();

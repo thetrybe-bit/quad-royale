@@ -780,6 +780,9 @@ enum ClientMessage: Encodable {
     case cancelMatch
     case playCard(slotIndex: Int, x: Double, y: Double)
     case leaveRoom
+    case startReplay(replayId: String, viewSide: Side?)
+    case replayControl(paused: Bool?, speed: Int?, viewSide: Side?)
+    case stopReplay
 
     private enum CodingKeys: String, CodingKey {
         case type
@@ -793,6 +796,10 @@ enum ClientMessage: Encodable {
         case slotIndex
         case x
         case y
+        case replayId
+        case viewSide
+        case paused
+        case speed
     }
 
     func encode(to encoder: Encoder) throws {
@@ -829,8 +836,29 @@ enum ClientMessage: Encodable {
             try container.encode(y, forKey: .y)
         case .leaveRoom:
             try container.encode("LEAVE_ROOM", forKey: .type)
+        case .startReplay(let replayId, let viewSide):
+            try container.encode("START_REPLAY", forKey: .type)
+            try container.encode(replayId, forKey: .replayId)
+            try container.encodeIfPresent(viewSide, forKey: .viewSide)
+        case .replayControl(let paused, let speed, let viewSide):
+            try container.encode("REPLAY_CONTROL", forKey: .type)
+            try container.encodeIfPresent(paused, forKey: .paused)
+            try container.encodeIfPresent(speed, forKey: .speed)
+            try container.encodeIfPresent(viewSide, forKey: .viewSide)
+        case .stopReplay:
+            try container.encode("STOP_REPLAY", forKey: .type)
         }
     }
+}
+
+struct ReplayStateMessage: Decodable, Equatable {
+    let replayId: String
+    let tick: Int
+    let totalTicks: Int
+    let speed: Int
+    let paused: Bool
+    let viewSide: Side
+    let ended: Bool
 }
 
 enum WaitingMode: String, Codable {
@@ -853,6 +881,7 @@ enum ServerMessage: Decodable {
     case stateDelta(delta: GameStateDelta)
     case playRejected(reason: String)
     case matchEnded(winner: MatchWinner, crowns: [Int], reason: String)
+    case replayState(ReplayStateMessage)
     case error(message: String)
 
     private enum CodingKeys: String, CodingKey {
@@ -870,6 +899,13 @@ enum ServerMessage: Decodable {
         case reason
         case winner
         case crowns
+        case replayId
+        case tick
+        case totalTicks
+        case speed
+        case paused
+        case viewSide
+        case ended
         case message
     }
 
@@ -913,6 +949,17 @@ enum ServerMessage: Decodable {
             let crowns = try container.decode([Int].self, forKey: .crowns)
             let reason = try container.decode(String.self, forKey: .reason)
             self = .matchEnded(winner: winner, crowns: crowns, reason: reason)
+        case "REPLAY_STATE":
+            let state = ReplayStateMessage(
+                replayId: try container.decode(String.self, forKey: .replayId),
+                tick: try container.decode(Int.self, forKey: .tick),
+                totalTicks: try container.decode(Int.self, forKey: .totalTicks),
+                speed: try container.decode(Int.self, forKey: .speed),
+                paused: try container.decode(Bool.self, forKey: .paused),
+                viewSide: try container.decode(Side.self, forKey: .viewSide),
+                ended: try container.decode(Bool.self, forKey: .ended)
+            )
+            self = .replayState(state)
         case "ERROR":
             let message = try container.decode(String.self, forKey: .message)
             self = .error(message: message)

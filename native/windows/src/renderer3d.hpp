@@ -6,9 +6,13 @@
 #include <wrl/client.h>
 #include <DirectXMath.h>
 
+#include <atomic>
+#include <deque>
 #include <filesystem>
 #include <memory>
+#include <mutex>
 #include <string>
+#include <thread>
 #include <unordered_map>
 #include <unordered_set>
 #include <vector>
@@ -94,11 +98,18 @@ class Renderer3D {
       uint32_t height,
       const std::filesystem::path& assetsDir,
       const GraphicsSettings& initialGfx = makeGraphicsPreset("high"),
-      std::string* outErr = nullptr);
+      std::string* outErr = nullptr,
+      bool deferModelLoad = false);
   void shutdown();
   void resize(uint32_t width, uint32_t height);
   void applyGraphicsSettings(const GraphicsSettings& gfx);
   const GraphicsSettings& graphicsSettings() const { return gfx_; }
+
+  // Progressive main-thread GPU upload of models parsed on background worker
+  int stepProgressiveModelUpload(int maxPerFrame = 2);
+  bool allModelsReady() const;
+  int loadedModelCount() const { return modelSummary_.loadedCount; }
+  int totalModelCount() const { return modelSummary_.totalExpected; }
 
   // Accessors for Direct2D surface sharing (DXGI backbuffer)
   ID3D11Device* device() const { return device_.Get(); }
@@ -112,6 +123,7 @@ class Renderer3D {
   const ModelLoadSummary& modelSummary() const { return modelSummary_; }
 
   void resetMatchVisuals();
+  void clearDyingGhosts() { dyingGhosts_.clear(); }
   void triggerShake(float intensity, float duration = 0.25f);
   void addOptimisticDeployRing(float wx, float wy, float radius, bool isMine);
 
@@ -235,6 +247,9 @@ class Renderer3D {
   void createBuiltinGeometries();
   void buildCampusArenaGeometry();
   void loadAllGlbModels(const std::filesystem::path& assetsDir);
+  void startAsyncGlbLoad(const std::filesystem::path& assetsDir);
+  void stopAsyncGlbLoad();
+  void uploadParsedGlbModel(const std::string& id, GlbModel&& cpuModel);
   bool uploadMesh(const std::vector<Vertex3D>& verts, const std::vector<uint32_t>& indices, GpuMesh& outMesh);
 
   void updateCamera(int mySide, float dt);
@@ -349,9 +364,20 @@ class Renderer3D {
   GpuMesh unitDiscMesh_;
   std::vector<StaticChunk> campusChunks_;
 
-  // Loaded GLB models
+  // Loaded GLB models + async background loader queue
+  struct PendingGlbItem {
+    std::string id;
+    bool ok = false;
+    std::string err;
+    GlbModel cpu;
+  };
   std::unordered_map<std::string, std::unique_ptr<GpuGlbModel>> glbModels_;
   ModelLoadSummary modelSummary_;
+  std::thread modelLoaderThread_;
+  std::atomic<bool> modelLoaderStop_{false};
+  std::atomic<bool> modelLoaderDone_{true};
+  mutable std::mutex pendingGlbMutex_;
+  std::deque<PendingGlbItem> pendingGlbQueue_;
 
   // Per-frame queues & instancing scratch buffer
   std::vector<DrawItem> opaqueQueue_;

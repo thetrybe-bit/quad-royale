@@ -393,7 +393,8 @@ bool Renderer3D::init(
     uint32_t height,
     const std::filesystem::path& assetsDir,
     const GraphicsSettings& initialGfx,
-    std::string* outErr) {
+    std::string* outErr,
+    bool deferModelLoad) {
   hwnd_ = hwnd;
   width_ = std::max(1u, width);
   height_ = std::max(1u, height);
@@ -456,7 +457,11 @@ bool Renderer3D::init(
 
   createBuiltinGeometries();
   buildCampusArenaGeometry();
-  loadAllGlbModels(assetsDir);
+  if (deferModelLoad) {
+    startAsyncGlbLoad(assetsDir);
+  } else {
+    loadAllGlbModels(assetsDir);
+  }
 
   particles_.resize(gfx_.fullParticles ? 240u : 80u);
   updateCamera(0, 0.0f);
@@ -464,6 +469,7 @@ bool Renderer3D::init(
 }
 
 void Renderer3D::shutdown() {
+  stopAsyncGlbLoad();
   if (ctx_) ctx_->ClearState();
   glbModels_.clear();
   campusChunks_.clear();
@@ -1096,43 +1102,118 @@ void Renderer3D::buildCampusArenaGeometry() {
   }
 }
 
+void Renderer3D::uploadParsedGlbModel(const std::string& id, GlbModel&& cpuModel) {
+  auto gpuModel = std::make_unique<GpuGlbModel>();
+  gpuModel->cpu = std::move(cpuModel);
+  gpuModel->meshPrims.resize(gpuModel->cpu.meshes.size());
+  bool ok = true;
+  for (size_t mi = 0; mi < gpuModel->cpu.meshes.size(); ++mi) {
+    const auto& cm = gpuModel->cpu.meshes[mi];
+    gpuModel->meshPrims[mi].reserve(cm.primitives.size());
+    for (const auto& cp : cm.primitives) {
+      GpuPrimitive gp;
+      gp.materialIndex = cp.materialIndex;
+      if (uploadMesh(cp.vertices, cp.indices, gp.mesh)) {
+        gpuModel->meshPrims[mi].push_back(std::move(gp));
+      } else {
+        ok = false;
+      }
+    }
+  }
+  if (ok) {
+    modelSummary_.loadedCount++;
+    modelSummary_.totalTriangles += gpuModel->cpu.totalTriangles;
+    glbModels_[id] = std::move(gpuModel);
+  } else {
+    modelSummary_.failedModels.push_back(id + ": GPU upload failed");
+  }
+}
+
 void Renderer3D::loadAllGlbModels(const std::filesystem::path& assetsDir) {
+  stopAsyncGlbLoad();
   glbModels_.clear();
   modelSummary_ = ModelLoadSummary{};
   modelSummary_.totalExpected = static_cast<int>(ALL_MODEL_IDS.size());
+  modelLoaderDone_.store(true);
 
   for (const char* id : ALL_MODEL_IDS) {
     std::filesystem::path p = assetsDir / "models" / (std::string(id) + ".glb");
-    auto gpuModel = std::make_unique<GpuGlbModel>();
+    GlbModel cpu;
     std::string err;
-    if (!loadGlbFromFile(p, id, gpuModel->cpu, &err)) {
+    if (!loadGlbFromFile(p, id, cpu, &err)) {
       modelSummary_.failedModels.push_back(std::string(id) + ": " + err);
       continue;
     }
+    uploadParsedGlbModel(id, std::move(cpu));
+  }
+}
 
-    gpuModel->meshPrims.resize(gpuModel->cpu.meshes.size());
-    bool ok = true;
-    for (size_t mi = 0; mi < gpuModel->cpu.meshes.size(); ++mi) {
-      const auto& cm = gpuModel->cpu.meshes[mi];
-      gpuModel->meshPrims[mi].reserve(cm.primitives.size());
-      for (const auto& cp : cm.primitives) {
-        GpuPrimitive gp;
-        gp.materialIndex = cp.materialIndex;
-        if (uploadMesh(cp.vertices, cp.indices, gp.mesh)) {
-          gpuModel->meshPrims[mi].push_back(std::move(gp));
-        } else {
-          ok = false;
-        }
+void Renderer3D::startAsyncGlbLoad(const std::filesystem::path& assetsDir) {
+  stopAsyncGlbLoad();
+  glbModels_.clear();
+  modelSummary_ = ModelLoadSummary{};
+  modelSummary_.totalExpected = static_cast<int>(ALL_MODEL_IDS.size());
+  {
+    std::lock_guard<std::mutex> lock(pendingGlbMutex_);
+    pendingGlbQueue_.clear();
+  }
+  modelLoaderStop_.store(false);
+  modelLoaderDone_.store(false);
+
+  modelLoaderThread_ = std::thread([this, assetsDir]() {
+    for (const char* id : ALL_MODEL_IDS) {
+      if (modelLoaderStop_.load()) break;
+      PendingGlbItem item;
+      item.id = id;
+      std::filesystem::path p = assetsDir / "models" / (std::string(id) + ".glb");
+      item.ok = loadGlbFromFile(p, id, item.cpu, &item.err);
+      if (modelLoaderStop_.load()) break;
+      {
+        std::lock_guard<std::mutex> lock(pendingGlbMutex_);
+        pendingGlbQueue_.push_back(std::move(item));
       }
     }
-    if (ok) {
-      modelSummary_.loadedCount++;
-      modelSummary_.totalTriangles += gpuModel->cpu.totalTriangles;
-      glbModels_[id] = std::move(gpuModel);
-    } else {
-      modelSummary_.failedModels.push_back(std::string(id) + ": GPU upload failed");
-    }
+    modelLoaderDone_.store(true);
+  });
+}
+
+void Renderer3D::stopAsyncGlbLoad() {
+  modelLoaderStop_.store(true);
+  if (modelLoaderThread_.joinable()) {
+    modelLoaderThread_.join();
   }
+  {
+    std::lock_guard<std::mutex> lock(pendingGlbMutex_);
+    pendingGlbQueue_.clear();
+  }
+  modelLoaderDone_.store(true);
+}
+
+int Renderer3D::stepProgressiveModelUpload(int maxPerFrame) {
+  if (!device_ || maxPerFrame <= 0) return 0;
+  int uploaded = 0;
+  for (int i = 0; i < maxPerFrame; ++i) {
+    PendingGlbItem item;
+    {
+      std::lock_guard<std::mutex> lock(pendingGlbMutex_);
+      if (pendingGlbQueue_.empty()) break;
+      item = std::move(pendingGlbQueue_.front());
+      pendingGlbQueue_.pop_front();
+    }
+    if (item.ok) {
+      uploadParsedGlbModel(item.id, std::move(item.cpu));
+    } else {
+      modelSummary_.failedModels.push_back(item.id + ": " + item.err);
+    }
+    ++uploaded;
+  }
+  return uploaded;
+}
+
+bool Renderer3D::allModelsReady() const {
+  if (!modelLoaderDone_.load()) return false;
+  std::lock_guard<std::mutex> lock(pendingGlbMutex_);
+  return pendingGlbQueue_.empty();
 }
 
 void Renderer3D::resetMatchVisuals() {

@@ -151,6 +151,14 @@ final class BattleTopBarView: NSView {
 
     func setMatchMode(_ mode: MatchMode) {
         infiniteBtn.isHidden = (mode != .bot)
+        leaveBtn.setButtonTitle("退出")
+    }
+
+    func setReplayMode(_ isReplay: Bool) {
+        if isReplay {
+            infiniteBtn.isHidden = true
+            leaveBtn.setButtonTitle("退出")
+        }
     }
 
     func applyGlassBlur(_ enabled: Bool) {

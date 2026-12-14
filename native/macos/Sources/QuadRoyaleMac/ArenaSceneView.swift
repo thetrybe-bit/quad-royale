@@ -577,7 +577,7 @@ final class ArenaSceneView: SCNView {
         previewGroup.isHidden = true
         arenaScene.rootNode.addChildNode(previewGroup)
 
-        glbLibrary.preloadAll()
+        // Defer 14-GLB model loading to async Splash warm-up so the window opens immediately
         applyGraphicsSettings(graphicsSettings)
         updateCamera(dt: 0.0)
     }

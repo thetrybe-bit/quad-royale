@@ -7,8 +7,19 @@ final class MainWindowController: NSWindowController,
     NetworkClientDelegate,
     LobbyOverlayDelegate,
     BattleHUDDelegate,
+    ReplayControlBarDelegate,
     ArenaSceneViewDelegate
 {
+    @MainActor
+    private final class SplashProgressState {
+        var glbLoaded: Int = 0
+        var glbTotal: Int = GameConstants.allModelIds.count
+        var assetsReady: Bool = false
+        var stage2Shown: Bool = false
+        var minDurationDone: Bool = false
+        var finishing: Bool = false
+    }
+
     private let config: LaunchConfig
     private let assets: AssetRepository
     private let audio: AudioEngine
@@ -18,17 +29,20 @@ final class MainWindowController: NSWindowController,
     private let arenaView: ArenaSceneView
     private let hudOverlay: ArenaHUDOverlayView
     private let overtimeBorderView: OvertimeBorderView
-    private let flyingCrownOverlay: FlyingCrownOverlayView
     private let battleTopBar: BattleTopBarView
     private let battleBottomBar: BattleBottomBarView
+    private let replayControlBar: ReplayControlBarView
+    private let flyingCrownOverlay: FlyingCrownOverlayView
     private let finalCountdownView: FinalCountdownView
     private let disconnectWifiView: DisconnectWifiView
     private let sandboxBar: SandboxPreviewBarView
     private let eventBanner: FloatingBannerView
     private let lobbyOverlay: LobbyOverlayView
+    private let graphicsModal: GraphicsSettingsModalView
     private let waitingModal: WaitingModalView
     private let resultModal: ResultModalView
     private let dragGhost: DragGhostCardView
+    private let splashOverlay: SplashOverlayView
     private let toastBanner: FloatingBannerView
 
     // Game & Interaction State
@@ -40,7 +54,13 @@ final class MainWindowController: NSWindowController,
     private var lastRequestedMode: String = "bot" // "bot", "quick", "room"
     private var currentMatchMode: MatchMode = .bot
     private var currentMySide: Side = 0
+    private var inSplash: Bool = false
+    private var splashRunId: Int = 0
+    private var activeSplashState: SplashProgressState?
     private var inActiveMatch: Bool = false
+    private var inReplayMode: Bool = false
+    private var currentReplayState: ReplayStateMessage?
+    private var activeReplayId: String?
     private var inWaitingModal: Bool = false
     private var inSandboxPreview: Bool = false
     private var awaitingResumedSync: Bool = false
@@ -103,9 +123,10 @@ final class MainWindowController: NSWindowController,
         self.arenaView = ArenaSceneView(frame: initialRect, assets: assetRepo)
         self.hudOverlay = ArenaHUDOverlayView(frame: initialRect)
         self.overtimeBorderView = OvertimeBorderView(frame: initialRect)
-        self.flyingCrownOverlay = FlyingCrownOverlayView(frame: initialRect)
         self.battleTopBar = BattleTopBarView(frame: .zero)
         self.battleBottomBar = BattleBottomBarView(assets: assetRepo)
+        self.replayControlBar = ReplayControlBarView(frame: .zero)
+        self.flyingCrownOverlay = FlyingCrownOverlayView(frame: initialRect)
         self.finalCountdownView = FinalCountdownView(frame: initialRect)
         self.disconnectWifiView = DisconnectWifiView(frame: initialRect)
         self.sandboxBar = SandboxPreviewBarView(frame: .zero)
@@ -120,9 +141,11 @@ final class MainWindowController: NSWindowController,
             initialGraphics: initialGraphics,
             initialPlayerRecord: initialRecord
         )
+        self.graphicsModal = GraphicsSettingsModalView(initialSettings: initialGraphics)
         self.waitingModal = WaitingModalView(frame: .zero)
         self.resultModal = ResultModalView(frame: .zero)
         self.dragGhost = DragGhostCardView(frame: .zero)
+        self.splashOverlay = SplashOverlayView(frame: initialRect)
         self.toastBanner = FloatingBannerView(bgHex: 0x111827, borderHex: 0x60A5FA, fontSize: 13.0)
 
         let window = NSWindow(
@@ -131,7 +154,7 @@ final class MainWindowController: NSWindowController,
             backing: .buffered,
             defer: false
         )
-        window.title = "Quad Royale — Native macOS 3D"
+        window.title = "野狗战争 · Quad Royale"
         window.minSize = NSSize(width: 820, height: 620)
         window.appearance = NSAppearance(named: .darkAqua)
         window.center()
@@ -149,7 +172,8 @@ final class MainWindowController: NSWindowController,
             showToast("未找到 public/ 资产目录，已启用程序化 3D 模型与合成音效回退")
         }
 
-        audio.playBgm(.lobby)
+        // Start fullscreen 2-stage splash ceremony immediately while warming up 14 GLBs asynchronously
+        startSplashSequence(isReplay: false)
         network.connect(to: config.serverAddress)
     }
 
@@ -159,6 +183,9 @@ final class MainWindowController: NSWindowController,
     }
 
     func shutdown() {
+        splashRunId += 1
+        inSplash = false
+        activeSplashState = nil
         frameTimer?.invalidate()
         frameTimer = nil
         if let monitor = keyMonitor {
@@ -198,7 +225,7 @@ final class MainWindowController: NSWindowController,
         // 3: Overtime Golden Pulsing Border
         pinFill(overtimeBorderView)
 
-        // 4 & 5: Battle Top & Bottom Bars
+        // 4, 5, 6: Battle Top, Battle Bottom, and 3D Replay Control Bars
         battleTopBar.translatesAutoresizingMaskIntoConstraints = false
         battleTopBar.isHidden = true
         root.addSubview(battleTopBar)
@@ -206,6 +233,10 @@ final class MainWindowController: NSWindowController,
         battleBottomBar.translatesAutoresizingMaskIntoConstraints = false
         battleBottomBar.isHidden = true
         root.addSubview(battleBottomBar)
+
+        replayControlBar.translatesAutoresizingMaskIntoConstraints = false
+        replayControlBar.isHidden = true
+        root.addSubview(replayControlBar)
 
         NSLayoutConstraint.activate([
             battleTopBar.topAnchor.constraint(equalTo: root.topAnchor),
@@ -216,15 +247,20 @@ final class MainWindowController: NSWindowController,
             battleBottomBar.bottomAnchor.constraint(equalTo: root.bottomAnchor),
             battleBottomBar.leadingAnchor.constraint(equalTo: root.leadingAnchor),
             battleBottomBar.trailingAnchor.constraint(equalTo: root.trailingAnchor),
-            battleBottomBar.heightAnchor.constraint(equalToConstant: 164)
+            battleBottomBar.heightAnchor.constraint(equalToConstant: 164),
+
+            replayControlBar.bottomAnchor.constraint(equalTo: root.bottomAnchor),
+            replayControlBar.leadingAnchor.constraint(equalTo: root.leadingAnchor),
+            replayControlBar.trailingAnchor.constraint(equalTo: root.trailingAnchor),
+            replayControlBar.heightAnchor.constraint(equalToConstant: 120)
         ])
 
-        // 6, 7, 8: Flying Crown Overlay (above BattleTopBar so crown visibly lands on counter), Final 10..1 Countdown, Red Wi-Fi
+        // 7, 8, 9: Flying Crown Overlay (above BattleTopBar), Final 10..1 Countdown, Red Wi-Fi
         pinFill(flyingCrownOverlay)
         pinFill(finalCountdownView)
         pinFill(disconnectWifiView)
 
-        // 9: Sandbox 3D Orbit Preview Bar
+        // 10: Sandbox 3D Orbit Preview Bar
         sandboxBar.translatesAutoresizingMaskIntoConstraints = false
         root.addSubview(sandboxBar)
         NSLayoutConstraint.activate([
@@ -232,7 +268,7 @@ final class MainWindowController: NSWindowController,
             sandboxBar.centerXAnchor.constraint(equalTo: root.centerXAnchor)
         ])
 
-        // 10: Event Banner
+        // 11: Event Banner
         eventBanner.translatesAutoresizingMaskIntoConstraints = false
         root.addSubview(eventBanner)
 
@@ -241,15 +277,19 @@ final class MainWindowController: NSWindowController,
             eventBanner.centerXAnchor.constraint(equalTo: root.centerXAnchor)
         ])
 
-        // 11, 12, 13: Lobby, Waiting Modal, Result Modal
+        // 12, 13, 14, 15: Lobby, Graphics Modal, Waiting Modal, Result Modal
         pinFill(lobbyOverlay)
+        pinFill(graphicsModal)
         pinFill(waitingModal)
         pinFill(resultModal)
 
-        // 14: Drag Ghost Card
+        // 16: Drag Ghost Card
         root.addSubview(dragGhost)
 
-        // 15: Topmost Toast (always above Lobby, Waiting, Result & Battle HUD)
+        // 17: Fullscreen 2-Stage Opening Splash Overlay (above all lobby/HUD/modals; zero skip)
+        pinFill(splashOverlay)
+
+        // 18: Topmost Toast (always above Splash, Lobby, Waiting, Result & Battle HUD)
         toastBanner.translatesAutoresizingMaskIntoConstraints = false
         root.addSubview(toastBanner)
         NSLayoutConstraint.activate([
@@ -263,9 +303,10 @@ final class MainWindowController: NSWindowController,
         lobbyOverlay.delegate = self
         battleTopBar.delegate = self
         battleBottomBar.delegate = self
+        replayControlBar.delegate = self
         arenaView.interactionDelegate = self
         arenaView.onTowerDestroyed = { [weak self] towerId, towerOwner, screenPt in
-            guard let self, self.inActiveMatch else { return }
+            guard let self, (self.inActiveMatch || self.inReplayMode) else { return }
             let scorerIsMine = (towerOwner != self.currentMySide)
             let startPt = screenPt
                 ?? self.arenaView.getTowerScreenPos(towerId: towerId)
@@ -274,6 +315,13 @@ final class MainWindowController: NSWindowController,
             self.flyingCrownOverlay.launch(from: startPt, to: endPt, isMine: scorerIsMine) { [weak self] in
                 self?.battleTopBar.popCrownScore(isMine: scorerIsMine)
             }
+        }
+
+        graphicsModal.onSettingsChanged = { [weak self] nextSettings in
+            guard let self else { return }
+            self.graphicsSettings = nextSettings
+            self.applyGraphicsSettings(nextSettings)
+            self.showToast("画质已切换：\(nextSettings.preset.displayName)")
         }
 
         waitingModal.onCancel = { [weak self] in
@@ -311,8 +359,20 @@ final class MainWindowController: NSWindowController,
             if win.firstResponder is NSTextView {
                 return event
             }
+            // Splash ceremony cannot be skipped via keyboard
+            if self.inSplash {
+                return nil
+            }
 
             if event.keyCode == 53 { // Escape
+                if !self.graphicsModal.isHidden {
+                    self.graphicsModal.isHidden = true
+                    return nil
+                }
+                if self.inReplayMode {
+                    self.exitReplayToLobby(sendStop: true)
+                    return nil
+                }
                 if self.inSandboxPreview {
                     self.setSandboxPreview(false)
                     return nil
@@ -324,12 +384,17 @@ final class MainWindowController: NSWindowController,
                 return event
             }
 
+            if event.keyCode == 49 && self.inReplayMode { // Space toggles replay pause
+                self.replayBarDidTogglePause()
+                return nil
+            }
+
             if let chars = event.charactersIgnoringModifiers?.lowercased() {
                 if chars == "m" && !event.modifierFlags.contains(.command) {
                     self.toggleMuteAll()
                     return nil
                 }
-                if self.inActiveMatch && self.resultModal.isHidden {
+                if self.inActiveMatch && !self.inReplayMode && self.resultModal.isHidden {
                     switch chars {
                     case "1": self.toggleSlotSelection(0); return nil
                     case "2": self.toggleSlotSelection(1); return nil
@@ -360,17 +425,24 @@ final class MainWindowController: NSWindowController,
         let dt = min(0.05, max(0.001, now - lastFrameUptime))
         lastFrameUptime = now
 
+        // Pause 3D showcase rendering while fullscreen splash covers the window
+        if inSplash {
+            return
+        }
+
+        let liveOrReplay = inActiveMatch || inReplayMode
+
         // Throttle background rendering gently while lobby overlay covers screen
-        if !inActiveMatch && !inSandboxPreview {
+        if !liveOrReplay && !inSandboxPreview {
             idleThrottleCounter += 1
             if idleThrottleCounter % 3 != 0 {
                 return
             }
         }
 
-        let activeSnap: GameStateSnapshot? = inActiveMatch ? snapshot : showcaseSnapshot
+        let activeSnap: GameStateSnapshot? = liveOrReplay ? snapshot : showcaseSnapshot
         let selectedCardId: CardId?
-        if let slot = selectedSlot, let snap = snapshot, slot >= 0, slot < snap.hand.count {
+        if inActiveMatch, let slot = selectedSlot, let snap = snapshot, slot >= 0, slot < snap.hand.count {
             selectedCardId = snap.hand[slot]
         } else {
             selectedCardId = nil
@@ -383,7 +455,7 @@ final class MainWindowController: NSWindowController,
             dt: dt,
             timeSec: now
         )
-        hudOverlay.update(frameData: inActiveMatch ? frameData : ArenaOverlayFrameData())
+        hudOverlay.update(frameData: liveOrReplay ? frameData : ArenaOverlayFrameData())
     }
 
     // MARK: - NetworkClientDelegate
@@ -397,6 +469,10 @@ final class MainWindowController: NSWindowController,
         } else {
             if inActiveMatch {
                 disconnectWifiView.show(attempt: client.reconnectAttempt)
+            }
+            if inReplayMode {
+                exitReplayToLobby(sendStop: false)
+                showToast("网络连接断开，已退出战报回放")
             }
             if inWaitingModal {
                 inWaitingModal = false
@@ -453,7 +529,14 @@ final class MainWindowController: NSWindowController,
             waitingModal.show(mode: mode, roomCode: roomCode, serverHint: hint)
 
         case .matchStarted(let mySide, let mode, _, let resumed):
+            if inSplash {
+                finishSplashImmediately(stopAudio: true)
+            }
             inWaitingModal = false
+            inReplayMode = false
+            currentReplayState = nil
+            activeReplayId = nil
+            replayControlBar.isHidden = true
             inActiveMatch = true
             currentMatchMode = mode
             currentMySide = mySide
@@ -466,6 +549,7 @@ final class MainWindowController: NSWindowController,
             arenaView.setMySide(mySide)
 
             lobbyOverlay.isHidden = true
+            graphicsModal.isHidden = true
             waitingModal.isHidden = true
             resultModal.isHidden = true
             disconnectWifiView.hide()
@@ -496,16 +580,19 @@ final class MainWindowController: NSWindowController,
             }
 
         case .stateSnapshot(let wireSnapshot):
-            guard inActiveMatch else { return }
+            guard inActiveMatch || inReplayMode else { return }
             let hydrated = SnapshotCodec.hydrateSnapshot(wireSnapshot, previous: snapshot)
             applyAuthoritativeSnapshot(hydrated)
 
         case .stateDelta(let delta):
-            guard inActiveMatch, let prev = snapshot, delta.baseTick == prev.tick else {
+            guard (inActiveMatch || inReplayMode), let prev = snapshot, delta.baseTick == prev.tick else {
                 return // Out-of-sync baseTick or inactive match: wait safely for next server keyframe
             }
             let updated = SnapshotCodec.applyStateDelta(prev: prev, delta: delta)
             applyAuthoritativeSnapshot(updated)
+
+        case .replayState(let state):
+            handleReplayState(state)
 
         case .playRejected(let reason):
             showToast(reason)
@@ -624,14 +711,57 @@ final class MainWindowController: NSWindowController,
         refreshReplays(showLoading: true)
     }
 
-    func lobbyDidChangeGraphicsSettings(_ settings: GraphicsQualitySettings) {
-        self.graphicsSettings = settings
-        applyGraphicsSettings(settings)
-        showToast("画质已切换：\(settings.preset.displayName)")
+    func lobbyDidRequestWatchReplay(_ summary: ReplaySummary) {
+        guard ensureConnected() else { return }
+        activeReplayId = summary.id
+        _ = network.send(.startReplay(replayId: summary.id, viewSide: 0))
+    }
+
+    func lobbyDidRequestReplayIntro() {
+        guard !inSplash, !inActiveMatch, !inReplayMode else { return }
+        startSplashSequence(isReplay: true)
+    }
+
+    func lobbyDidRequestOpenGraphicsSettings() {
+        graphicsModal.present(with: graphicsSettings)
     }
 
     func lobbyDidEmitToast(_ message: String) {
         showToast(message)
+    }
+
+    // MARK: - ReplayControlBarDelegate
+
+    func replayBarDidTogglePause() {
+        guard inReplayMode, let state = currentReplayState else { return }
+        if state.ended {
+            let rid = activeReplayId ?? state.replayId
+            snapshot = nil
+            arenaView.resetMatchState()
+            resetCombatAudioState()
+            announcedDouble = false
+            announcedOvertime = false
+            lastCountdownSecond = nil
+            lastCountdownPhase = nil
+            _ = network.send(.startReplay(replayId: rid, viewSide: state.viewSide))
+            return
+        }
+        _ = network.send(.replayControl(paused: !state.paused, speed: nil, viewSide: nil))
+    }
+
+    func replayBarDidSelectSpeed(_ speed: Int) {
+        guard inReplayMode else { return }
+        _ = network.send(.replayControl(paused: nil, speed: speed, viewSide: nil))
+    }
+
+    func replayBarDidFlipViewSide() {
+        guard inReplayMode, let state = currentReplayState else { return }
+        let nextSide: Side = (state.viewSide == 0) ? 1 : 0
+        _ = network.send(.replayControl(paused: nil, speed: nil, viewSide: nextSide))
+    }
+
+    func replayBarDidRequestExit() {
+        exitReplayToLobby(sendStop: true)
     }
 
     // MARK: - BattleHUDDelegate
@@ -650,7 +780,11 @@ final class MainWindowController: NSWindowController,
     }
 
     func battleHudDidRequestLeave() {
-        returnToLobby(sendLeave: true)
+        if inReplayMode {
+            exitReplayToLobby(sendStop: true)
+        } else {
+            returnToLobby(sendLeave: true)
+        }
     }
 
     func battleHudDidSelectSlot(_ slotIndex: Int?) {
@@ -797,7 +931,9 @@ final class MainWindowController: NSWindowController,
 
     private func updateBattleHUD(snap: GameStateSnapshot) {
         battleTopBar.update(snapshot: snap)
-        battleBottomBar.update(snapshot: snap, selectedSlot: selectedSlot)
+        if inActiveMatch {
+            battleBottomBar.update(snapshot: snap, selectedSlot: selectedSlot)
+        }
         overtimeBorderView.setActive(snap.phase == .overtime)
 
         if snap.phase == .overtime && !announcedOvertime {
@@ -829,8 +965,229 @@ final class MainWindowController: NSWindowController,
     private func applyGraphicsSettings(_ settings: GraphicsQualitySettings) {
         arenaView.applyGraphicsSettings(settings)
         lobbyOverlay.applyGlassBlur(settings.glassBlur)
+        graphicsModal.applyGlassBlur(settings.glassBlur)
         battleTopBar.applyGlassBlur(settings.glassBlur)
         battleBottomBar.applyGlassBlur(settings.glassBlur)
+        replayControlBar.applyGlassBlur(settings.glassBlur)
+    }
+
+    // MARK: - Full 2-Stage Opening Splash Ceremony (Zero Skip, Async 14-GLB Warmup)
+
+    private func formatSplashProgress(_ state: SplashProgressState) -> (Double, String) {
+        if state.assetsReady {
+            return (1.0, "准备就绪！")
+        }
+        let total = max(1, state.glbTotal)
+        let loaded = min(total, state.glbLoaded)
+        let frac = (Double(loaded) / Double(total)) * 0.85
+        let text = (loaded < total)
+            ? "正在加载 3D 校园模型 (\(loaded)/\(total))..."
+            : "正在初始化卡牌与音频资源..."
+        return (min(0.95, frac), text)
+    }
+
+    private func tryCompleteSplash(runId: Int) {
+        guard splashRunId == runId, inSplash, let state = activeSplashState, !state.finishing else { return }
+        guard state.minDurationDone && state.assetsReady else { return }
+        state.finishing = true
+        splashOverlay.updateProgress(fraction: 1.0, text: "准备就绪！")
+        splashOverlay.fadeOutAndHide { [weak self] in
+            guard let self, self.splashRunId == runId else { return }
+            self.inSplash = false
+            self.activeSplashState = nil
+            if !self.inActiveMatch && !self.inReplayMode {
+                // Rebuild lobby 3D showcase towers with newly preloaded GLBs
+                self.arenaView.resetMatchState()
+                _ = self.audio.fadeInBgm(.lobby, duration: 0.9)
+            }
+        }
+    }
+
+    private func startSplashSequence(isReplay: Bool) {
+        splashRunId += 1
+        let myRun = splashRunId
+        inSplash = true
+        graphicsModal.isHidden = true
+
+        let progressState = SplashProgressState()
+        activeSplashState = progressState
+        let posterImg = assets.loadingSplashImage()
+        splashOverlay.beginStage1Logo(posterImage: posterImg)
+
+        let timing = audio.playSplashIntro { [weak self] in
+            guard let self, self.splashRunId == myRun, self.inSplash else { return }
+            self.splashOverlay.triggerBarkPunch()
+        }
+
+        // Background async warmup of all 14 GLB models + PNG cards + audio readiness
+        Task { @MainActor [weak self] in
+            guard let self else { return }
+            await self.arenaView.glbLibrary.preloadAllAsync { [weak self] loaded, total in
+                guard let self, self.splashRunId == myRun, self.inSplash,
+                      let state = self.activeSplashState else { return }
+                state.glbLoaded = loaded
+                state.glbTotal = total
+                if state.stage2Shown {
+                    let (f, txt) = self.formatSplashProgress(state)
+                    self.splashOverlay.updateProgress(fraction: f, text: txt)
+                }
+            }
+            guard self.splashRunId == myRun, let state = self.activeSplashState else { return }
+            self.assets.preloadCardImages()
+            self.audio.ensureReady()
+            state.assetsReady = true
+            if state.stage2Shown && !isReplay {
+                self.splashOverlay.updateProgress(fraction: 1.0, text: "准备就绪！")
+            }
+            self.tryCompleteSplash(runId: myRun)
+        }
+
+        // Stage 1 blackout -> Stage 2 key-art loading screen (~2.5s)
+        let blackoutMs = max(900, timing.stage1CutMs - 240)
+        Task { @MainActor [weak self] in
+            try? await Task.sleep(nanoseconds: UInt64(blackoutMs) * 1_000_000)
+            guard let self, self.splashRunId == myRun, self.inSplash else { return }
+            self.splashOverlay.beginStage1Blackout()
+        }
+
+        Task { @MainActor [weak self] in
+            try? await Task.sleep(nanoseconds: UInt64(timing.stage1CutMs) * 1_000_000)
+            guard let self, self.splashRunId == myRun, self.inSplash,
+                  let state = self.activeSplashState else { return }
+            state.stage2Shown = true
+            if isReplay {
+                self.splashOverlay.enterStage2Loading(fraction: 0.14, text: "正在加载 3D 校园模型 (14/14)...")
+                // Smooth visual sweep during replay ceremony while honoring real readiness
+                let steps = 12
+                let stage2Ms = max(800, timing.totalDurationMs - timing.stage1CutMs - 250)
+                let stepNs = UInt64(stage2Ms / steps) * 1_000_000
+                for step in 1...steps {
+                    try? await Task.sleep(nanoseconds: stepNs)
+                    guard self.splashRunId == myRun, self.inSplash,
+                          let st = self.activeSplashState, !st.finishing else { return }
+                    let pct = min(0.96, 0.14 + (Double(step) / Double(steps)) * 0.82)
+                    let txt = step < steps ? "正在加载 3D 校园模型 (14/14)..." : "准备就绪！"
+                    self.splashOverlay.updateProgress(fraction: pct, text: txt)
+                }
+            } else {
+                let (f, txt) = self.formatSplashProgress(state)
+                self.splashOverlay.enterStage2Loading(fraction: max(0.08, f), text: txt)
+            }
+        }
+
+        // Minimum Stage 2 ceremony duration (~4.9s total)
+        Task { @MainActor [weak self] in
+            try? await Task.sleep(nanoseconds: UInt64(timing.totalDurationMs) * 1_000_000)
+            guard let self, self.splashRunId == myRun, self.inSplash,
+                  let state = self.activeSplashState else { return }
+            state.minDurationDone = true
+            self.tryCompleteSplash(runId: myRun)
+        }
+
+        // Safety deadline so slow/offline disk cannot trap splash indefinitely
+        Task { @MainActor [weak self] in
+            try? await Task.sleep(nanoseconds: UInt64(timing.totalDurationMs + 4000) * 1_000_000)
+            guard let self, self.splashRunId == myRun, self.inSplash,
+                  let state = self.activeSplashState else { return }
+            state.assetsReady = true
+            state.minDurationDone = true
+            self.tryCompleteSplash(runId: myRun)
+        }
+    }
+
+    private func finishSplashImmediately(stopAudio: Bool) {
+        splashRunId += 1
+        inSplash = false
+        activeSplashState = nil
+        if stopAudio {
+            audio.stopSplashIntro()
+        }
+        splashOverlay.isHidden = true
+        splashOverlay.alphaValue = 1.0
+    }
+
+    // MARK: - 3D Server-Streamed Battle Replay Session
+
+    private func handleReplayState(_ state: ReplayStateMessage) {
+        let entering = !inReplayMode
+        if entering {
+            inReplayMode = true
+            inActiveMatch = false
+            inWaitingModal = false
+            snapshot = nil
+            setSandboxPreview(false)
+            cancelCardInteraction()
+
+            arenaView.resetMatchState()
+            arenaView.setMySide(state.viewSide)
+
+            lobbyOverlay.isHidden = true
+            graphicsModal.isHidden = true
+            waitingModal.isHidden = true
+            resultModal.isHidden = true
+            battleBottomBar.isHidden = true
+            disconnectWifiView.hide()
+            overtimeBorderView.setActive(false)
+            finalCountdownView.reset()
+            flyingCrownOverlay.clearAll()
+            lastCountdownSecond = nil
+            lastCountdownPhase = nil
+            announcedDouble = false
+            announcedOvertime = false
+            resetCombatAudioState()
+
+            battleTopBar.setReplayMode(true)
+            battleTopBar.isHidden = false
+            replayControlBar.isHidden = false
+            audio.playBgm(.battle, restart: true)
+            eventBanner.show(text: "3D 战报回放已开始", accentHex: 0xC084FC, autoHideAfter: 1.8)
+        }
+
+        let prevSide = currentReplayState?.viewSide
+        let prevEnded = currentReplayState?.ended ?? false
+        currentReplayState = state
+        activeReplayId = state.replayId
+        currentMySide = state.viewSide
+        if !entering, let prevSide, prevSide != state.viewSide {
+            // Rebuild all 3D rigs & clear old-perspective stealth traps for the immediately following keyframe
+            snapshot = nil
+            arenaView.resetMatchState()
+            arenaView.setMySide(state.viewSide)
+        }
+        replayControlBar.update(state: state)
+
+        if state.ended && !prevEnded {
+            overtimeBorderView.setActive(false)
+            finalCountdownView.reset()
+            eventBanner.show(text: "战报回放已结束", accentHex: 0x22C55E, autoHideAfter: 2.2)
+        }
+    }
+
+    private func exitReplayToLobby(sendStop: Bool) {
+        if sendStop && network.isConnected {
+            _ = network.send(.stopReplay)
+        }
+        inReplayMode = false
+        currentReplayState = nil
+        activeReplayId = nil
+        snapshot = nil
+        resetCombatAudioState()
+
+        battleTopBar.isHidden = true
+        battleBottomBar.isHidden = true
+        replayControlBar.isHidden = true
+        eventBanner.hide()
+        disconnectWifiView.hide()
+        overtimeBorderView.setActive(false)
+        finalCountdownView.reset()
+        flyingCrownOverlay.clearAll()
+        lastCountdownSecond = nil
+        lastCountdownPhase = nil
+
+        lobbyOverlay.isHidden = false
+        arenaView.resetMatchState()
+        arenaView.setMySide(0)
+        audio.playBgm(.lobby, restart: false)
     }
 
     private func refreshReplays(showLoading: Bool) {
@@ -942,6 +1299,9 @@ final class MainWindowController: NSWindowController,
             _ = network.send(.leaveRoom)
         }
         inActiveMatch = false
+        inReplayMode = false
+        currentReplayState = nil
+        activeReplayId = nil
         inWaitingModal = false
         awaitingResumedSync = false
         snapshot = nil
@@ -950,6 +1310,8 @@ final class MainWindowController: NSWindowController,
 
         battleTopBar.isHidden = true
         battleBottomBar.isHidden = true
+        replayControlBar.isHidden = true
+        graphicsModal.isHidden = true
         waitingModal.isHidden = true
         resultModal.isHidden = true
         eventBanner.hide()

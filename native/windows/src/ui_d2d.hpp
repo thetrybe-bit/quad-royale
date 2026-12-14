@@ -8,6 +8,7 @@
 #include <wrl/client.h>
 
 #include <array>
+#include <deque>
 #include <filesystem>
 #include <string>
 #include <unordered_map>
@@ -20,10 +21,19 @@
 namespace qr {
 
 enum class ScreenMode {
+  Splash,
   Lobby,
   Waiting,
   Battle,
+  Replay,
   Result
+};
+
+enum class SplashStage {
+  None = 0,
+  Logo,
+  Loading,
+  Exiting
 };
 
 enum class LobbyTab {
@@ -53,6 +63,12 @@ enum class UiAction {
   JoinRoom,
   ToggleDeckCard,
   RefreshReplays,
+  ReplaySplash,
+  WatchReplay,
+  ReplayTogglePause,
+  ReplaySetSpeed,
+  ReplayFlipSide,
+  StopReplay,
   OpenSettings,
   CloseSettings,
   SetGfxPreset,
@@ -137,6 +153,24 @@ struct UiViewState {
   std::string resultReason;
   int resultMySide = 0;
 
+  // Opening splash state (strictly no skip button)
+  SplashStage splashStage = SplashStage::None;
+  float splashStageElapsed = 0.0f;
+  float splashExitAlpha = 1.0f;
+  float splashProgress = 0.0f;  // 0.0 .. 1.0
+  std::string splashStatusText = "正在加载 3D 校园模型 (0/14)...";
+  std::string splashTipText;
+  float splashBarkPulse = 0.0f;
+
+  // 3D Match Replay state (matching REPLAY_STATE protocol)
+  std::string replayId;
+  int replayTick = 0;
+  int replayTotalTicks = 0;
+  int replaySpeed = 1;
+  bool replayPaused = false;
+  int replayViewSide = 0;
+  bool replayEnded = false;
+
   // Toast
   std::string toastText;
   float toastTimer = 0.0f;
@@ -151,11 +185,22 @@ class UiD2D {
   UiD2D(const UiD2D&) = delete;
   UiD2D& operator=(const UiD2D&) = delete;
 
-  bool init(ID3D11Device* d3dDevice, IDXGISwapChain* swapChain, const std::filesystem::path& assetsDir, std::string* outErr = nullptr);
+  bool init(
+      ID3D11Device* d3dDevice,
+      IDXGISwapChain* swapChain,
+      const std::filesystem::path& assetsDir,
+      std::string* outErr = nullptr,
+      bool deferCardArt = false);
   void shutdown();
 
   void releaseBackBufferTarget();
   bool attachBackBufferTarget(IDXGISwapChain* swapChain);
+
+  int stepProgressiveArtLoad(int maxPerFrame = 2);
+  bool allArtReady() const { return pendingArtQueue_.empty(); }
+  bool hasSplashArt() const { return hasSplashArt_; }
+  int loadedArtCount() const { return uniqueArtCount_; }
+  int totalArtExpected() const { return totalArtExpected_; }
 
   void render(
       const UiViewState& ui,
@@ -166,11 +211,16 @@ class UiD2D {
 
   HitRect hitTest(float x, float y) const;
   bool isPointOverBattleHud(float x, float y, float width, float height) const;
-  int loadedArtCount() const { return uniqueArtCount_; }
 
  private:
-  void loadAllArt(const std::filesystem::path& assetsDir);
-  bool loadPngBitmap(const std::filesystem::path& path, const std::string& key, const std::string& aliasKey = {});
+  struct PendingArtItem {
+    std::filesystem::path path;
+    std::string key;
+    std::string aliasKey;
+  };
+
+  void queueAllArt(const std::filesystem::path& assetsDir);
+  bool loadImageBitmap(const std::filesystem::path& path, const std::string& key, const std::string& aliasKey = {}, bool countTowardsDeckArt = true);
   ID2D1Bitmap1* getArt(const std::string& key) const;
 
   void addHit(const D2D1_RECT_F& r, UiAction action, std::string param = {}, int index = -1);
@@ -184,6 +234,8 @@ class UiD2D {
 
   void drawWorldHud(const UiViewState& ui, const GameStateSnapshot& snap, const Renderer3D& renderer);
   void drawBattleChrome(const UiViewState& ui, const GameStateSnapshot& snap, float W, float H);
+  void drawReplayHud(const UiViewState& ui, const GameStateSnapshot& snap, float W, float H);
+  void drawSplashOverlay(const UiViewState& ui, float W, float H);
   void drawLobby(const UiViewState& ui, float W, float H);
   void drawLobbyBattleTab(const UiViewState& ui, const D2D1_RECT_F& area);
   void drawLobbyDeckTab(const UiViewState& ui, const D2D1_RECT_F& area);
@@ -210,9 +262,14 @@ class UiD2D {
   Microsoft::WRL::ComPtr<IDWriteTextFormat> fmtTiny_;
   Microsoft::WRL::ComPtr<IDWriteTextFormat> fmtBigNum_;
   Microsoft::WRL::ComPtr<IDWriteTextFormat> fmtGiantCountdown_;
+  Microsoft::WRL::ComPtr<IDWriteTextFormat> fmtSplashTitle_;
+  Microsoft::WRL::ComPtr<IDWriteTextFormat> fmtSplashSub_;
 
   std::unordered_map<std::string, Microsoft::WRL::ComPtr<ID2D1Bitmap1>> artCache_;
+  std::deque<PendingArtItem> pendingArtQueue_;
   int uniqueArtCount_ = 0;
+  int totalArtExpected_ = 14;
+  bool hasSplashArt_ = false;
   std::vector<HitRect> hitRects_;
 };
 

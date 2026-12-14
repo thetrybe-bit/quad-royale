@@ -72,6 +72,139 @@ std::vector<float> synthArpeggio(const std::vector<float>& freqs, float stepSec,
   return buf;
 }
 
+float triWave(float phase) {
+  float x = std::fmod(phase, kTwoPi);
+  if (x < 0.0f) x += kTwoPi;
+  float u = x / kTwoPi;
+  return (u < 0.25f) ? (4.0f * u) : ((u < 0.75f) ? (2.0f - 4.0f * u) : (4.0f * u - 4.0f));
+}
+
+// Mirrors client/audio.ts:playSynthCampusFanfare (4-char logo campus bell + marimba + D-maj9 fanfare)
+std::vector<float> synthCampusFanfare() {
+  constexpr float kTotalSec = 2.45f;
+  const size_t count = static_cast<size_t>(kTotalSec * kSampleRate);
+  std::vector<float> dry(count, 0.0f);
+
+  auto addSample = [&](size_t idx, float v) {
+    if (idx < count) dry[idx] += v;
+  };
+
+  // Beat 1 (0.00s - 0.22s): Crisp campus punch thump (185Hz -> 68Hz)
+  {
+    const size_t n = static_cast<size_t>(0.22f * kSampleRate);
+    float phase = 0.0f;
+    for (size_t i = 0; i < n; ++i) {
+      float t = static_cast<float>(i) / static_cast<float>(kSampleRate);
+      float u = std::min(1.0f, t / 0.18f);
+      float freq = 185.0f * std::pow(68.0f / 185.0f, u);
+      phase += kTwoPi * freq / static_cast<float>(kSampleRate);
+      float env = std::min(1.0f, t / 0.012f) * std::exp(-t * 28.0f);
+      addSample(i, triWave(phase) * env * 0.52f);
+    }
+  }
+
+  // Phase 1 (0.02s - 0.36s): 4-note ascending campus bell arpeggio (D5 -> F#5 -> A5 -> D6)
+  {
+    const float freqs[4] = {587.33f, 739.99f, 880.0f, 1174.66f};
+    const float times[4] = {0.02f, 0.12f, 0.22f, 0.34f};
+    for (int k = 0; k < 4; ++k) {
+      const size_t start = static_cast<size_t>(times[k] * kSampleRate);
+      const size_t len = static_cast<size_t>(0.46f * kSampleRate);
+      const float f = freqs[k];
+      const float peak = (k == 3) ? 0.40f : 0.29f;
+      for (size_t i = 0; i < len; ++i) {
+        float t = static_cast<float>(i) / static_cast<float>(kSampleRate);
+        float env = std::min(1.0f, t / 0.010f) * std::exp(-t * 11.5f);
+        float s = triWave(kTwoPi * f * t) + std::sin(kTwoPi * f * 2.0f * t) * 0.28f;
+        addSample(start + i, s * env * peak);
+      }
+    }
+  }
+
+  // Phase 2 (0.50s - 0.90s): Playful campus marimba turnaround (B5 -> A5 -> F#5)
+  {
+    const float freqs[3] = {987.77f, 880.0f, 739.99f};
+    const float times[3] = {0.50f, 0.64f, 0.78f};
+    for (int k = 0; k < 3; ++k) {
+      const size_t start = static_cast<size_t>(times[k] * kSampleRate);
+      const size_t len = static_cast<size_t>(0.36f * kSampleRate);
+      const float f = freqs[k];
+      for (size_t i = 0; i < len; ++i) {
+        float t = static_cast<float>(i) / static_cast<float>(kSampleRate);
+        float env = std::min(1.0f, t / 0.012f) * std::exp(-t * 13.0f);
+        float s = std::sin(kTwoPi * (f * 0.5f) * t) + triWave(kTwoPi * f * t) * 0.62f;
+        addSample(start + i, s * env * 0.26f);
+      }
+    }
+  }
+
+  // Phase 3 (0.98s - 2.10s): Triumphant resolving D-major-9th brass/chime chord
+  {
+    const size_t start = static_cast<size_t>(0.98f * kSampleRate);
+    const size_t len = static_cast<size_t>(1.12f * kSampleRate);
+    const float bassFreqs[2] = {146.83f, 293.66f};
+    const float chordFreqs[5] = {587.33f, 739.99f, 880.0f, 1174.66f, 1318.51f};
+    const float detuneRatio = std::pow(2.0f, 5.0f / 1200.0f);
+    for (size_t i = 0; i < len; ++i) {
+      float t = static_cast<float>(i) / static_cast<float>(kSampleRate);
+      float padEnv = std::min(1.0f, t / 0.08f) * std::exp(-t * 3.8f);
+      float bass = 0.0f;
+      for (float bf : bassFreqs) {
+        bass += std::sin(kTwoPi * bf * t) * 0.75f + triWave(kTwoPi * bf * t) * 0.25f;
+      }
+      float pad = 0.0f;
+      float chime = 0.0f;
+      float chimeEnv = std::min(1.0f, t / 0.012f) * std::exp(-t * 9.5f);
+      for (int c = 0; c < 5; ++c) {
+        float f = chordFreqs[c];
+        pad += (triWave(kTwoPi * (f / detuneRatio) * t) + triWave(kTwoPi * (f * detuneRatio) * t)) * 0.075f;
+        chime += std::sin(kTwoPi * f * t) * (c >= 3 ? 0.14f : 0.10f);
+      }
+      addSample(start + i, (bass * 0.15f + pad) * padEnv + chime * chimeEnv);
+    }
+  }
+
+  // Light courtyard echo taps (0.14s @ 0.22, 0.29s @ 0.11) + master gain
+  std::vector<float> out(count, 0.0f);
+  const size_t d1 = static_cast<size_t>(0.14f * kSampleRate);
+  const size_t d2 = static_cast<size_t>(0.29f * kSampleRate);
+  for (size_t i = 0; i < count; ++i) {
+    float v = dry[i];
+    if (i >= d1) v += dry[i - d1] * 0.22f;
+    if (i >= d2) v += dry[i - d2] * 0.11f;
+    out[i] = std::clamp(v * 0.44f, -0.92f, 0.92f);
+  }
+  return out;
+}
+
+std::vector<float> synthFallbackBark() {
+  constexpr float kDur = 0.56f;
+  const size_t count = static_cast<size_t>(kDur * kSampleRate);
+  std::vector<float> buf(count, 0.0f);
+  uint32_t rng = 0x2468ACE1u;
+  struct BarkSpec { float offset; float fPeak; float fEnd; float dur; float amp; };
+  const BarkSpec barks[2] = {
+      {0.00f, 275.0f, 112.0f, 0.20f, 0.46f},
+      {0.25f, 305.0f, 125.0f, 0.22f, 0.42f},
+  };
+  for (const auto& b : barks) {
+    size_t start = static_cast<size_t>(b.offset * kSampleRate);
+    size_t len = static_cast<size_t>(b.dur * kSampleRate);
+    float phase = 0.0f;
+    for (size_t i = 0; i < len && start + i < count; ++i) {
+      float t = static_cast<float>(i) / static_cast<float>(kSampleRate);
+      float u = t / b.dur;
+      float freq = (u < 0.25f) ? (165.0f + (b.fPeak - 165.0f) * (u / 0.25f))
+                               : (b.fPeak + (b.fEnd - b.fPeak) * ((u - 0.25f) / 0.75f));
+      phase += kTwoPi * freq / static_cast<float>(kSampleRate);
+      float env = std::min(1.0f, t / 0.015f) * std::exp(-u * 5.2f);
+      float raw = std::tanh((triWave(phase) * 0.8f + whiteNoise(rng) * 0.35f) * 2.1f);
+      buf[start + i] += raw * env * b.amp;
+    }
+  }
+  return buf;
+}
+
 std::vector<float> stereoInt16ToMonoFloatResampled(
     const std::vector<int16_t>& stereoPcm,
     float speedRatio,
@@ -112,6 +245,8 @@ void AudioEngine::buildSynthPresets() {
   set(SfxId::Win, synthArpeggio({523.25f, 659.25f, 783.99f, 1046.5f, 1318.5f}, 0.08f, 0.38f, 0.32f));
   set(SfxId::Lose, synthArpeggio({392.0f, 349.23f, 311.13f, 261.63f}, 0.11f, 0.36f, 0.30f));
   set(SfxId::CountdownTick, synthSweep(0.065f, 1046.5f, 880.0f, 0.04f, 0.26f, 9.0f));
+  set(SfxId::IntroFanfare, synthCampusFanfare());
+  set(SfxId::IntroBark, synthFallbackBark());
 }
 
 bool AudioEngine::decodeMp3File(
@@ -218,7 +353,20 @@ bool AudioEngine::decodeMp3File(
 void AudioEngine::decodeAssetsAsync() {
   CoInitializeEx(nullptr, COINIT_MULTITHREADED);
 
-  // 1. Decode lightweight tower SFX MP3s first (<15ms)
+  // 0. Decode intro bark MP3 FIRST (<5ms) so Stage 2 splash always uses the real public/audio/intro/bark.mp3!
+  {
+    std::vector<int16_t> pcm;
+    if (running_.load() && decodeMp3File(assetsDir_ / "audio" / "intro" / "bark.mp3", pcm, 44100u * 5u)) {
+      auto bark = std::make_shared<const std::vector<float>>(stereoInt16ToMonoFloatResampled(pcm, 1.0f, 0.82f));
+      std::lock_guard<std::mutex> lock(assetMutex_);
+      sfxBuffers_[static_cast<size_t>(SfxId::IntroBark)] = std::move(bark);
+      introBarkDecoded_.store(true);
+      ++decodedMp3Count_;
+    }
+    introAudioReady_.store(true);
+  }
+
+  // 1. Decode lightweight tower SFX MP3s (<15ms)
   {
     std::vector<int16_t> pcm;
     if (running_.load() && decodeMp3File(assetsDir_ / "audio" / "sfx" / "towers" / "princess_fire.mp3", pcm, 44100u * 4u)) {
@@ -269,11 +417,18 @@ bool AudioEngine::init(const std::filesystem::path& assetsDir, bool headless) {
   }
 
   if (headless) {
-    // Synchronously verify Media Foundation MP3 decode on tiny tower SFX (<20ms) for --smoke-test
+    // Synchronously verify Media Foundation MP3 decode on intro bark + tiny tower SFX (<25ms) for --smoke-test
     std::vector<int16_t> pcm;
+    if (decodeMp3File(assetsDir_ / "audio" / "intro" / "bark.mp3", pcm, 44100u * 4u)) {
+      introBarkDecoded_.store(true);
+      ++decodedMp3Count_;
+    }
+    introAudioReady_.store(true);
+    pcm.clear();
     if (decodeMp3File(assetsDir_ / "audio" / "sfx" / "towers" / "princess_fire.mp3", pcm, 44100u * 2u)) {
       ++decodedMp3Count_;
     }
+    pcm.clear();
     if (decodeMp3File(assetsDir_ / "audio" / "sfx" / "towers" / "princess_hit.mp3", pcm, 44100u * 2u)) {
       ++decodedMp3Count_;
     }
@@ -345,12 +500,45 @@ void AudioEngine::playSfx(SfxId id, float pan) {
 
   std::lock_guard<std::mutex> lock(voiceMutex_);
   if (activeVoices_.size() >= 20) activeVoices_.erase(activeVoices_.begin());
-  activeVoices_.push_back(SfxVoice{std::move(samples), 0, gainL, gainR});
+  activeVoices_.push_back(SfxVoice{std::move(samples), 0, gainL, gainR, false});
 }
 
 void AudioEngine::playSfxAtWorldX(SfxId id, float worldX) {
   float pan = std::clamp(((worldX - 9.0f) / 9.0f) * 0.75f, -0.8f, 0.8f);
   playSfx(id, pan);
+}
+
+void AudioEngine::playSplashFanfare() {
+  stopSplashIntro();
+  if (!initialized_.load() || muted_.load() || !hWaveOut_) return;
+  std::shared_ptr<const std::vector<float>> samples;
+  {
+    std::lock_guard<std::mutex> lock(assetMutex_);
+    samples = sfxBuffers_[static_cast<size_t>(SfxId::IntroFanfare)];
+  }
+  if (!samples || samples->empty()) return;
+  std::lock_guard<std::mutex> lock(voiceMutex_);
+  activeVoices_.push_back(SfxVoice{std::move(samples), 0, 0.92f, 0.92f, true});
+}
+
+void AudioEngine::playSplashBark() {
+  if (!initialized_.load() || muted_.load() || !hWaveOut_) return;
+  std::shared_ptr<const std::vector<float>> samples;
+  {
+    std::lock_guard<std::mutex> lock(assetMutex_);
+    samples = sfxBuffers_[static_cast<size_t>(SfxId::IntroBark)];
+  }
+  if (!samples || samples->empty()) return;
+  std::lock_guard<std::mutex> lock(voiceMutex_);
+  activeVoices_.push_back(SfxVoice{std::move(samples), 0, 0.96f, 0.96f, true});
+}
+
+void AudioEngine::stopSplashIntro() {
+  std::lock_guard<std::mutex> lock(voiceMutex_);
+  activeVoices_.erase(
+      std::remove_if(activeVoices_.begin(), activeVoices_.end(),
+                     [](const SfxVoice& v) { return v.isIntroVoice; }),
+      activeVoices_.end());
 }
 
 void AudioEngine::setBgm(BgmMode mode) {

@@ -67,7 +67,7 @@ final class LoadedJointRig {
 
 // MARK: - glTF 2.0 JSON Schema Subset
 
-private struct GLTFDocument: Decodable {
+private struct GLTFDocument: Decodable, Sendable {
     let scene: Int?
     let scenes: [GLTFScene]?
     let nodes: [GLTFNode]?
@@ -77,11 +77,11 @@ private struct GLTFDocument: Decodable {
     let bufferViews: [GLTFBufferView]?
 }
 
-private struct GLTFScene: Decodable {
+private struct GLTFScene: Decodable, Sendable {
     let nodes: [Int]?
 }
 
-private struct GLTFNode: Decodable {
+private struct GLTFNode: Decodable, Sendable {
     let name: String?
     let children: [Int]?
     let mesh: Int?
@@ -91,19 +91,19 @@ private struct GLTFNode: Decodable {
     let scale: [Float]?
 }
 
-private struct GLTFMesh: Decodable {
+private struct GLTFMesh: Decodable, Sendable {
     let name: String?
     let primitives: [GLTFPrimitive]
 }
 
-private struct GLTFPrimitive: Decodable {
+private struct GLTFPrimitive: Decodable, Sendable {
     let attributes: [String: Int]
     let indices: Int?
     let material: Int?
     let mode: Int?
 }
 
-private struct GLTFAccessor: Decodable {
+private struct GLTFAccessor: Decodable, Sendable {
     let bufferView: Int?
     let byteOffset: Int?
     let componentType: Int
@@ -111,18 +111,18 @@ private struct GLTFAccessor: Decodable {
     let type: String
 }
 
-private struct GLTFBufferView: Decodable {
+private struct GLTFBufferView: Decodable, Sendable {
     let buffer: Int
     let byteOffset: Int?
     let byteLength: Int
     let byteStride: Int?
 }
 
-private struct GLTFEmissiveStrengthExt: Decodable {
+private struct GLTFEmissiveStrengthExt: Decodable, Sendable {
     let emissiveStrength: Float?
 }
 
-private struct GLTFMaterialExtensions: Decodable {
+private struct GLTFMaterialExtensions: Decodable, Sendable {
     let emissiveStrengthExt: GLTFEmissiveStrengthExt?
 
     private enum CodingKeys: String, CodingKey {
@@ -130,13 +130,13 @@ private struct GLTFMaterialExtensions: Decodable {
     }
 }
 
-private struct GLTFPBRMetallicRoughness: Decodable {
+private struct GLTFPBRMetallicRoughness: Decodable, Sendable {
     let baseColorFactor: [Float]?
     let metallicFactor: Float?
     let roughnessFactor: Float?
 }
 
-private struct GLTFMaterial: Decodable {
+private struct GLTFMaterial: Decodable, Sendable {
     let name: String?
     let pbrMetallicRoughness: GLTFPBRMetallicRoughness?
     let emissiveFactor: [Float]?
@@ -234,7 +234,7 @@ final class GLBModelLibrary {
         let isMine: Bool
     }
 
-    private struct ParsedGLB {
+    private struct ParsedGLB: Sendable {
         let doc: GLTFDocument
         let bin: [UInt8]
     }
@@ -253,6 +253,44 @@ final class GLBModelLibrary {
         for modelId in GameConstants.allModelIds {
             _ = templateNode(modelId: modelId, isMine: true)
             _ = templateNode(modelId: modelId, isMine: false)
+        }
+    }
+
+    /// Non-blocking asynchronous warm-up of all 14 GLB models: disk I/O and binary glTF parsing
+    /// run off the main thread while SceneKit templates build incrementally on @MainActor.
+    func preloadAllAsync(onProgress: @escaping @MainActor (Int, Int) -> Void) async {
+        let ids = GameConstants.allModelIds
+        let total = ids.count
+        var loaded = 0
+        let publicRoot = assets.publicRoot
+
+        for modelId in ids {
+            let mineKey = TemplateKey(modelId: modelId, isMine: true)
+            let enemyKey = TemplateKey(modelId: modelId, isMine: false)
+            if templateCache[mineKey] != nil && templateCache[enemyKey] != nil {
+                loaded += 1
+                onProgress(loaded, total)
+                continue
+            }
+
+            if parsedCache[modelId] == nil && !failedIds.contains(modelId), let root = publicRoot {
+                let url = root.appendingPathComponent("models/\(modelId).glb")
+                let parsed: ParsedGLB? = await Task.detached(priority: .userInitiated) { () -> ParsedGLB? in
+                    guard let data = try? Data(contentsOf: url) else { return nil }
+                    return GLBModelLibrary.parseGLBDataStatic(data)
+                }.value
+                if let parsed {
+                    parsedCache[modelId] = parsed
+                } else {
+                    failedIds.insert(modelId)
+                }
+            }
+
+            _ = templateNode(modelId: modelId, isMine: true)
+            _ = templateNode(modelId: modelId, isMine: false)
+            loaded += 1
+            onProgress(loaded, total)
+            await Task.yield()
         }
     }
 
@@ -336,12 +374,16 @@ final class GLBModelLibrary {
     }
 
     private func parseGLBData(_ data: Data) -> ParsedGLB? {
+        Self.parseGLBDataStatic(data)
+    }
+
+    private nonisolated static func parseGLBDataStatic(_ data: Data) -> ParsedGLB? {
         let bytes = [UInt8](data)
         guard bytes.count >= 20 else { return nil }
 
-        let magic = readUInt32LE(bytes, at: 0)
-        let version = readUInt32LE(bytes, at: 4)
-        let declaredLength = Int(readUInt32LE(bytes, at: 8))
+        let magic = readUInt32LEStatic(bytes, at: 0)
+        let version = readUInt32LEStatic(bytes, at: 4)
+        let declaredLength = Int(readUInt32LEStatic(bytes, at: 8))
         guard magic == 0x46546C67, version == 2, declaredLength >= 20, declaredLength <= bytes.count else {
             return nil
         }
@@ -351,8 +393,8 @@ final class GLBModelLibrary {
         var offset = 12
 
         while offset + 8 <= declaredLength {
-            let chunkLength = Int(readUInt32LE(bytes, at: offset))
-            let chunkType = readUInt32LE(bytes, at: offset + 4)
+            let chunkLength = Int(readUInt32LEStatic(bytes, at: offset))
+            let chunkType = readUInt32LEStatic(bytes, at: offset + 4)
             let payloadStart = offset + 8
             let payloadEnd = payloadStart + chunkLength
             guard chunkLength >= 0, payloadEnd <= declaredLength else {
@@ -928,7 +970,7 @@ final class GLBModelLibrary {
 
     // MARK: - Byte & Color Helpers
 
-    private func readUInt32LE(_ bytes: [UInt8], at offset: Int) -> UInt32 {
+    private nonisolated static func readUInt32LEStatic(_ bytes: [UInt8], at offset: Int) -> UInt32 {
         let b0 = UInt32(bytes[offset])
         let b1 = UInt32(bytes[offset + 1]) << 8
         let b2 = UInt32(bytes[offset + 2]) << 16

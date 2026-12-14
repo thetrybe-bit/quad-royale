@@ -299,6 +299,35 @@ void NetworkClient::sendLeaveRoom() {
   enqueueRaw(json::stringify(json::Value(std::move(obj))));
 }
 
+void NetworkClient::sendStartReplay(const std::string& replayId, int viewSide) {
+  json::Object obj;
+  obj["type"] = "START_REPLAY";
+  obj["replayId"] = replayId;
+  obj["viewSide"] = (viewSide == 1) ? 1 : 0;
+  enqueueRaw(json::stringify(json::Value(std::move(obj))));
+}
+
+void NetworkClient::sendReplayControl(
+    std::optional<bool> paused,
+    std::optional<int> speed,
+    std::optional<int> viewSide) {
+  json::Object obj;
+  obj["type"] = "REPLAY_CONTROL";
+  if (paused.has_value()) obj["paused"] = *paused;
+  if (speed.has_value()) {
+    int sp = (*speed == 2 || *speed == 4) ? *speed : 1;
+    obj["speed"] = sp;
+  }
+  if (viewSide.has_value()) obj["viewSide"] = (*viewSide == 1) ? 1 : 0;
+  enqueueRaw(json::stringify(json::Value(std::move(obj))));
+}
+
+void NetworkClient::sendStopReplay() {
+  json::Object obj;
+  obj["type"] = "STOP_REPLAY";
+  enqueueRaw(json::stringify(json::Value(std::move(obj))));
+}
+
 void NetworkClient::senderLoop() {
   while (running_.load()) {
     std::string payload;
@@ -465,23 +494,18 @@ void NetworkClient::workerLoop() {
   }
 }
 
-bool NetworkClient::parseAndDispatchMessage(const std::string& raw) {
+bool NetworkClient::parseServerMessageJson(const std::string& raw, ServerEvent& ev) {
   json::Value v;
   if (!json::parse(raw, v) || !v.isObject()) return false;
 
   const std::string& type = v["type"].asString();
-  ServerEvent ev;
+  ev = ServerEvent{};
 
   if (type == "SESSION_READY") {
     ev.type = ServerEventType::SessionReady;
     ev.sessionId = v["sessionId"].asString();
     ev.resumed = v["resumed"].asBool(false);
-    std::string tok = v["resumeToken"].asString();
-    if (!ev.sessionId.empty() || !tok.empty()) {
-      std::lock_guard<std::mutex> lock(addrMutex_);
-      if (!ev.sessionId.empty()) sessionId_ = ev.sessionId;
-      if (!tok.empty()) resumeToken_ = std::move(tok);
-    }
+    ev.message = v["resumeToken"].asString();  // Temporarily carry resumeToken for caller
   } else if (type == "OPPONENT_STATUS") {
     ev.type = ServerEventType::OpponentStatus;
     ev.opponentConnected = v["connected"].asBool(true);
@@ -505,6 +529,16 @@ bool NetworkClient::parseAndDispatchMessage(const std::string& raw) {
   } else if (type == "STATE_DELTA") {
     ev.type = ServerEventType::StateDelta;
     ev.delta = parseStateDelta(v["delta"]);
+  } else if (type == "REPLAY_STATE") {
+    ev.type = ServerEventType::ReplayState;
+    ev.replayId = v["replayId"].asString();
+    ev.replayTick = v["tick"].asInt(0);
+    ev.replayTotalTicks = v["totalTicks"].asInt(0);
+    int sp = v["speed"].asInt(1);
+    ev.replaySpeed = (sp == 2 || sp == 4) ? sp : 1;
+    ev.replayPaused = v["paused"].asBool(false);
+    ev.replayViewSide = (v["viewSide"].asInt(0) == 1) ? 1 : 0;
+    ev.replayEnded = v["ended"].asBool(false);
   } else if (type == "PLAY_REJECTED") {
     ev.type = ServerEventType::PlayRejected;
     ev.message = v["reason"].asStringOr("出牌失败");
@@ -525,6 +559,22 @@ bool NetworkClient::parseAndDispatchMessage(const std::string& raw) {
     ev.message = v["message"].asStringOr("服务器错误");
   } else {
     return false;
+  }
+  return true;
+}
+
+bool NetworkClient::parseAndDispatchMessage(const std::string& raw) {
+  ServerEvent ev;
+  if (!parseServerMessageJson(raw, ev)) return false;
+
+  if (ev.type == ServerEventType::SessionReady) {
+    std::string tok = std::move(ev.message);
+    ev.message.clear();
+    if (!ev.sessionId.empty() || !tok.empty()) {
+      std::lock_guard<std::mutex> lock(addrMutex_);
+      if (!ev.sessionId.empty()) sessionId_ = ev.sessionId;
+      if (!tok.empty()) resumeToken_ = std::move(tok);
+    }
   }
 
   pushEvent(std::move(ev));

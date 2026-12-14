@@ -25,6 +25,8 @@ struct LaunchOptions {
   std::filesystem::path screenshotPath;
   bool smokeTest = false;
   bool smokeBattleView = false;
+  bool smokeReplayView = false;
+  std::string splashStage;  // "logo" or "loading" for --smoke-test --screenshot
 };
 
 class App {
@@ -45,6 +47,11 @@ class App {
  private:
   void persistSettings();
   void showToast(const std::string& msg, float duration = 2.6f);
+  void startSplashSequence(bool isReplay = false);
+  void updateSplash(float dt);
+  void finishSplash();
+  void resetBattleVisualFeedback();
+  void exitReplayToLobby(bool notifyServer);
   void processNetworkEvents();
   void processSnapshotFeedback(const GameStateSnapshot& snap);
   void updateAndRender(float dt);
@@ -87,6 +94,11 @@ class App {
   std::array<bool, 4> prevCardAffordable_ = {false, false, false, false};
   int prevCrownsTotal_ = 0;
   bool overtimeBgmSwitched_ = false;
+  bool splashBarkTriggered_ = false;
+  bool splashIsReplay_ = false;
+  size_t splashTipIndex_ = 0;
+  bool replayEndToastShown_ = false;
+  bool awaitingReplayKeyframe_ = false;
 
   float mouseDownX_ = 0.0f;
   float mouseDownY_ = 0.0f;

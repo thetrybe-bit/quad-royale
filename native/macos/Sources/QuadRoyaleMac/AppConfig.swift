@@ -436,6 +436,25 @@ final class AssetRepository {
         return fallback
     }
 
+    func loadingSplashImage() -> NSImage? {
+        let key = "splash:loading"
+        if let cached = imageCache[key] {
+            return cached
+        }
+        guard let root = publicRoot else { return nil }
+        let url = root.appendingPathComponent("art/loading-splash.jpg")
+        guard let img = NSImage(contentsOf: url) else { return nil }
+        imageCache[key] = img
+        return img
+    }
+
+    func preloadCardImages() {
+        for cid in GameConstants.allCardIds {
+            _ = cardImage(for: cid)
+        }
+        _ = loadingSplashImage()
+    }
+
     private func makePlaceholderCardImage(title: String, accentHex: UInt32) -> NSImage {
         let size = NSSize(width: 160, height: 192)
         return NSImage(size: size, flipped: false) { bgRect in

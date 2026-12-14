@@ -35,7 +35,7 @@ cat > "${CONTENTS_DIR}/Info.plist" << 'EOF'
   <key>CFBundleDevelopmentRegion</key>
   <string>zh_CN</string>
   <key>CFBundleDisplayName</key>
-  <string>Quad Royale</string>
+  <string>野狗战争 · Quad Royale</string>
   <key>CFBundleExecutable</key>
   <string>QuadRoyaleMac</string>
   <key>CFBundleIdentifier</key>
@@ -68,6 +68,11 @@ EOF
 echo "[3/4] Copying public/ game assets into Contents/Resources/public..."
 if [[ -d "${REPO_ROOT}/public" ]]; then
   cp -R "${REPO_ROOT}/public" "${RESOURCES_DIR}/public"
+  for required_asset in "art/loading-splash.jpg" "audio/intro/bark.mp3"; do
+    if [[ ! -f "${RESOURCES_DIR}/public/${required_asset}" ]]; then
+      echo "Warning: expected splash asset missing in bundle: public/${required_asset}" >&2
+    fi
+  done
 else
   echo "Warning: ${REPO_ROOT}/public not found; app will use procedural fallback assets." >&2
 fi

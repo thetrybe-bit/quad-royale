@@ -14,6 +14,15 @@ namespace {
 
 constexpr wchar_t kWindowClassName[] = L"QuadRoyaleNativeWin32Class";
 
+constexpr const char* kSplashTips[] = {
+    "隐形地刺能直接打断轮滑冲锋手与过河冲刺的布依野狗并造成双倍暴击",
+    "布依狗窝落地起每5.8秒派出只拆建筑的布依野狗，过半场即触发高速冲刺",
+    "舞王僵尸落地就会召唤 3 只削弱野狗",
+    "社团侦察机飞过河道可自动反隐排雷",
+    "电磁脉冲弹即使看不见地刺也能盲扫排雷",
+    "野狗血薄但攻速极快，适合低费拉扯与切后排",
+};
+
 LRESULT CALLBACK wndProcThunk(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
   if (msg == WM_NCCREATE) {
     auto* cs = reinterpret_cast<CREATESTRUCTW*>(lParam);
@@ -139,7 +148,7 @@ bool App::init(HINSTANCE hInstance, const LaunchOptions& opts, std::string* outE
   AdjustWindowRect(&rc, style, FALSE);
 
   hwnd_ = CreateWindowExW(
-      0, kWindowClassName, L"Quad Royale — 原生 Windows 3D 客户端",
+      0, kWindowClassName, L"野狗战争 · Quad Royale",
       style, CW_USEDEFAULT, CW_USEDEFAULT,
       rc.right - rc.left, rc.bottom - rc.top,
       nullptr, nullptr, hInstance, this);
@@ -148,16 +157,18 @@ bool App::init(HINSTANCE hInstance, const LaunchOptions& opts, std::string* outE
     return false;
   }
 
-  if (!renderer_.init(hwnd_, width_, height_, assetsDir_, settings_.graphics, outErr)) return false;
-  if (!uiD2d_.init(renderer_.device(), renderer_.swapChain(), assetsDir_, outErr)) return false;
+  // Defer GLB & card PNG loading on normal startup so the window opens instantaneously into Stage 1 Splash!
+  const bool deferHeavyAssets = !headless_;
+  if (!renderer_.init(hwnd_, width_, height_, assetsDir_, settings_.graphics, outErr, deferHeavyAssets)) return false;
+  if (!uiD2d_.init(renderer_.device(), renderer_.swapChain(), assetsDir_, outErr, deferHeavyAssets)) return false;
   audio_.init(assetsDir_, headless_);
   audio_.setMuted(ui_.muted);
 
   if (!headless_) {
+    startSplashSequence(false);
     ShowWindow(hwnd_, SW_SHOW);
     UpdateWindow(hwnd_);
     network_.start(ui_.serverInput);
-    audio_.setBgm(BgmMode::Lobby);
   }
 
   running_ = true;
@@ -190,6 +201,145 @@ void App::persistSettings() {
 void App::showToast(const std::string& msg, float duration) {
   ui_.toastText = msg;
   ui_.toastTimer = duration;
+}
+
+void App::startSplashSequence(bool isReplay) {
+  constexpr size_t kTipCount = sizeof(kSplashTips) / sizeof(kSplashTips[0]);
+  splashIsReplay_ = isReplay;
+  splashBarkTriggered_ = false;
+  ui_.screen = ScreenMode::Splash;
+  ui_.splashStage = SplashStage::Logo;
+  ui_.splashStageElapsed = 0.0f;
+  ui_.splashExitAlpha = 1.0f;
+  ui_.splashProgress = 0.0f;
+  ui_.splashBarkPulse = 0.0f;
+  ui_.splashStatusText = "正在加载 3D 校园模型 (0/14)...";
+  ui_.splashTipText = kSplashTips[splashTipIndex_ % kTipCount];
+  ++splashTipIndex_;
+  ui_.settingsModalOpen = false;
+  ui_.focusedField = FocusField::None;
+
+  audio_.setBgm(BgmMode::None);
+  audio_.playSplashFanfare();
+}
+
+void App::finishSplash() {
+  audio_.stopSplashIntro();
+  ui_.splashStage = SplashStage::None;
+  ui_.splashExitAlpha = 1.0f;
+  ui_.screen = ScreenMode::Lobby;
+  audio_.setBgm(BgmMode::Lobby);
+}
+
+void App::updateSplash(float dt) {
+  ui_.splashStageElapsed += dt;
+  if (ui_.splashBarkPulse > 0.0f) {
+    ui_.splashBarkPulse = std::max(0.0f, ui_.splashBarkPulse - dt * 2.4f);
+  }
+
+  if (ui_.splashStage == SplashStage::Logo) {
+    // Stage 1: ~2.5s deep dark Logo + blue-gold aura + intro fanfare
+    if (ui_.splashStageElapsed >= 2.50f) {
+      ui_.splashStage = SplashStage::Loading;
+      ui_.splashStageElapsed = 0.0f;
+      splashBarkTriggered_ = false;
+    }
+    return;
+  }
+
+  if (ui_.splashStage == SplashStage::Loading) {
+    // Trigger public/audio/intro/bark.mp3 + subtle poster punch right after Stage 2 reveals
+    if (!splashBarkTriggered_ && ui_.splashStageElapsed >= 0.25f) {
+      splashBarkTriggered_ = true;
+      ui_.splashBarkPulse = 1.0f;
+      audio_.playSplashBark();
+    }
+
+    int loadedModels = renderer_.loadedModelCount();
+    int totalModels = std::max(1, renderer_.totalModelCount());
+    int loadedArt = uiD2d_.loadedArtCount();
+    int totalArt = std::max(1, uiD2d_.totalArtExpected());
+    bool modelsReady = renderer_.allModelsReady();
+    bool artReady = uiD2d_.allArtReady();
+    bool audioReady = audio_.isIntroAudioReady();
+    bool realAssetsReady = modelsReady && artReady;
+
+    float modelFrac = std::clamp(static_cast<float>(loadedModels) / static_cast<float>(totalModels), 0.0f, 1.0f);
+    float artFrac = std::clamp(static_cast<float>(loadedArt) / static_cast<float>(totalArt), 0.0f, 1.0f);
+    float rawProgress = 0.72f * modelFrac + 0.23f * artFrac + (audioReady ? 0.05f : 0.0f);
+
+    // Paced cap ensures smooth progression even when SSD/replay hits 100% cache instantly,
+    // while strictly never overtaking actual unready asset progress!
+    float pacedCap = std::clamp(0.10f + (ui_.splashStageElapsed / 2.15f) * 0.90f, 0.10f, 1.0f);
+    float targetProgress = std::min(rawProgress, pacedCap);
+    ui_.splashProgress = std::max(ui_.splashProgress, targetProgress);
+
+    if (!modelsReady) {
+      ui_.splashStatusText = "正在加载 3D 校园模型 (" + std::to_string(loadedModels) + "/" + std::to_string(totalModels) + ")...";
+    } else if (!artReady) {
+      ui_.splashStatusText = "正在解码高清卡牌贴图 (" + std::to_string(loadedArt) + "/" + std::to_string(totalArt) + ")...";
+    } else if (ui_.splashProgress < 0.99f) {
+      int shownModels = std::min(totalModels, std::max(1, static_cast<int>(std::floor(ui_.splashProgress * static_cast<float>(totalModels)))));
+      ui_.splashStatusText = splashIsReplay_
+                                 ? ("正在预热 3D 校园模型 (" + std::to_string(shownModels) + "/" + std::to_string(totalModels) + ")...")
+                                 : ("正在加载 3D 校园模型 (" + std::to_string(loadedModels) + "/" + std::to_string(totalModels) + ")...");
+    } else {
+      ui_.splashStatusText = "准备就绪！";
+    }
+
+    // Complete Stage 2 only when BOTH minimum ceremony (~2.4s) AND 100% real assets are ready (7.5s safety cap)
+    if ((ui_.splashStageElapsed >= 2.40f && realAssetsReady && ui_.splashProgress >= 0.99f) ||
+        ui_.splashStageElapsed >= 7.50f) {
+      ui_.splashProgress = 1.0f;
+      ui_.splashStatusText = "准备就绪！";
+      ui_.splashStage = SplashStage::Exiting;
+      ui_.splashStageElapsed = 0.0f;
+      ui_.splashExitAlpha = 1.0f;
+      audio_.setBgm(BgmMode::Lobby);
+    }
+    return;
+  }
+
+  if (ui_.splashStage == SplashStage::Exiting) {
+    ui_.splashExitAlpha = std::clamp(1.0f - ui_.splashStageElapsed / 0.36f, 0.0f, 1.0f);
+    if (ui_.splashStageElapsed >= 0.36f) {
+      finishSplash();
+    }
+  }
+}
+
+void App::resetBattleVisualFeedback() {
+  renderer_.resetMatchVisuals();
+  prevTowerAtk_.clear();
+  prevTowerDestroyed_.clear();
+  playedVfxIds_.clear();
+  prevCardAffordable_ = {false, false, false, false};
+  ui_.cardReadyFlash = {0, 0, 0, 0};
+  ui_.flyingCrowns.clear();
+  ui_.myCrownBounce = 0.0f;
+  ui_.enemyCrownBounce = 0.0f;
+  ui_.countdownPop = 0.0f;
+  ui_.lastCountdownSec = -1;
+  prevCrownsTotal_ = 0;
+  overtimeBgmSwitched_ = false;
+}
+
+void App::exitReplayToLobby(bool notifyServer) {
+  if (notifyServer) network_.sendStopReplay();
+  ui_.replayId.clear();
+  ui_.replayTick = 0;
+  ui_.replayTotalTicks = 0;
+  ui_.replaySpeed = 1;
+  ui_.replayPaused = false;
+  ui_.replayViewSide = 0;
+  ui_.replayEnded = false;
+  replayEndToastShown_ = false;
+  awaitingReplayKeyframe_ = false;
+  hasLiveSnap_ = false;
+  ui_.screen = ScreenMode::Lobby;
+  ui_.lobbyTab = LobbyTab::Replays;
+  resetBattleVisualFeedback();
+  audio_.setBgm(BgmMode::Lobby);
 }
 
 void App::handleResize(uint32_t w, uint32_t h) {
@@ -244,18 +394,20 @@ void App::processSnapshotFeedback(const GameStateSnapshot& snap) {
     ui_.lastCountdownSec = -1;
   }
 
-  // 5. Hand card elixir ready pop flash
-  for (int i = 0; i < 4; ++i) {
-    bool affordable = false;
-    if (static_cast<size_t>(i) < snap.hand.size()) {
-      if (const CardDef* c = findCard(snap.hand[static_cast<size_t>(i)])) {
-        affordable = snap.infiniteElixir || (snap.elixir + 0.001f >= static_cast<float>(c->cost));
+  // 5. Hand card elixir ready pop flash (live battle only, not 3D replay)
+  if (ui_.screen == ScreenMode::Battle) {
+    for (int i = 0; i < 4; ++i) {
+      bool affordable = false;
+      if (static_cast<size_t>(i) < snap.hand.size()) {
+        if (const CardDef* c = findCard(snap.hand[static_cast<size_t>(i)])) {
+          affordable = snap.infiniteElixir || (snap.elixir + 0.001f >= static_cast<float>(c->cost));
+        }
       }
+      if (affordable && !prevCardAffordable_[static_cast<size_t>(i)] && snap.tick > 1) {
+        ui_.cardReadyFlash[static_cast<size_t>(i)] = 1.0f;
+      }
+      prevCardAffordable_[static_cast<size_t>(i)] = affordable;
     }
-    if (affordable && !prevCardAffordable_[static_cast<size_t>(i)] && snap.tick > 1) {
-      ui_.cardReadyFlash[static_cast<size_t>(i)] = 1.0f;
-    }
-    prevCardAffordable_[static_cast<size_t>(i)] = affordable;
   }
 
   // 6. VFX stereo-panned SFX
@@ -290,13 +442,18 @@ void App::processNetworkEvents() {
   for (auto& ev : events) {
     switch (ev.type) {
       case ServerEventType::Connected:
-        showToast("已连接服务器 " + parseServerEndpoint(network_.currentAddress()).normalizedDisplay, 2.0f);
+        if (ui_.screen != ScreenMode::Splash) {
+          showToast("已连接服务器 " + parseServerEndpoint(network_.currentAddress()).normalizedDisplay, 2.0f);
+        }
         if (ui_.lobbyTab == LobbyTab::Replays) network_.fetchReplaysAsync();
         break;
       case ServerEventType::Disconnected:
         hasLiveSnap_ = false;
         if (ui_.screen == ScreenMode::Waiting) {
           ui_.screen = ScreenMode::Lobby;
+        } else if (ui_.screen == ScreenMode::Replay) {
+          exitReplayToLobby(false);
+          showToast("连接已断开，已退出 3D 回放", 2.4f);
         }
         break;
       case ServerEventType::SessionReady:
@@ -307,6 +464,8 @@ void App::processNetworkEvents() {
           hasLiveSnap_ = false;
           ui_.screen = ScreenMode::Lobby;
           audio_.setBgm(BgmMode::Lobby);
+        } else if (ui_.screen == ScreenMode::Replay) {
+          exitReplayToLobby(false);
         }
         break;
       case ServerEventType::OpponentStatus:
@@ -326,20 +485,14 @@ void App::processNetworkEvents() {
         ui_.screen = ScreenMode::Waiting;
         break;
       case ServerEventType::MatchStarted:
-        renderer_.resetMatchVisuals();
-        prevTowerAtk_.clear();
-        prevTowerDestroyed_.clear();
-        playedVfxIds_.clear();
-        prevCardAffordable_ = {false, false, false, false};
-        ui_.cardReadyFlash = {0, 0, 0, 0};
-        ui_.flyingCrowns.clear();
-        ui_.myCrownBounce = 0.0f;
-        ui_.enemyCrownBounce = 0.0f;
-        ui_.countdownPop = 0.0f;
-        ui_.lastCountdownSec = -1;
-        prevCrownsTotal_ = 0;
-        overtimeBgmSwitched_ = false;
+        if (ui_.screen == ScreenMode::Splash) {
+          audio_.stopSplashIntro();
+          ui_.splashStage = SplashStage::None;
+        }
+        resetBattleVisualFeedback();
         hasLiveSnap_ = false;
+        awaitingReplayKeyframe_ = false;
+        ui_.replayId.clear();
         ui_.settingsModalOpen = false;
         ui_.matchMode = ev.mode;
         currentMySide_ = ev.mySide;
@@ -352,21 +505,58 @@ void App::processNetworkEvents() {
         showToast(ev.mode == "bot" ? "人机对局开始！" : "PVP 对战开始！", 2.0f);
         break;
       case ServerEventType::StateSnapshot:
-        if (ev.oneShotVfx && hasLiveSnap_) {
+        if (ui_.screen == ScreenMode::Replay && awaitingReplayKeyframe_ && ev.snapshot.mySide != ui_.replayViewSide) {
+          break;  // Discard stale old-perspective keyframe still in flight during viewSide flip
+        }
+        if (ev.oneShotVfx && hasLiveSnap_ && !awaitingReplayKeyframe_) {
           mergeOneShotVfxInto(ev.snapshot, liveSnap_);
         }
+        awaitingReplayKeyframe_ = false;
         liveSnap_ = std::move(ev.snapshot);
         currentMySide_ = liveSnap_.mySide;
         hasLiveSnap_ = true;
         processSnapshotFeedback(liveSnap_);
         break;
       case ServerEventType::StateDelta:
-        if (hasLiveSnap_ && ev.delta.baseTick == liveSnap_.tick) {
+        if (hasLiveSnap_ && !awaitingReplayKeyframe_ && ev.delta.baseTick == liveSnap_.tick) {
           liveSnap_ = applyStateDelta(liveSnap_, ev.delta);
           currentMySide_ = liveSnap_.mySide;
           processSnapshotFeedback(liveSnap_);
         }
         break;
+      case ServerEventType::ReplayState: {
+        bool wasReplay = (ui_.screen == ScreenMode::Replay);
+        int prevSide = ui_.replayViewSide;
+        ui_.replayId = ev.replayId;
+        ui_.replayTick = ev.replayTick;
+        ui_.replayTotalTicks = ev.replayTotalTicks;
+        ui_.replaySpeed = ev.replaySpeed;
+        ui_.replayPaused = ev.replayPaused;
+        ui_.replayViewSide = ev.replayViewSide;
+        ui_.replayEnded = ev.replayEnded;
+        if (wasReplay && prevSide != ev.replayViewSide) {
+          // Wait cleanly for the server's fresh perspective STATE_SNAPSHOT; drop old stealth traps & transient ghosts
+          awaitingReplayKeyframe_ = true;
+          if (hasLiveSnap_) liveSnap_.traps.clear();
+          ui_.flyingCrowns.clear();
+          renderer_.clearDyingGhosts();
+        }
+        if (!wasReplay && !ev.replayId.empty()) {
+          if (ui_.screen == ScreenMode::Splash) {
+            audio_.stopSplashIntro();
+            ui_.splashStage = SplashStage::None;
+          }
+          ui_.screen = ScreenMode::Replay;
+          audio_.setBgm(BgmMode::Battle);
+        }
+        if (ev.replayEnded && !replayEndToastShown_) {
+          replayEndToastShown_ = true;
+          showToast("3D 回放已播放完毕", 2.4f);
+        } else if (!ev.replayEnded) {
+          replayEndToastShown_ = false;
+        }
+        break;
+      }
       case ServerEventType::PlayRejected:
         showToast(ev.message, 2.2f);
         break;
@@ -399,6 +589,9 @@ void App::processNetworkEvents() {
         }
         break;
       case ServerEventType::ErrorMsg:
+        if (ui_.screen == ScreenMode::Replay && !hasLiveSnap_) {
+          exitReplayToLobby(false);
+        }
         showToast(ev.message, 2.8f);
         break;
     }
@@ -407,6 +600,18 @@ void App::processNetworkEvents() {
 
 void App::updateAndRender(float dt) {
   ui_.timeSec += dt;
+
+  // Step progressive async model/art uploads on main thread without blocking frame 0!
+  if (!renderer_.allModelsReady()) {
+    renderer_.stepProgressiveModelUpload(2);
+  }
+  if (!uiD2d_.allArtReady()) {
+    uiD2d_.stepProgressiveArtLoad(2);
+  }
+  if (ui_.screen == ScreenMode::Splash && !headless_) {
+    updateSplash(dt);
+  }
+
   if (ui_.toastTimer > 0.0f) ui_.toastTimer = std::max(0.0f, ui_.toastTimer - dt);
   if (ui_.countdownPop > 0.0f) ui_.countdownPop = std::max(0.0f, ui_.countdownPop - dt * 2.8f);
   if (ui_.myCrownBounce > 0.0f) ui_.myCrownBounce = std::max(0.0f, ui_.myCrownBounce - dt * 3.0f);
@@ -426,17 +631,20 @@ void App::updateAndRender(float dt) {
   }
 
   const GameStateSnapshot* activeSnap =
-      (ui_.screen == ScreenMode::Battle || ui_.screen == ScreenMode::Result) && hasLiveSnap_
+      (ui_.screen == ScreenMode::Battle || ui_.screen == ScreenMode::Replay || ui_.screen == ScreenMode::Result) && hasLiveSnap_
           ? &liveSnap_
           : &showcaseSnap_;
 
   std::string selCardId;
+  DeployPreviewState activePreview = ui_.preview;
   if (ui_.screen == ScreenMode::Battle && ui_.selectedSlot >= 0 &&
       static_cast<size_t>(ui_.selectedSlot) < activeSnap->hand.size()) {
     selCardId = activeSnap->hand[static_cast<size_t>(ui_.selectedSlot)];
+  } else {
+    activePreview.active = false;
   }
 
-  renderer_.renderScene(activeSnap, selCardId, ui_.preview, dt, ui_.timeSec);
+  renderer_.renderScene(activeSnap, selCardId, activePreview, dt, ui_.timeSec);
   uiD2d_.render(ui_, activeSnap, renderer_, static_cast<float>(width_), static_cast<float>(height_));
   renderer_.present(!headless_);
 }
@@ -461,6 +669,72 @@ void App::triggerAction(const HitRect& hit) {
       break;
     case UiAction::RefreshReplays:
       network_.fetchReplaysAsync();
+      break;
+    case UiAction::ReplaySplash:
+      startSplashSequence(true);
+      break;
+    case UiAction::WatchReplay:
+      if (!ui_.wsConnected) {
+        showToast("尚未连接服务端，无法观看 3D 回放", 2.4f);
+        break;
+      }
+      if (hit.param.empty()) break;
+      resetBattleVisualFeedback();
+      hasLiveSnap_ = false;
+      replayEndToastShown_ = false;
+      awaitingReplayKeyframe_ = false;
+      ui_.replayId = hit.param;
+      ui_.replayTick = 0;
+      ui_.replayTotalTicks = 0;
+      ui_.replaySpeed = 1;
+      ui_.replayPaused = false;
+      ui_.replayViewSide = 0;
+      ui_.replayEnded = false;
+      ui_.selectedSlot = -1;
+      ui_.draggingCard = false;
+      ui_.preview.active = false;
+      ui_.settingsModalOpen = false;
+      ui_.screen = ScreenMode::Replay;
+      audio_.setBgm(BgmMode::Battle);
+      network_.sendStartReplay(hit.param, 0);
+      showToast("正在载入 3D 战报回放...", 1.8f);
+      break;
+    case UiAction::ReplayTogglePause:
+      if (ui_.screen == ScreenMode::Replay) {
+        if (ui_.replayEnded && !ui_.replayId.empty()) {
+          resetBattleVisualFeedback();
+          hasLiveSnap_ = false;
+          replayEndToastShown_ = false;
+          ui_.replayEnded = false;
+          ui_.replayPaused = false;
+          ui_.replayTick = 0;
+          network_.sendStartReplay(ui_.replayId, ui_.replayViewSide);
+        } else {
+          ui_.replayPaused = !ui_.replayPaused;
+          network_.sendReplayControl(ui_.replayPaused, std::nullopt, std::nullopt);
+        }
+      }
+      break;
+    case UiAction::ReplaySetSpeed:
+      if (ui_.screen == ScreenMode::Replay) {
+        int sp = (hit.index == 2 || hit.index == 4) ? hit.index : 1;
+        ui_.replaySpeed = sp;
+        network_.sendReplayControl(std::nullopt, sp, std::nullopt);
+      }
+      break;
+    case UiAction::ReplayFlipSide:
+      if (ui_.screen == ScreenMode::Replay) {
+        int nextSide = (ui_.replayViewSide == 0) ? 1 : 0;
+        ui_.replayViewSide = nextSide;
+        awaitingReplayKeyframe_ = true;
+        if (hasLiveSnap_) liveSnap_.traps.clear();
+        ui_.flyingCrowns.clear();
+        renderer_.clearDyingGhosts();
+        network_.sendReplayControl(std::nullopt, std::nullopt, nextSide);
+      }
+      break;
+    case UiAction::StopReplay:
+      exitReplayToLobby(true);
       break;
     case UiAction::OpenSettings:
       ui_.settingsModalOpen = true;
@@ -663,6 +937,9 @@ void App::onMouseDown(float x, float y) {
   mouseDownY_ = y;
   pointerDownOnHand_ = false;
 
+  // Strictly no click-to-skip during opening splash!
+  if (ui_.screen == ScreenMode::Splash) return;
+
   HitRect hit = uiD2d_.hitTest(x, y);
   if (hit.action == UiAction::HandSlotDown && ui_.screen == ScreenMode::Battle && !ui_.settingsModalOpen) {
     ui_.selectedSlot = hit.index;
@@ -754,6 +1031,16 @@ void App::onMouseWheel(int delta) {
 }
 
 void App::onKeyDown(WPARAM vk) {
+  if (ui_.screen == ScreenMode::Splash) {
+    // Strictly no key-to-skip during opening splash; only allow mute toggle
+    if (vk == 'M') {
+      audio_.toggleMute();
+      ui_.muted = audio_.isMuted();
+      persistSettings();
+    }
+    return;
+  }
+
   if (ui_.focusedField != FocusField::None) {
     if (vk == VK_BACK) {
       auto& s = (ui_.focusedField == FocusField::ServerAddress) ? ui_.serverInput : ui_.roomCodeInput;
@@ -788,11 +1075,42 @@ void App::onKeyDown(WPARAM vk) {
 
   if (vk == VK_ESCAPE) {
     if (ui_.settingsModalOpen) ui_.settingsModalOpen = false;
+    else if (ui_.screen == ScreenMode::Replay) exitReplayToLobby(true);
     else onRightClick();
   } else if (vk == 'M') {
     audio_.toggleMute();
     ui_.muted = audio_.isMuted();
     persistSettings();
+  } else if (ui_.screen == ScreenMode::Replay && !ui_.settingsModalOpen) {
+    if (vk == VK_SPACE) {
+      if (ui_.replayEnded && !ui_.replayId.empty()) {
+        resetBattleVisualFeedback();
+        hasLiveSnap_ = false;
+        replayEndToastShown_ = false;
+        ui_.replayEnded = false;
+        ui_.replayPaused = false;
+        ui_.replayTick = 0;
+        network_.sendStartReplay(ui_.replayId, ui_.replayViewSide);
+      } else {
+        ui_.replayPaused = !ui_.replayPaused;
+        network_.sendReplayControl(ui_.replayPaused, std::nullopt, std::nullopt);
+      }
+      audio_.playSfx(SfxId::UiClick);
+    } else if (vk == '1' || vk == '2' || vk == '4') {
+      int sp = (vk == '4') ? 4 : (vk == '2' ? 2 : 1);
+      ui_.replaySpeed = sp;
+      network_.sendReplayControl(std::nullopt, sp, std::nullopt);
+      audio_.playSfx(SfxId::UiClick);
+    } else if (vk == 'V') {
+      int nextSide = (ui_.replayViewSide == 0) ? 1 : 0;
+      ui_.replayViewSide = nextSide;
+      awaitingReplayKeyframe_ = true;
+      if (hasLiveSnap_) liveSnap_.traps.clear();
+      ui_.flyingCrowns.clear();
+      renderer_.clearDyingGhosts();
+      network_.sendReplayControl(std::nullopt, std::nullopt, nextSide);
+      audio_.playSfx(SfxId::UiClick);
+    }
   } else if (ui_.screen == ScreenMode::Battle && !ui_.settingsModalOpen && vk >= '1' && vk <= '4') {
     int slot = static_cast<int>(vk - '1');
     ui_.selectedSlot = (ui_.selectedSlot == slot) ? -1 : slot;
@@ -1010,13 +1328,32 @@ int App::runSmokeTest(const LaunchOptions& opts, std::string& outLog) {
     if (!ovOk) ok = false;
   }
 
-  // 5. Media Foundation audio initialization & MP3 decode check
+  // 5. Media Foundation audio initialization & MP3 decode check (including intro/bark.mp3)
   {
-    bool mfOk = audio_.isMediaFoundationReady() && audio_.decodedMp3Count() >= 2;
+    bool mfOk = audio_.isMediaFoundationReady() && audio_.decodedMp3Count() >= 3 && audio_.hasDecodedIntroBark();
     log << "  media_foundation_audio: ready=" << (audio_.isMediaFoundationReady() ? "true" : "false")
         << " decoded_mp3=" << audio_.decodedMp3Count()
+        << " intro_bark_mp3=" << (audio_.hasDecodedIntroBark() ? "PASS" : "FAIL")
         << " (" << (mfOk ? "PASS" : "FAIL") << ")\n";
     if (!mfOk) ok = false;
+  }
+
+  // 5b. 3D Replay streaming protocol roundtrip check (REPLAY_STATE parse)
+  {
+    const char* replayStateJson =
+        R"({"type":"REPLAY_STATE","replayId":"r_demo_01","tick":240,"totalTicks":1800,"speed":2,"paused":false,"viewSide":1,"ended":false})";
+    ServerEvent rev;
+    bool rOk = NetworkClient::parseServerMessageJson(replayStateJson, rev) &&
+               rev.type == ServerEventType::ReplayState &&
+               rev.replayId == "r_demo_01" &&
+               rev.replayTick == 240 &&
+               rev.replayTotalTicks == 1800 &&
+               rev.replaySpeed == 2 &&
+               !rev.replayPaused &&
+               rev.replayViewSide == 1 &&
+               !rev.replayEnded;
+    log << "  replay_protocol_roundtrip: " << (rOk ? "PASS" : "FAIL") << "\n";
+    if (!rOk) ok = false;
   }
 
   // 6. Terrain bridge height check (0.21..0.38)
@@ -1030,25 +1367,54 @@ int App::runSmokeTest(const LaunchOptions& opts, std::string& outLog) {
     if (!hOk) ok = false;
   }
 
-  // 7. GLB 14-model & WIC PNG art checks
+  // 7. GLB 14-model & WIC PNG/JPG art checks (including loading-splash.jpg)
   const auto& ms = renderer_.modelSummary();
   log << "  glb_models: " << ms.loadedCount << "/" << ms.totalExpected
       << " loaded, total_triangles=" << ms.totalTriangles << "\n";
   if (ms.loadedCount != ms.totalExpected) ok = false;
 
   int artCnt = uiD2d_.loadedArtCount();
-  log << "  wic_png_art: " << artCnt << " textures loaded (" << (artCnt >= 14 ? "PASS" : "WARN") << ")\n";
-  if (artCnt < 10) ok = false;
+  bool splashArtOk = uiD2d_.hasSplashArt();
+  log << "  wic_png_art: " << artCnt << " textures loaded, loading_splash_jpg="
+      << (splashArtOk ? "PASS" : "FAIL") << " (" << ((artCnt >= 14 && splashArtOk) ? "PASS" : "FAIL") << ")\n";
+  if (artCnt < 10 || !splashArtOk) ok = false;
 
-  // 8. Render multi-entity battle frame & verify GPU Instanced Batching!
+  // 8. Render requested frame (splash logo / splash loading / replay / battle / lobby) & verify GPU Instanced Batching!
   liveSnap_ = makeSmokeBattleSnapshot();
   hasLiveSnap_ = true;
-  ui_.wsConnected = opts.smokeBattleView;
-  ui_.screen = opts.smokeBattleView ? ScreenMode::Battle : ScreenMode::Lobby;
+  ui_.wsConnected = opts.smokeBattleView || opts.smokeReplayView;
   ui_.matchMode = "bot";
   ui_.selectedSlot = 0;
   ui_.preview = {opts.smokeBattleView, "emp_pulse", 5.4f, 12.6f};
   ui_.countdownPop = 0.65f;
+
+  if (opts.splashStage == "logo") {
+    ui_.screen = ScreenMode::Splash;
+    ui_.splashStage = SplashStage::Logo;
+    ui_.splashStageElapsed = 1.05f;
+    ui_.splashExitAlpha = 1.0f;
+  } else if (opts.splashStage == "loading") {
+    ui_.screen = ScreenMode::Splash;
+    ui_.splashStage = SplashStage::Loading;
+    ui_.splashStageElapsed = 1.45f;
+    ui_.splashExitAlpha = 1.0f;
+    ui_.splashProgress = 0.78f;
+    ui_.splashStatusText = "正在加载 3D 校园模型 (11/14)...";
+    ui_.splashTipText = kSplashTips[0];
+    ui_.splashBarkPulse = 0.0f;
+  } else if (opts.smokeReplayView) {
+    ui_.screen = ScreenMode::Replay;
+    ui_.replayId = "r_smoke_01";
+    ui_.replayTick = 920;
+    ui_.replayTotalTicks = 1800;
+    ui_.replaySpeed = 2;
+    ui_.replayPaused = false;
+    ui_.replayViewSide = 0;
+    ui_.replayEnded = false;
+  } else {
+    ui_.screen = opts.smokeBattleView ? ScreenMode::Battle : ScreenMode::Lobby;
+  }
+
   for (int f = 0; f < 3; ++f) {
     updateAndRender(0.016f);
   }

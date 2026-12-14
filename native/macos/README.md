@@ -42,22 +42,24 @@ open QuadRoyale.app
 | 文件 | 职责 |
 |---|---|
 | `Package.swift` | SwiftPM 5.9 清单，零第三方依赖（`dependencies: []`），目标平台 `.macOS(.v13)` |
-| `Sources/QuadRoyaleMac/AppConfig.swift` | CLI 参数解析、`public/` 资产自动探测、`UserDefaults` 持久化（无限圣水默认关闭、玩家自主画质设置默认 `高` 无损、本地持久战绩 `PlayerRecord`）、卡图/精灵图缓存 |
-| `Sources/QuadRoyaleMac/GameModels.swift` | 与 `shared/types.ts`、`shared/constants.ts`、`shared/cards.ts`、`shared/snapshotCodec.ts`、`server/replayStore.ts` 1:1 对齐的全部协议 v2 `Codable` 消息（9 `ClientMessage` 含 `START_BOT.difficulty` + 10 `ServerMessage` 含 `STATE_SNAPSHOT` 缺省水合与 `STATE_DELTA` 增量同步、`ReplaySummary`）、10 张卡牌与 14 实体图鉴数据、`isValidDeployPosition`、`getTerrainHeight` |
+| `Sources/QuadRoyaleMac/AppConfig.swift` | CLI 参数解析、`public/` 资产自动探测（含 `loading-splash.jpg` 与全部 10 张卡图预热）、`UserDefaults` 持久化（无限圣水默认关闭、玩家自主画质设置默认 `高` 无损、本地持久战绩 `PlayerRecord`）、卡图/精灵图缓存 |
+| `Sources/QuadRoyaleMac/GameModels.swift` | 与 `shared/types.ts`、`shared/constants.ts`、`shared/cards.ts`、`shared/snapshotCodec.ts`、`server/replayStore.ts` 1:1 对齐的全部协议 v2 `Codable` 消息（12 `ClientMessage` 含 `START_BOT.difficulty` 与 3D 回放流 `START_REPLAY`/`REPLAY_CONTROL`/`STOP_REPLAY` + 11 `ServerMessage` 含 `STATE_SNAPSHOT`、`STATE_DELTA`、`REPLAY_STATE`、`ReplaySummary`）、10 张卡牌与 14 实体图鉴数据、`isValidDeployPosition`、`getTerrainHeight` |
 | `Sources/QuadRoyaleMac/NetworkClient.swift` | `Foundation` 原生 `URLSessionWebSocketTask`，指数退避断线重连（含重连次数追踪）、20s Ping 保活、`/api/info` 与 `/api/replays` 探测、`@MainActor` 派发 |
-| `Sources/QuadRoyaleMac/GLBLoader.swift` | 纯 Swift 自写 binary glTF 2.0 (`.glb`) 解析器（支持索引 `UNSIGNED_BYTE`/`UNSIGNED_SHORT`/`UNSIGNED_INT` 与非索引网格、`matrix` & TRS 节点变换、21 关节绑定、PBR + `KHR_materials_emissive_strength`、`ENEMY_COLOR_SWAPS` 且精准保护 `#334155` 金属炮管、零克隆浅拷贝受击闪白几何缓存） |
+| `Sources/QuadRoyaleMac/GLBLoader.swift` | 纯 Swift 自写 binary glTF 2.0 (`.glb`) 解析器（支持索引 `UNSIGNED_BYTE`/`UNSIGNED_SHORT`/`UNSIGNED_INT` 与非索引网格、`matrix` & TRS 节点变换、21 关节绑定、PBR + `KHR_materials_emissive_strength`、`ENEMY_COLOR_SWAPS` 且精准保护 `#334155` 金属炮管、零克隆浅拷贝受击闪白几何缓存、后台非阻塞异步 14-GLB 渐进预热） |
 | `Sources/QuadRoyaleMac/CampusSceneBuilder.swift` | 3D 校园场景：浮岛地基、CoreGraphics 棋盘格草地与石板路纹理、流动河水与波纹、精确拱形双木桥（`0.21~0.38` 高程）、围墙/树/长椅/看台/路灯、可热更新的方向光软阴影、1×1 棋盘格部署吸附网格 |
 | `Sources/QuadRoyaleMac/EntityRigs.swift` | 6 座防御塔、10 类单位/建筑（含 21 关节实时程序化动画、零克隆 `0.08s` 纯白受击闪白、高程贴合防穿模 + 缺失资产时的 `SCNBox` 程序化回退）、隐形地刺、投射物与可调上限的 3D 粒子/冲击波池 |
 | `Sources/QuadRoyaleMac/ArenaSceneView.swift` | Metal `SCNView` 视口、玩家自主画质热切换（阴影分辨率/4× MSAA/清晰度缩放/粒子密度）、蓝/红 180° 相机切换、精确射线-地面相交 `screenToWorld`、1×1 部署网格 + EMP 范围内敌方红圈脉冲高亮 + `<16ms` 乐观落点光环、单位阵亡消散与破塔碎片爆炸、2D 投影血条/CR 1 秒部署倒计时圆盘/`Zzz`/减速与地刺标签/飘字叠层、3D 沙盒轨道视角 |
-| `Sources/QuadRoyaleMac/AudioEngine.swift` | `AVFoundation`（`AVAudioEngine` + `AVAudioPlayerNode` 纯代码 PCM 合成战斗音效与 10..1 倒计时滴答音 + `AVAudioPlayer` 播放 `public/audio/bgm/*.mp3` 与塔炮音效，缺失文件优雅回退，干净静音） |
-| `Sources/QuadRoyaleMac/LobbyViews.swift` | AppKit 大厅（真实本地战绩杯数/等级/胜负胶囊、服务器地址与真实 WS 在线绿灯、人机对战与三档难度切换、快速匹配、4位好友房、无限圣水默认关闭）、10 选 8 卡组编组、14 实体图鉴、「📜 战报」服务端回放列表与「⚙️ 画质」玩家自主画质控制面板 |
-| `Sources/QuadRoyaleMac/BattleHUDViews.swift` | 战斗顶栏 HUD、圣水条与 4 张带实时圣水灌注进度幕布 + 满费弹跳的手牌、下一张预览、拖拽幽灵卡、CR 飞向记分牌皇冠动画、最后 10..1 大号脉冲倒计时、加时金色脉冲边框、战场居中红色闪烁断线 Wi-Fi 指示器、等待/结算弹窗、顶层 Toast |
-| `Sources/QuadRoyaleMac/MainWindowController.swift` | 主窗口状态机、快捷键（`1-4` 选卡、`ESC` 取消、`M` 静音）、画质热切换与战绩持久化串联、60Hz `@MainActor` 渲染驱动 |
+| `Sources/QuadRoyaleMac/AudioEngine.swift` | `AVFoundation`（`AVAudioEngine` + `AVAudioPlayerNode` 纯代码 PCM 合成开机铜管/铃音旋律、战斗音效与 10..1 倒计时滴答音 + `AVAudioPlayer` 播放 `public/audio/intro/bark.mp3`、`bgm/*.mp3` 平滑淡入与塔炮音效，缺失文件优雅回退，干净静音） |
+| `Sources/QuadRoyaleMac/SplashAndReplayViews.swift` | 1:1 完整两阶段开屏动画 `SplashOverlayView`（零跳过按钮、阶段一蓝金光晕「野狗战争」与开机音、阶段二 `loading-splash.jpg` 全屏裁切与 14-GLB 真实进度条）、3D 战报回放控制条 `ReplayControlBarView`（暂停/继续/重播、`1×/2×/4×` 倍速、进度条、蓝红视角翻转、退出回放）与大厅弹窗式画质面板 `GraphicsSettingsModalView` |
+| `Sources/QuadRoyaleMac/LobbyViews.swift` | AppKit 大厅（顶栏真实战绩胶囊、在线绿灯、服务器地址、`▶ 重播开机`、`⚙ 画质` 弹窗入口与静音按钮；4 主页签与 Web/Win 严格对齐：`⚔️ 对战`、`🃏 卡组`、`📖 图鉴`、`📜 战报` 含每局「▶ 观看 3D 回放」按钮） |
+| `Sources/QuadRoyaleMac/BattleHUDViews.swift` | 战斗顶栏 HUD（兼容 3D 回放模式）、圣水条与 4 张带实时圣水灌注进度幕布 + 满费弹跳的手牌、下一张预览、拖拽幽灵卡、CR 飞向记分牌皇冠动画、最后 10..1 大号脉冲倒计时、加时金色脉冲边框、战场居中红色闪烁断线 Wi-Fi 指示器、等待/结算弹窗、顶层 Toast |
+| `Sources/QuadRoyaleMac/MainWindowController.swift` | 主窗口（标题统一为 `野狗战争 · Quad Royale`）、开机异步预热与两阶段仪式编排、真 3D 战报回放流状态机、快捷键（`1-4` 选卡、`Space` 回放暂停、`ESC` 取消/退回放、`M` 静音）、画质热切换与战绩持久化串联、60Hz `@MainActor` 渲染驱动 |
 | `Sources/QuadRoyaleMac/main.swift` | 纯 AppKit `NSApplication` 入口与标准 macOS 菜单栏 |
 
 ## 快捷键与操作
 
 - **出牌**：支持「点击手牌再点 3D 战场」与「直接从手牌拖拽到 3D 战场」两种交互
 - **数字键 `1`–`4`**：快捷选中 / 取消对应手牌槽位
-- **右键 / `ESC`**：取消当前选卡或退出 3D 沙盒预览
+- **空格 `Space`**：3D 战报回放中暂停 / 继续播放
+- **右键 / `ESC`**：取消当前选卡、关闭画质弹窗、退出 3D 回放或退出 3D 沙盒预览（开屏仪式不可跳过）
 - **`M` 键**：全局静音 / 取消静音

@@ -42,6 +42,10 @@ qr::LaunchOptions parseArgs() {
       opts.smokeTest = true;
     } else if (arg == L"--battle-view") {
       opts.smokeBattleView = true;
+    } else if (arg == L"--replay-view") {
+      opts.smokeReplayView = true;
+    } else if (arg == L"--splash-stage" && i + 1 < argc) {
+      opts.splashStage = qr::wideToUtf8(argv[++i]);
     }
   }
   LocalFree(argv);
@@ -62,7 +66,7 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE, PWSTR, int) {
     if (opts.smokeTest) {
       writeStdoutLine(msg);
     } else {
-      MessageBoxW(nullptr, qr::utf8ToWide(msg).c_str(), L"Quad Royale 启动失败", MB_ICONERROR | MB_OK);
+      MessageBoxW(nullptr, qr::utf8ToWide(msg).c_str(), L"野狗战争 · Quad Royale 启动失败", MB_ICONERROR | MB_OK);
     }
     CoUninitialize();
     return 1;

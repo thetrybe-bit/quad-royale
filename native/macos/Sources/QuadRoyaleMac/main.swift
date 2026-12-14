@@ -30,19 +30,19 @@ final class QuadRoyaleAppDelegate: NSObject, NSApplicationDelegate {
         mainMenu.addItem(appMenuItem)
         let appMenu = NSMenu()
         appMenu.addItem(
-            withTitle: "关于 Quad Royale",
+            withTitle: "关于 野狗战争 · Quad Royale",
             action: #selector(NSApplication.orderFrontStandardAboutPanel(_:)),
             keyEquivalent: ""
         )
         appMenu.addItem(.separator())
         appMenu.addItem(
-            withTitle: "隐藏 Quad Royale",
+            withTitle: "隐藏 野狗战争",
             action: #selector(NSApplication.hide(_:)),
             keyEquivalent: "h"
         )
         appMenu.addItem(.separator())
         appMenu.addItem(
-            withTitle: "退出 Quad Royale",
+            withTitle: "退出 野狗战争",
             action: #selector(NSApplication.terminate(_:)),
             keyEquivalent: "q"
         )

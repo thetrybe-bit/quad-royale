@@ -4,6 +4,19 @@ import Foundation
 // MARK: - Audio Manifest Parsing (optional public/audio/manifest.json)
 
 private struct AudioManifestJSON: Decodable {
+    struct IntroTrackEntry: Decodable {
+        let src: String?
+        let delayMs: Double?
+        let volume: Float?
+        let pitchSemitones: Float?
+    }
+
+    struct IntroConfig: Decodable {
+        let splashSrc: String?
+        let jingle: IntroTrackEntry?
+        let bark: IntroTrackEntry?
+    }
+
     struct BgmEntry: Decodable {
         let src: StringOrStringArray?
         let volume: Float?
@@ -18,8 +31,15 @@ private struct AudioManifestJSON: Decodable {
         let cooldownMs: Double?
     }
 
+    let intro: IntroConfig?
     let bgm: [String: BgmEntry]?
     let sfx: [String: SfxEntry]?
+}
+
+struct SplashIntroTiming {
+    let stage1CutMs: Int
+    let barkDelayMs: Int
+    let totalDurationMs: Int
 }
 
 private enum StringOrStringArray: Decodable {
@@ -74,10 +94,13 @@ final class AudioEngine {
     private var activeBgmTrack: BgmTrack?
     private var lastPickedBgmPath: [BgmTrack: String] = [:]
     private var activeSfxPlayers: [AVAudioPlayer] = []
+    private var activeIntroPlayers: [AVAudioPlayer] = []
+    private var introSynthNode: AVAudioPlayerNode?
+    private var introSeq: Int = 0
     private var lastSfxTimestamp: [String: TimeInterval] = [:]
     private var manifest: AudioManifestJSON?
 
-    // Pre-synthesized PCM buffers for zero-latency procedural SFX
+    // Pre-synthesized PCM buffers for zero-latency procedural SFX & Splash Intro
     private var bufDeploy: AVAudioPCMBuffer?
     private var bufTrapPop: AVAudioPCMBuffer?
     private var bufEmpBlast: AVAudioPCMBuffer?
@@ -89,6 +112,8 @@ final class AudioEngine {
     private var bufTowerFire: AVAudioPCMBuffer?
     private var bufTowerHit: AVAudioPCMBuffer?
     private var bufCountdownTick: AVAudioPCMBuffer?
+    private var bufSplashFanfare: AVAudioPCMBuffer?
+    private var bufSplashBarkFallback: AVAudioPCMBuffer?
 
     private(set) var isMuted: Bool = false
 
@@ -104,6 +129,7 @@ final class AudioEngine {
         isMuted = muted
         ClientStorage.saveMuted(muted)
         if muted {
+            stopSplashIntro()
             bgmPlayer?.pause()
             for node in playerNodes {
                 node.stop()
@@ -128,6 +154,7 @@ final class AudioEngine {
     }
 
     func shutdown() {
+        stopSplashIntro()
         bgmPlayer?.stop()
         bgmPlayer = nil
         for sfx in activeSfxPlayers {
@@ -140,6 +167,114 @@ final class AudioEngine {
         if engine.isRunning {
             engine.stop()
         }
+    }
+
+    func ensureReady() {
+        if !isMuted {
+            ensureEngineRunning()
+        }
+    }
+
+    // MARK: - Splash Intro Ceremony Audio (1:1 Campus Fanfare + bark.mp3)
+
+    @discardableResult
+    func playSplashIntro(onBarkTrigger: (@MainActor () -> Void)? = nil) -> SplashIntroTiming {
+        stopSplashIntro()
+        stopBgm()
+        introSeq += 1
+        let seq = introSeq
+
+        let stage1CutMs = 2500
+        let totalDurationMs = 4900
+        let rawBarkDelay = Int((manifest?.intro?.bark?.delayMs ?? 3590.0).rounded())
+        let barkDelayMs = max(stage1CutMs + 260, min(totalDurationMs - 550, rawBarkDelay))
+
+        if !isMuted {
+            let jingleCfg = manifest?.intro?.jingle
+            let jinglePath = jingleCfg?.src ?? "audio/intro/jingle.mp3"
+            let jingleVol = min(1.0, max(0.0, jingleCfg?.volume ?? 1.0))
+            let jingleSemi = jingleCfg?.pitchSemitones ?? -4.0
+
+            if let url = assets.audioURL(relativePath: jinglePath),
+               let player = makeIntroPlayer(url: url, volume: jingleVol, pitchSemitones: jingleSemi) {
+                player.play()
+                activeIntroPlayers.append(player)
+            } else {
+                playIntroSynthBuffer(bufSplashFanfare, volume: min(1.0, 0.72 * jingleVol))
+            }
+        }
+
+        Task { @MainActor [weak self] in
+            try? await Task.sleep(nanoseconds: UInt64(barkDelayMs) * 1_000_000)
+            guard let self, self.introSeq == seq else { return }
+            onBarkTrigger?()
+            self.playIntroBark()
+        }
+
+        return SplashIntroTiming(
+            stage1CutMs: stage1CutMs,
+            barkDelayMs: barkDelayMs,
+            totalDurationMs: totalDurationMs
+        )
+    }
+
+    func stopSplashIntro() {
+        introSeq += 1
+        introSynthNode?.stop()
+        for p in activeIntroPlayers {
+            p.stop()
+        }
+        activeIntroPlayers.removeAll()
+    }
+
+    private func playIntroBark() {
+        guard !isMuted else { return }
+        let barkCfg = manifest?.intro?.bark
+        let barkPath = barkCfg?.src ?? "audio/intro/bark.mp3"
+        let barkVol = min(1.0, max(0.0, barkCfg?.volume ?? 1.0))
+        let barkSemi = barkCfg?.pitchSemitones ?? 0.0
+
+        if let url = assets.audioURL(relativePath: barkPath),
+           let player = makeIntroPlayer(url: url, volume: barkVol, pitchSemitones: barkSemi) {
+            player.play()
+            activeIntroPlayers.append(player)
+        } else {
+            playIntroSynthBuffer(bufSplashBarkFallback, volume: 0.75 * barkVol)
+        }
+    }
+
+    private func makeIntroPlayer(url: URL, volume: Float, pitchSemitones: Float) -> AVAudioPlayer? {
+        guard let player = try? AVAudioPlayer(contentsOf: url) else { return nil }
+        player.enableRate = true
+        let rate = Float(pow(2.0, Double(pitchSemitones) / 12.0))
+        player.rate = max(0.5, min(2.0, rate))
+        player.volume = volume
+        player.prepareToPlay()
+        return player
+    }
+
+    private func playIntroSynthBuffer(_ buffer: AVAudioPCMBuffer?, volume: Float) {
+        guard !isMuted, let buffer, let node = introSynthNode else { return }
+        if !engine.isRunning {
+            ensureEngineRunning()
+        }
+        guard engineReady, engine.isRunning else { return }
+        node.stop()
+        node.volume = volume
+        node.pan = 0.0
+        node.scheduleBuffer(buffer, at: nil, options: [], completionHandler: nil)
+        node.play()
+    }
+
+    @discardableResult
+    func fadeInBgm(_ track: BgmTrack, duration: TimeInterval = 0.85) -> Bool {
+        let ok = playBgm(track, restart: false)
+        if ok, !isMuted, let player = bgmPlayer {
+            let targetVol = player.volume
+            player.volume = 0.01
+            player.setVolume(targetVol, fadeDuration: max(0.05, duration))
+        }
+        return ok
     }
 
     // MARK: - BGM Playback (MP3 with graceful fallback)
@@ -347,6 +482,10 @@ final class AudioEngine {
             engine.connect(node, to: engine.mainMixerNode, format: format)
             playerNodes.append(node)
         }
+        let introNode = AVAudioPlayerNode()
+        engine.attach(introNode)
+        engine.connect(introNode, to: engine.mainMixerNode, format: format)
+        self.introSynthNode = introNode
         engine.mainMixerNode.outputVolume = 0.9
         ensureEngineRunning()
     }
@@ -533,6 +672,87 @@ final class AudioEngine {
             let env = exp(-t * 42.0) * min(1.0, t / 0.003)
             let ping = sin(2.0 * .pi * 1046.5 * t) * 0.7 + sin(2.0 * .pi * 1568.0 * t) * 0.3
             return Float(ping * env * 0.65)
+        }
+
+        // 1:1 Campus Chime + Marimba + D-major-9th Fanfare (matching client/audio.ts playSynthCampusFanfare)
+        let jingleSemi = Double(manifest?.intro?.jingle?.pitchSemitones ?? -4.0)
+        let fanfareRate = max(0.25, min(4.0, pow(2.0, jingleSemi / 12.0)))
+        let tScale = jingleSemi < 0 ? min(1.25, 1.0 / sqrt(fanfareRate)) : 1.0
+        bufSplashFanfare = synthesize(duration: 2.45) { t, _ in
+            var mix = 0.0
+            // Beat 1: Campus kick/snare thump
+            if t < 0.22 {
+                let fThump = 185.0 * fanfareRate * exp(-t * 5.2)
+                let env = exp(-t * 22.0) * min(1.0, t / 0.01)
+                mix += sin(2.0 * .pi * fThump * t) * env * 0.42
+            }
+            // Phase 1: 4-note ascending bell arpeggio (D5 -> F#5 -> A5 -> D6)
+            let chimeNotes: [Double] = [587.33, 739.99, 880.0, 1174.66]
+            let chimeTimes: [Double] = [0.02, 0.12, 0.22, 0.34]
+            for i in 0..<chimeNotes.count {
+                let dt = t - chimeTimes[i] * tScale
+                if dt >= 0 && dt < 0.48 {
+                    let f = chimeNotes[i] * fanfareRate
+                    let env = exp(-dt * 9.5) * min(1.0, dt / 0.008)
+                    let gain = (i == 3) ? 0.34 : 0.24
+                    let wave = sin(2.0 * .pi * f * dt) + 0.28 * sin(4.0 * .pi * f * dt)
+                    mix += wave * env * gain
+                }
+            }
+            // Phase 2: Playful marimba turnaround (B5 -> A5 -> F#5)
+            let bounceNotes: [Double] = [987.77, 880.0, 739.99]
+            let bounceTimes: [Double] = [0.50, 0.64, 0.78]
+            for i in 0..<bounceNotes.count {
+                let dt = t - bounceTimes[i] * tScale
+                if dt >= 0 && dt < 0.36 {
+                    let f = bounceNotes[i] * fanfareRate
+                    let env = exp(-dt * 12.0) * min(1.0, dt / 0.01)
+                    let wave = sin(2.0 * .pi * (f * 0.5) * dt) + 0.6 * sin(2.0 * .pi * f * dt)
+                    mix += wave * env * 0.22
+                }
+            }
+            // Phase 3: Triumphant resolving D-major-9th warm brass/chime chord
+            let chordStart = 0.98 * tScale
+            let dtChord = t - chordStart
+            if dtChord >= 0 && dtChord < 1.35 {
+                let padEnv = exp(-dtChord * 3.1) * min(1.0, dtChord / 0.06)
+                let bass = sin(2.0 * .pi * 146.83 * fanfareRate * dtChord)
+                    + 0.75 * sin(2.0 * .pi * 293.66 * fanfareRate * dtChord)
+                mix += bass * padEnv * 0.20
+
+                let chordFreqs: [Double] = [587.33, 739.99, 880.0, 1174.66, 1318.51]
+                let bellEnv = exp(-dtChord * 6.5) * min(1.0, dtChord / 0.012)
+                for fBase in chordFreqs {
+                    let f = fBase * fanfareRate
+                    let detune = sin(2.0 * .pi * f * 1.003 * dtChord) + sin(2.0 * .pi * f * 0.997 * dtChord)
+                    mix += detune * padEnv * 0.065 + sin(2.0 * .pi * f * dtChord) * bellEnv * 0.08
+                }
+            }
+            return Float(tanh(mix * 1.15) * 0.85)
+        }
+
+        // Fallback 3-bark canine burst (used only if public/audio/intro/bark.mp3 is unavailable)
+        bufSplashBarkFallback = synthesize(duration: 0.98) { t, _ in
+            let barks: [(offset: Double, peak: Double, end: Double, dur: Double, amp: Double)] = [
+                (0.00, 275.0, 112.0, 0.21, 0.95),
+                (0.27, 310.0, 128.0, 0.20, 0.88),
+                (0.57, 265.0, 98.0, 0.32, 1.00)
+            ]
+            var out = 0.0
+            for b in barks {
+                let dt = t - b.offset
+                if dt >= 0 && dt < b.dur {
+                    let p = dt / b.dur
+                    let f = b.peak + (b.end - b.peak) * p
+                    let env = sin(min(1.0, dt / 0.025) * .pi * 0.5) * exp(-p * 3.2)
+                    let harmonic = sin(2.0 * .pi * f * dt)
+                        + 0.55 * sin(4.0 * .pi * f * dt)
+                        + 0.32 * sin(6.0 * .pi * f * dt)
+                    let grit = Double.random(in: -0.22...0.22) * exp(-p * 5.0)
+                    out += tanh((harmonic * 0.65 + grit) * 1.8) * env * b.amp * 0.62
+                }
+            }
+            return Float(out)
         }
     }
 

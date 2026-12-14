@@ -23,6 +23,8 @@ enum class SfxId : size_t {
   Win,
   Lose,
   CountdownTick,
+  IntroFanfare,
+  IntroBark,
   Count
 };
 
@@ -47,6 +49,9 @@ class AudioEngine {
   // pan: -1.0 (far left) .. 0.0 (center) .. +1.0 (far right)
   void playSfx(SfxId id, float pan = 0.0f);
   void playSfxAtWorldX(SfxId id, float worldX);
+  void playSplashFanfare();
+  void playSplashBark();
+  void stopSplashIntro();
   void setBgm(BgmMode mode);
   void setMuted(bool muted);
   bool isMuted() const { return muted_.load(); }
@@ -54,6 +59,8 @@ class AudioEngine {
 
   bool isMediaFoundationReady() const { return mfReady_.load(); }
   int decodedMp3Count() const { return decodedMp3Count_.load(); }
+  bool hasDecodedIntroBark() const { return introBarkDecoded_.load(); }
+  bool isIntroAudioReady() const { return introAudioReady_.load(); }
 
  private:
   struct SfxVoice {
@@ -61,6 +68,7 @@ class AudioEngine {
     size_t cursor = 0;
     float gainL = 1.0f;
     float gainR = 1.0f;
+    bool isIntroVoice = false;
   };
 
   struct BgmTrack {
@@ -90,6 +98,8 @@ class AudioEngine {
   std::atomic<bool> muted_{false};
   std::atomic<bool> mfReady_{false};
   std::atomic<int> decodedMp3Count_{0};
+  std::atomic<bool> introBarkDecoded_{false};
+  std::atomic<bool> introAudioReady_{false};
   bool mfStarted_ = false;
 
   std::mutex assetMutex_;
