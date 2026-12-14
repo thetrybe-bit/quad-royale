@@ -96,6 +96,8 @@ final class AudioEngine {
     private var activeSfxPlayers: [AVAudioPlayer] = []
     private var activeIntroPlayers: [AVAudioPlayer] = []
     private var introSynthNode: AVAudioPlayerNode?
+    private var introFileNode: AVAudioPlayerNode?
+    private var introVarispeed: AVAudioUnitVarispeed?
     private var introSeq: Int = 0
     private var lastSfxTimestamp: [String: TimeInterval] = [:]
     private var manifest: AudioManifestJSON?
@@ -184,21 +186,57 @@ final class AudioEngine {
         introSeq += 1
         let seq = introSeq
 
-        let stage1CutMs = 2500
-        let totalDurationMs = 4900
-        let rawBarkDelay = Int((manifest?.intro?.bark?.delayMs ?? 3590.0).rounded())
-        let barkDelayMs = max(stage1CutMs + 260, min(totalDurationMs - 550, rawBarkDelay))
+        let jingleCfg = manifest?.intro?.jingle
+        let jinglePath = jingleCfg?.src ?? "audio/intro/jingle.mp3"
+        let jingleVol = min(1.0, max(0.0, jingleCfg?.volume ?? 1.0))
+        let jingleSemi = jingleCfg?.pitchSemitones ?? -4.0
+
+        let barkCfg = manifest?.intro?.bark
+        let barkPath = barkCfg?.src ?? "audio/intro/bark.mp3"
+        let rawBarkDelay = max(200, Int((barkCfg?.delayMs ?? 2150.0).rounded()))
+
+        let jingleRate = min(4.0, max(0.25, pow(2.0, Double(jingleSemi) / 12.0)))
+        let jingleUrl = assets.audioURL(relativePath: jinglePath)
+        let jingleFile = jingleUrl.flatMap { try? AVAudioFile(forReading: $0) }
+        let barkUrl = assets.audioURL(relativePath: barkPath)
+        let barkFile = barkUrl.flatMap { try? AVAudioFile(forReading: $0) }
+
+        let usedCustomJingle = (jingleFile != nil)
+        let stage1CutMs = usedCustomJingle
+            ? max(1200, Int(((1.79 / jingleRate) * 1000.0).rounded()))
+            : 2100
+
+        let jingleEndMs: Int
+        if let jf = jingleFile {
+            let rawSec = Double(jf.length) / max(1.0, jf.processingFormat.sampleRate)
+            jingleEndMs = max(1200, Int(((rawSec / jingleRate) * 1000.0).rounded()))
+        } else {
+            jingleEndMs = 2100
+        }
+        let barkDurMs: Int
+        if let bf = barkFile {
+            let rawSec = Double(bf.length) / max(1.0, bf.processingFormat.sampleRate)
+            barkDurMs = max(400, Int((rawSec * 1000.0).rounded()))
+        } else {
+            barkDurMs = 950
+        }
+        let barkEndMs = rawBarkDelay + barkDurMs
+        let totalDurationMs = max(
+            stage1CutMs + 1800,
+            Int((Double(max(jingleEndMs, barkEndMs)) - 180.0).rounded())
+        )
+        let barkDelayMs = max(200, min(totalDurationMs - 200, rawBarkDelay))
 
         if !isMuted {
-            let jingleCfg = manifest?.intro?.jingle
-            let jinglePath = jingleCfg?.src ?? "audio/intro/jingle.mp3"
-            let jingleVol = min(1.0, max(0.0, jingleCfg?.volume ?? 1.0))
-            let jingleSemi = jingleCfg?.pitchSemitones ?? -4.0
-
-            if let url = assets.audioURL(relativePath: jinglePath),
-               let player = makeIntroPlayer(url: url, volume: jingleVol, pitchSemitones: jingleSemi) {
-                player.play()
-                activeIntroPlayers.append(player)
+            if let url = jingleUrl {
+                if !playIntroFile(url: url, volume: jingleVol, pitchSemitones: jingleSemi) {
+                    if let player = makeIntroPlayer(url: url, volume: jingleVol, pitchSemitones: jingleSemi) {
+                        player.play()
+                        activeIntroPlayers.append(player)
+                    } else {
+                        playIntroSynthBuffer(bufSplashFanfare, volume: min(1.0, 0.72 * jingleVol))
+                    }
+                }
             } else {
                 playIntroSynthBuffer(bufSplashFanfare, volume: min(1.0, 0.72 * jingleVol))
             }
@@ -221,6 +259,7 @@ final class AudioEngine {
     func stopSplashIntro() {
         introSeq += 1
         introSynthNode?.stop()
+        introFileNode?.stop()
         for p in activeIntroPlayers {
             p.stop()
         }
@@ -486,8 +525,41 @@ final class AudioEngine {
         engine.attach(introNode)
         engine.connect(introNode, to: engine.mainMixerNode, format: format)
         self.introSynthNode = introNode
+
+        let fileNode = AVAudioPlayerNode()
+        let varispeed = AVAudioUnitVarispeed()
+        engine.attach(fileNode)
+        engine.attach(varispeed)
+        engine.connect(fileNode, to: varispeed, format: format)
+        engine.connect(varispeed, to: engine.mainMixerNode, format: nil)
+        self.introFileNode = fileNode
+        self.introVarispeed = varispeed
+
         engine.mainMixerNode.outputVolume = 0.9
         ensureEngineRunning()
+    }
+
+    @discardableResult
+    private func playIntroFile(url: URL, volume: Float, pitchSemitones: Float) -> Bool {
+        guard !isMuted else { return false }
+        if !engine.isRunning {
+            ensureEngineRunning()
+        }
+        guard engineReady,
+              engine.isRunning,
+              let fileNode = introFileNode,
+              let varispeed = introVarispeed,
+              let file = try? AVAudioFile(forReading: url) else {
+            return false
+        }
+        fileNode.stop()
+        engine.disconnectNodeOutput(fileNode)
+        engine.connect(fileNode, to: varispeed, format: file.processingFormat)
+        varispeed.rate = Float(max(0.25, min(4.0, pow(2.0, Double(pitchSemitones) / 12.0))))
+        fileNode.volume = min(1.0, max(0.0, volume))
+        fileNode.scheduleFile(file, at: nil, completionHandler: nil)
+        fileNode.play()
+        return true
     }
 
     private func ensureEngineRunning() {
