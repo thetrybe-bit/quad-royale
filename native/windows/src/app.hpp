@@ -24,9 +24,14 @@ struct LaunchOptions {
   std::filesystem::path assetsOverride;
   std::filesystem::path screenshotPath;
   bool smokeTest = false;
+  bool smokeLobbyView = false;
+  bool smokeDeckView = false;
+  bool smokeModeModal = false;
+  bool smokeSettingsModal = false;
   bool smokeBattleView = false;
   bool smokeReplayView = false;
   bool smokeResultView = false;
+  std::string trayThemeOverride;
   std::string splashStage;  // "logo" or "loading" for --smoke-test --screenshot
 };
 
@@ -67,6 +72,7 @@ class App {
   void onChar(wchar_t ch);
   void deploySelectedAt(float screenX, float screenY);
   void triggerAction(const HitRect& hit);
+  void triggerQuadAction(const quadui::QuadHitRect& hit);
 
   HWND hwnd_ = nullptr;
   uint32_t width_ = 500;

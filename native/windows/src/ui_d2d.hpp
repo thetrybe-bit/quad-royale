@@ -15,6 +15,7 @@
 #include <vector>
 
 #include "game_data.hpp"
+#include "quad_ui_engine.hpp"
 #include "renderer3d.hpp"
 #include "settings.hpp"
 
@@ -26,6 +27,7 @@ enum class ScreenMode {
   Waiting,
   Battle,
   Replay,
+  Sandbox,
   Result
 };
 
@@ -133,6 +135,8 @@ struct UiViewState {
   LobbyTab lobbyTab = LobbyTab::Battle;
   FocusField focusedField = FocusField::None;
   bool settingsModalOpen = false;
+  bool modeModalOpen = false;
+  bool gfxBlurOff = false;
 
   bool wsConnected = false;
   bool wsConnecting = false;
@@ -197,6 +201,7 @@ struct UiViewState {
   UiAction pressedAction = UiAction::None;
   int pressedIndex = -1;
   float pressAnim = 0.0f;
+  std::string quadPressedId;
 
   // Result state (with 3-crown sequential stamp & trophy delta!)
   std::string resultWinner;
@@ -268,6 +273,13 @@ class UiD2D {
   HitRect hitTest(float x, float y) const;
   bool isPointOverBattleHud(float x, float y, float width, float height) const;
 
+  const quadui::QuadUiEngine& quadEngine() const { return quadEngine_; }
+  bool isQuadEngineLoaded() const { return quadEngine_.isLoaded(); }
+  std::optional<quadui::QuadHitRect> hitTestQuad(float x, float y) const;
+  bool isPointOverQuadHud(float x, float y) const;
+  float quadScrollContentHeight(const std::string& key) const;
+  float quadScrollViewportHeight(const std::string& key) const;
+
  private:
   struct PendingArtItem {
     std::filesystem::path path;
@@ -322,6 +334,31 @@ class UiD2D {
   void drawReconnectBanner(const UiViewState& ui, float W);
   void drawToast(const UiViewState& ui, float W);
 
+  // QuadUI D2D renderer & state bridge (implemented in quad_ui_d2d.cpp)
+  IDWriteTextFormat* getOrCreateQuadTextFormat(float fontSize, bool bold, bool displayFont, DWRITE_TEXT_ALIGNMENT align);
+  void drawQuadTextString(const std::string& utf8, const D2D1_RECT_F& r, float fontSize,
+                          D2D1_COLOR_F col, D2D1_COLOR_F strokeCol, float strokeW,
+                          float shadowDy, DWRITE_TEXT_ALIGNMENT align, bool bold, bool shrinkToFit, bool wrap,
+                          bool allowDisplayFont = true);
+  void drawQuadIconByName(const std::string& iconName, float cx, float cy, float size, D2D1_COLOR_F col);
+  void drawQuadDiamondBg(const D2D1_RECT_F& r, const quadui::QuadTokens& tokens);
+  void drawQuadPanel(const quadui::QuadDrawOp& op, const quadui::QuadTokens& tokens, float timeSec);
+  void drawQuadBevelBtn(const quadui::QuadDrawOp& op, const quadui::QuadTokens& tokens, float timeSec);
+  void drawQuadLevelStar(const quadui::QuadDrawOp& op);
+  void drawQuadElixirDrop(const quadui::QuadDrawOp& op, const quadui::QuadTokens& tokens, float timeSec);
+  void drawQuadCrown(const quadui::QuadDrawOp& op, float timeSec);
+  void drawQuadSwallowRibbon(const quadui::QuadDrawOp& op);
+  void drawQuadVelvetCushion(const quadui::QuadDrawOp& op);
+  void drawQuadProgressBar(const quadui::QuadDrawOp& op, const quadui::QuadTokens& tokens, float timeSec);
+  void drawQuadArenaPedestal(const quadui::QuadDrawOp& op, float timeSec);
+  void drawQuadNavBar(const quadui::QuadDrawOp& op, const quadui::QuadTokens& tokens);
+  void drawQuadCardTile(const quadui::QuadDrawOp& op, const quadui::QuadTokens& tokens, float timeSec);
+  void drawQuadTextInput(const quadui::QuadDrawOp& op, float timeSec);
+  void drawQuadDrawOp(const quadui::QuadDrawOp& op, const quadui::QuadTokens& tokens, float timeSec);
+  void drawQuadDragGhost(const UiViewState& ui, float W, float H);
+  quadui::QuadUiState buildQuadUiState(const UiViewState& ui, const GameStateSnapshot* snap) const;
+  void renderQuadScreens(const UiViewState& ui, const GameStateSnapshot* snap, float W, float H);
+
   Microsoft::WRL::ComPtr<ID2D1Factory1> d2dFactory_;
   Microsoft::WRL::ComPtr<ID2D1Device> d2dDevice_;
   Microsoft::WRL::ComPtr<ID2D1DeviceContext> dc_;
@@ -358,6 +395,14 @@ class UiD2D {
   bool hasSplashArt_ = false;
   bool hasArenaBannerArt_ = false;
   std::vector<HitRect> hitRects_;
+
+  quadui::QuadUiEngine quadEngine_;
+  std::unordered_map<uint64_t, Microsoft::WRL::ComPtr<IDWriteTextFormat>> quadFmtCache_;
+  quadui::QuadLayoutResult lastQuadLayout_;
+  float quadScale_ = 1.0f;
+  float quadOffX_ = 0.0f;
+  float quadOffY_ = 0.0f;
+  std::filesystem::path assetsDir_;
 };
 
 }  // namespace qr

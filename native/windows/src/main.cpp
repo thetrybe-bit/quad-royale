@@ -40,12 +40,22 @@ qr::LaunchOptions parseArgs() {
       opts.screenshotPath = std::filesystem::path(argv[++i]);
     } else if (arg == L"--smoke-test") {
       opts.smokeTest = true;
-    } else if (arg == L"--battle-view") {
+    } else if (arg == L"--lobby") {
+      opts.smokeLobbyView = true;
+    } else if (arg == L"--deck-view") {
+      opts.smokeDeckView = true;
+    } else if (arg == L"--mode-modal") {
+      opts.smokeModeModal = true;
+    } else if (arg == L"--settings-modal") {
+      opts.smokeSettingsModal = true;
+    } else if (arg == L"--battle" || arg == L"--battle-view") {
       opts.smokeBattleView = true;
     } else if (arg == L"--replay-view") {
       opts.smokeReplayView = true;
-    } else if (arg == L"--result-view") {
+    } else if (arg == L"--result" || arg == L"--result-view") {
       opts.smokeResultView = true;
+    } else if (arg == L"--tray-theme" && i + 1 < argc) {
+      opts.trayThemeOverride = qr::wideToUtf8(argv[++i]);
     } else if (arg == L"--splash-stage" && i + 1 < argc) {
       opts.splashStage = qr::wideToUtf8(argv[++i]);
     }

@@ -5,9 +5,7 @@ import Foundation
 final class MainWindowController: NSWindowController,
     NSWindowDelegate,
     NetworkClientDelegate,
-    LobbyOverlayDelegate,
-    BattleHUDDelegate,
-    ReplayControlBarDelegate,
+    QuadUICGViewDelegate,
     ArenaSceneViewDelegate
 {
     @MainActor
@@ -25,37 +23,25 @@ final class MainWindowController: NSWindowController,
     private let audio: AudioEngine
     private let network: NetworkClient
 
-    // Views (layered bottom-to-top in root contentView)
+    // Core 3D & Overlay Views (layered bottom-to-top in root contentView)
     private let arenaView: ArenaSceneView
     private let hudOverlay: ArenaHUDOverlayView
     private let overtimeBorderView: OvertimeBorderView
-    private let battleTopBar: BattleTopBarView
-    private let battleBottomBar: BattleBottomBarView
-    private let rightCrownBadges: RightEdgeCrownBadgesView
-    private let replayControlBar: ReplayControlBarView
+    private let quadUiView: QuadUICGView
     private let flyingCrownOverlay: FlyingCrownOverlayView
-    private let towerCrownBanner: TowerCrownBannerView
-    private let royalCenterCallout: RoyalCenterCalloutView
-    private let finalCountdownView: FinalCountdownView
-    private let disconnectWifiView: DisconnectWifiView
-    private let vsBannerView: MatchStartVSBannerView
-    private let sandboxBar: SandboxPreviewBarView
-    private let eventBanner: FloatingBannerView
-    private let lobbyOverlay: LobbyOverlayView
-    private let graphicsModal: GraphicsSettingsModalView
-    private let waitingModal: WaitingModalView
-    private let resultModal: ResultModalView
     private let dragGhost: DragGhostCardView
     private let splashOverlay: SplashOverlayView
-    private let toastBanner: FloatingBannerView
+    private let toastBanner: FloatingBannerView // Only displayed during splash ceremony or fatal missing-bundle error
 
-    // Game & Interaction State
+    // Persisted & Lobby Settings
     private var deck: [CardId]
     private var infiniteElixirEnabled: Bool
     private var botDifficulty: BotDifficulty
     private var graphicsSettings: GraphicsQualitySettings
     private var trayTheme: BattleTrayTheme
     private var playerRecord: PlayerRecord
+
+    // Match / Mode State
     private var lastRequestedMode: String = "bot" // "bot", "quick", "room"
     private var currentMatchMode: MatchMode = .bot
     private var currentOpponentTitle: String = "AI 指挥官 · 普通"
@@ -80,6 +66,49 @@ final class MainWindowController: NSWindowController,
     private var isDraggingCard: Bool = false
     private var lastCountdownSecond: Int?
     private var lastCountdownPhase: MatchPhase?
+
+    // QuadUI Driven Screen & Transient States
+    private var quadBundleErrorMessage: String?
+    private var quadActiveTab: String = "battle"
+    private var quadModeModalOpen: Bool = false
+    private var quadSettingsModalOpen: Bool = false
+    private var quadResultModalOpen: Bool = false
+    private var quadWaitingCode: String = ""
+    private var quadWaitingSub: String = "正在校园对局池中寻找势均力敌的对手"
+    private var quadSelectedEncyCard: CardId = GameConstants.allCardIds.first ?? .wildDog
+    private var quadRoomCodeInput: String = ""
+    private var quadServerInput: String
+    private var quadFocusedInputKey: String?
+    private var quadCachedReplays: [ReplaySummary] = []
+
+    private var quadToastText: String = ""
+    private var quadToastExpiry: TimeInterval = 0
+    private var quadCenterTitle: String = ""
+    private var quadCenterColor: String = "#FFFFFF"
+    private var quadCenterSub: String = ""
+    private var quadCenterExpiry: TimeInterval = 0
+    private var quadMidfieldCrownCount: Int = 0
+    private var quadMidfieldCrownName: String = ""
+    private var quadMidfieldCrownExpiry: TimeInterval = 0
+
+    private var quadResultTitle: String = ""
+    private var quadResultTitleColor: String = "#FACC15"
+    private var quadResultSub: String = ""
+    private var quadResultEnemyName: String = ""
+    private var quadResultEnemySub: String = ""
+    private var quadResultMySub: String = ""
+    private var quadResultDeltaText: String = ""
+    private var quadResultEnemyCrowns: Int = 0
+    private var quadResultMyCrowns: Int = 0
+    private var quadOpponentDisconnectedRem: Double?
+
+    private var quadLastElixirFull: Bool = false
+    private var quadHandLastIds: [CardId?] = [nil, nil, nil, nil]
+    private var quadHandLastAffordable: [Bool] = [false, false, false, false]
+    private var quadHandCycleAnim: [Double] = [0, 0, 0, 0]
+    private var quadHandFlashAnim: [Double] = [0, 0, 0, 0]
+    private var quadHandDealAnim: [Double] = [0, 0, 0, 0]
+    private let encyclopediaAll14: [EncyclopediaEntry] = EncyclopediaEntry.buildAll14()
 
     // Audio Combat Tracking
     private struct TrackedTowerShot {
@@ -126,6 +155,7 @@ final class MainWindowController: NSWindowController,
         self.graphicsSettings = initialGraphics
         self.trayTheme = initialTrayTheme
         self.playerRecord = initialRecord
+        self.quadServerInput = config.serverAddress
         self.network = NetworkClient(
             serverAddress: config.serverAddress,
             sessionId: sessionId,
@@ -133,7 +163,7 @@ final class MainWindowController: NSWindowController,
         )
         self.showcaseSnapshot = GameConstants.makeLobbyShowcaseSnapshot()
 
-        // Default 9:16 Clash Royale portrait window (500x880), clamped proportionally for smaller MacBook displays
+        // Default 9:16 Clash Royale portrait window (500x880), clamped proportionally for smaller displays
         let defaultPortraitW: CGFloat = 500.0
         let defaultPortraitH: CGFloat = 880.0
         let minPortraitW: CGFloat = 420.0
@@ -152,39 +182,20 @@ final class MainWindowController: NSWindowController,
             }
         }
         let initialRect = NSRect(x: 0, y: 0, width: targetW, height: targetH)
+
         self.arenaView = ArenaSceneView(frame: initialRect, assets: assetRepo)
         self.hudOverlay = ArenaHUDOverlayView(frame: initialRect)
         self.overtimeBorderView = OvertimeBorderView(frame: initialRect)
-        self.battleTopBar = BattleTopBarView(frame: .zero)
-        self.battleBottomBar = BattleBottomBarView(assets: assetRepo)
-        self.rightCrownBadges = RightEdgeCrownBadgesView(frame: initialRect)
-        self.replayControlBar = ReplayControlBarView(frame: .zero)
+
+        let loadedBundle: QuadUiBundle
+        do {
+            loadedBundle = try QuadUiBundleLoader.load(assetsRoot: config.assetsRoot)
+        } catch {
+            self.quadBundleErrorMessage = "\(error)"
+            loadedBundle = Self.makeEmergencyEmptyBundle()
+        }
+        self.quadUiView = QuadUICGView(bundle: loadedBundle, assets: assetRepo, frame: initialRect)
         self.flyingCrownOverlay = FlyingCrownOverlayView(frame: initialRect)
-        self.towerCrownBanner = TowerCrownBannerView(frame: initialRect)
-        self.royalCenterCallout = RoyalCenterCalloutView(frame: initialRect)
-        self.finalCountdownView = FinalCountdownView(frame: initialRect)
-        self.disconnectWifiView = DisconnectWifiView(frame: initialRect)
-        self.vsBannerView = MatchStartVSBannerView(frame: initialRect)
-        self.sandboxBar = SandboxPreviewBarView(frame: .zero)
-        self.eventBanner = FloatingBannerView(bgHex: 0x0F172A, borderHex: 0x38BDF8, fontSize: 14.0)
-        self.lobbyOverlay = LobbyOverlayView(
-            assets: assetRepo,
-            initialServer: config.serverAddress,
-            initialDeck: initialDeck,
-            initialInfinite: initialInfinite,
-            initialDifficulty: initialDifficulty,
-            initialMuted: savedMuted,
-            initialGraphics: initialGraphics,
-            initialPlayerRecord: initialRecord
-        )
-        self.graphicsModal = GraphicsSettingsModalView(
-            initialSettings: initialGraphics,
-            initialServer: config.serverAddress,
-            initialInfinite: initialInfinite,
-            initialTrayTheme: initialTrayTheme
-        )
-        self.waitingModal = WaitingModalView(frame: .zero)
-        self.resultModal = ResultModalView(frame: .zero)
         self.dragGhost = DragGhostCardView(frame: .zero)
         self.splashOverlay = SplashOverlayView(frame: initialRect)
         self.toastBanner = FloatingBannerView(bgHex: 0x111827, borderHex: 0x60A5FA, fontSize: 13.0)
@@ -206,15 +217,16 @@ final class MainWindowController: NSWindowController,
         setupRootHierarchy(in: window)
         bindDelegates()
         applyGraphicsSettings(initialGraphics)
-        battleBottomBar.applyTrayTheme(initialTrayTheme)
+        syncQuadUI()
         installKeyboardShortcuts()
         startFrameLoop()
 
-        if config.assetsRoot == nil {
-            showToast("未找到 public/ 资产目录，已启用程序化 3D 模型与合成音效回退")
+        if let err = quadBundleErrorMessage {
+            toastBanner.show(text: "UI 描述包加载异常：\(err)", accentHex: 0xEF4444, autoHideAfter: 6.0)
+        } else if assetRepo.publicRoot == nil {
+            toastBanner.show(text: "未找到 public/ 资产目录，已自动启用程序化 3D 模型与合成音效回退", accentHex: 0xF59E0B, autoHideAfter: 4.5)
         }
 
-        // Start fullscreen 2-stage splash ceremony immediately while warming up 14 GLBs asynchronously
         startSplashSequence(isReplay: false)
         network.connect(to: config.serverAddress)
     }
@@ -224,31 +236,71 @@ final class MainWindowController: NSWindowController,
         fatalError("init(coder:) has not been implemented")
     }
 
+    private static func makeEmergencyEmptyBundle() -> QuadUiBundle {
+        QuadUiBundle(
+            version: QuadUIGen.bundleVersion,
+            designWidth: QuadUIGen.designWidth,
+            designHeight: QuadUIGen.designHeight,
+            tokens: QuadUiTokens(
+                diamondBg: QuadDiamondBgTokens(
+                    tileLight: QuadUIGen.diamondTileLight,
+                    tileDark: QuadUIGen.diamondTileDark,
+                    topGlow: QuadUIGen.diamondTopGlow,
+                    vignette: QuadUIGen.diamondVignette,
+                    tileSize: QuadUIGen.diamondTileSize
+                ),
+                buttons: [:],
+                trays: [:],
+                navBar: QuadNavBarTokens(
+                    top: QuadUIGen.navTop,
+                    bot: QuadUIGen.navBot,
+                    rim: QuadUIGen.navRim,
+                    seam: QuadUIGen.navSeam,
+                    activeTop: QuadUIGen.navActiveTop,
+                    activeBot: QuadUIGen.navActiveBot,
+                    arrow: QuadUIGen.navArrow,
+                    height: QuadUIGen.navHeight,
+                    activePop: QuadUIGen.navActivePop,
+                    activeRatio: QuadUIGen.navActiveRatio
+                ),
+                rarity: QuadUIGen.rarityColors,
+                elixir: QuadElixirTokens(
+                    fillTop: QuadUIGen.elixirFillTop,
+                    fillMid: QuadUIGen.elixirFillMid,
+                    fillBot: QuadUIGen.elixirFillBot,
+                    track: QuadUIGen.elixirTrack,
+                    goldRim: QuadUIGen.elixirGoldRim
+                )
+            ),
+            screens: [:]
+        )
+    }
+
     func shutdown() {
+        frameTimer?.invalidate()
+        frameTimer = nil
+        if let keyMonitor {
+            NSEvent.removeMonitor(keyMonitor)
+            self.keyMonitor = nil
+        }
         splashRunId += 1
         fightBannerSeq += 1
         matchEndSeq += 1
         inSplash = false
         activeSplashState = nil
-        frameTimer?.invalidate()
-        frameTimer = nil
-        if let monitor = keyMonitor {
-            NSEvent.removeMonitor(monitor)
-            keyMonitor = nil
-        }
-        network.disconnect()
         audio.shutdown()
+        network.disconnect()
     }
 
     func windowWillClose(_ notification: Notification) {
         shutdown()
     }
 
-    // MARK: - View Hierarchy & Layering (Toast strictly topmost above all modals)
+    // MARK: - View Hierarchy
 
     private func setupRootHierarchy(in window: NSWindow) {
-        let root = NSView(frame: window.contentRect(forFrameRect: window.frame))
-        root.wantsLayer = true
+        let root = NSView(frame: window.contentView?.bounds ?? .zero)
+        root.autoresizingMask = [.width, .height]
         window.contentView = root
 
         func pinFill(_ subview: NSView) {
@@ -262,86 +314,21 @@ final class MainWindowController: NSWindowController,
             ])
         }
 
-        // 1 & 2: 3D Metal Scene + Projected 2D HUD Overlay
+        // 1: 3D Metal/SceneKit Arena
         pinFill(arenaView)
+        // 2: 2D Projected Entity HP / Cast Rings / Deploy Floats
         pinFill(hudOverlay)
-
-        // 3: Overtime Golden Pulsing Border
+        // 3: Overtime Pulsing Golden Rim
         pinFill(overtimeBorderView)
-
-        // 4, 5, 6: Battle Top, Battle Bottom, and 3D Replay Control Bars
-        battleTopBar.translatesAutoresizingMaskIntoConstraints = false
-        battleTopBar.isHidden = true
-        root.addSubview(battleTopBar)
-
-        battleBottomBar.translatesAutoresizingMaskIntoConstraints = false
-        battleBottomBar.isHidden = true
-        root.addSubview(battleBottomBar)
-
-        replayControlBar.translatesAutoresizingMaskIntoConstraints = false
-        replayControlBar.isHidden = true
-        root.addSubview(replayControlBar)
-
-        NSLayoutConstraint.activate([
-            battleTopBar.topAnchor.constraint(equalTo: root.topAnchor),
-            battleTopBar.leadingAnchor.constraint(equalTo: root.leadingAnchor),
-            battleTopBar.trailingAnchor.constraint(equalTo: root.trailingAnchor),
-            battleTopBar.heightAnchor.constraint(equalToConstant: 102),
-
-            battleBottomBar.bottomAnchor.constraint(equalTo: root.bottomAnchor),
-            battleBottomBar.leadingAnchor.constraint(equalTo: root.leadingAnchor),
-            battleBottomBar.trailingAnchor.constraint(equalTo: root.trailingAnchor),
-            battleBottomBar.heightAnchor.constraint(equalToConstant: 162),
-
-            replayControlBar.bottomAnchor.constraint(equalTo: root.bottomAnchor),
-            replayControlBar.leadingAnchor.constraint(equalTo: root.leadingAnchor),
-            replayControlBar.trailingAnchor.constraint(equalTo: root.trailingAnchor),
-            replayControlBar.heightAnchor.constraint(equalToConstant: 98)
-        ])
-
-        // 7, 8, 9: Right River Crowns, Flying Crowns, Mid-Arena 3-Crown Strip, VS Banner (below Center Callouts), Borderless Center Callouts, 10..1 Countdown, Wi-Fi
-        pinFill(rightCrownBadges)
+        // 4: Pure CoreGraphics/CoreText QuadUI Vector Renderer (all 12 UI screens)
+        pinFill(quadUiView)
+        // 5: Flying Crown Trajectory Overlay
         pinFill(flyingCrownOverlay)
-        pinFill(towerCrownBanner)
-        pinFill(vsBannerView)
-        pinFill(royalCenterCallout)
-        pinFill(finalCountdownView)
-        pinFill(disconnectWifiView)
-
-        // 10: Sandbox 3D Orbit Preview Bar
-        sandboxBar.translatesAutoresizingMaskIntoConstraints = false
-        root.addSubview(sandboxBar)
-        NSLayoutConstraint.activate([
-            sandboxBar.topAnchor.constraint(equalTo: root.topAnchor, constant: 10),
-            sandboxBar.centerXAnchor.constraint(equalTo: root.centerXAnchor),
-            sandboxBar.leadingAnchor.constraint(greaterThanOrEqualTo: root.leadingAnchor, constant: 10),
-            sandboxBar.trailingAnchor.constraint(lessThanOrEqualTo: root.trailingAnchor, constant: -10)
-        ])
-
-        // 11: Event Banner
-        eventBanner.translatesAutoresizingMaskIntoConstraints = false
-        root.addSubview(eventBanner)
-
-        NSLayoutConstraint.activate([
-            eventBanner.topAnchor.constraint(equalTo: root.topAnchor, constant: 60),
-            eventBanner.centerXAnchor.constraint(equalTo: root.centerXAnchor),
-            eventBanner.leadingAnchor.constraint(greaterThanOrEqualTo: root.leadingAnchor, constant: 12),
-            eventBanner.trailingAnchor.constraint(lessThanOrEqualTo: root.trailingAnchor, constant: -12)
-        ])
-
-        // 12, 13, 14, 15: Lobby, Graphics Modal, Waiting Modal, Result Modal
-        pinFill(lobbyOverlay)
-        pinFill(graphicsModal)
-        pinFill(waitingModal)
-        pinFill(resultModal)
-
-        // 16: Drag Ghost Card
+        // 6: Drag Ghost Card
         root.addSubview(dragGhost)
-
-        // 17: Fullscreen 2-Stage Opening Splash Overlay (above all lobby/HUD/modals; zero skip)
+        // 7: Fullscreen 2-Stage Opening Splash Ceremony (above all UI, zero skip)
         pinFill(splashOverlay)
-
-        // 18: Topmost Toast (always above Splash, Lobby, Waiting, Result & Battle HUD)
+        // 8: Pre-splash / Emergency Fallback Toast Banner
         toastBanner.translatesAutoresizingMaskIntoConstraints = false
         root.addSubview(toastBanner)
         NSLayoutConstraint.activate([
@@ -354,11 +341,9 @@ final class MainWindowController: NSWindowController,
 
     private func bindDelegates() {
         network.delegate = self
-        lobbyOverlay.delegate = self
-        battleTopBar.delegate = self
-        battleBottomBar.delegate = self
-        replayControlBar.delegate = self
+        quadUiView.delegate = self
         arenaView.interactionDelegate = self
+
         arenaView.onTowerDestroyed = { [weak self] towerId, towerOwner, role, screenPt in
             guard let self, (self.inActiveMatch || self.inReplayMode) else { return }
             self.audio.playTowerCollapse(isKing: role == .king)
@@ -366,88 +351,21 @@ final class MainWindowController: NSWindowController,
             let startPt = screenPt
                 ?? self.arenaView.getTowerScreenPos(towerId: towerId)
                 ?? CGPoint(x: self.flyingCrownOverlay.bounds.midX, y: self.flyingCrownOverlay.bounds.midY)
-            let endPt = self.rightCrownBadges.crownAnchorInView(self.flyingCrownOverlay, isMine: scorerIsMine)
-            self.flyingCrownOverlay.launch(from: startPt, to: endPt, isMine: scorerIsMine) { [weak self] in
-                self?.rightCrownBadges.popCrownScore(isMine: scorerIsMine)
-            }
-            // Mid-arena 3-Crown Progress Strip in the scorer's half (cr_gameplay_3crown.mp4 00:56 & 01:12)
+            let endPt = self.quadUiView.rightCrownAnchorInSuperview(isMyCrown: scorerIsMine)
+            self.flyingCrownOverlay.launch(from: startPt, to: endPt, isMine: scorerIsMine) {}
+
             let scorerSide = scorerIsMine ? self.currentMySide : (self.currentMySide == 0 ? 1 : 0)
             let snapCrowns = (self.snapshot.flatMap { scorerSide < $0.crowns.count ? $0.crowns[scorerSide] : nil }) ?? 1
             let earned = (role == .king) ? 3 : max(1, min(3, snapCrowns))
-            let scorerName = scorerIsMine ? "我方 · 校园指挥官" : self.currentOpponentTitle
-            self.towerCrownBanner.show(scorerName: scorerName, earnedCount: earned, isMine: scorerIsMine)
+            self.quadMidfieldCrownCount = earned
+            self.quadMidfieldCrownName = scorerIsMine ? "我方 · 校园指挥官" : self.currentOpponentTitle
+            self.quadMidfieldCrownExpiry = ProcessInfo.processInfo.systemUptime + 2.4
+            self.syncQuadUI()
         }
+
         arenaView.onKingTowerWokeUp = { [weak self] _, _ in
             guard let self, (self.inActiveMatch || self.inReplayMode) else { return }
             self.audio.playKingWake()
-        }
-
-        battleBottomBar.onCardCycled = { [weak self] in
-            guard let self, self.inActiveMatch else { return }
-            self.audio.playCardCycle()
-        }
-        battleBottomBar.onCardBecameReady = { [weak self] in
-            guard let self, self.inActiveMatch else { return }
-            self.audio.playCardReady()
-        }
-        battleBottomBar.onElixirBecameFull = { [weak self] in
-            guard let self, self.inActiveMatch else { return }
-            self.audio.playElixirFull()
-        }
-
-        graphicsModal.onSettingsChanged = { [weak self] nextSettings in
-            guard let self else { return }
-            self.graphicsSettings = nextSettings
-            self.applyGraphicsSettings(nextSettings)
-            self.showToast("画质已切换：\(nextSettings.preset.displayName)")
-        }
-        graphicsModal.onTrayThemeChanged = { [weak self] nextTheme in
-            guard let self else { return }
-            self.trayTheme = nextTheme
-            self.battleBottomBar.applyTrayTheme(nextTheme)
-            self.showToast("底栏托盘已切换：\(nextTheme.displayName)")
-        }
-        graphicsModal.onReconnectServer = { [weak self] addr in
-            self?.lobbyDidRequestReconnect(serverAddress: addr)
-        }
-        graphicsModal.onToggleInfiniteElixir = { [weak self] in
-            guard let self else { return }
-            if self.inActiveMatch && self.currentMatchMode == .bot {
-                self.battleHudDidToggleInfiniteElixir()
-            } else {
-                self.lobbyDidToggleInfiniteElixir()
-            }
-        }
-        graphicsModal.onEnterSandboxPreview = { [weak self] in
-            self?.lobbyDidToggleSandboxPreview()
-        }
-
-        waitingModal.onCancel = { [weak self] in
-            guard let self else { return }
-            _ = self.network.send(.cancelMatch)
-            self.inWaitingModal = false
-            self.waitingModal.isHidden = true
-            self.lobbyOverlay.isHidden = false
-        }
-        waitingModal.onCopyCode = { [weak self] code in
-            self?.showToast("已复制好友房号：\(code)")
-        }
-
-        resultModal.onPlayAgain = { [weak self] in
-            self?.handlePlayAgain()
-        }
-        resultModal.onReturnLobby = { [weak self] in
-            self?.returnToLobby(sendLeave: true)
-        }
-        resultModal.onCrownStamp = { [weak self] idx in
-            self?.audio.playCrownStamp(index: idx)
-        }
-
-        sandboxBar.onResetCamera = { [weak self] in
-            self?.arenaView.setPreviewOrbit(true)
-        }
-        sandboxBar.onExit = { [weak self] in
-            self?.setSandboxPreview(false)
         }
     }
 
@@ -456,18 +374,26 @@ final class MainWindowController: NSWindowController,
             guard let self, let win = self.window, win.isKeyWindow else {
                 return event
             }
-            // Do not hijack typing inside server address or room code fields
             if win.firstResponder is NSTextView {
                 return event
             }
-            // Splash ceremony cannot be skipped via keyboard
             if self.inSplash {
                 return nil
             }
 
             if event.keyCode == 53 { // Escape
-                if !self.graphicsModal.isHidden {
-                    self.graphicsModal.dismiss()
+                if self.quadSettingsModalOpen {
+                    self.quadSettingsModalOpen = false
+                    self.quadFocusedInputKey = nil
+                    self.quadUiView.blurTextInput()
+                    self.syncQuadUI()
+                    return nil
+                }
+                if self.quadModeModalOpen {
+                    self.quadModeModalOpen = false
+                    self.quadFocusedInputKey = nil
+                    self.quadUiView.blurTextInput()
+                    self.syncQuadUI()
                     return nil
                 }
                 if self.inReplayMode {
@@ -486,7 +412,7 @@ final class MainWindowController: NSWindowController,
             }
 
             if event.keyCode == 49 && self.inReplayMode { // Space toggles replay pause
-                self.replayBarDidTogglePause()
+                self.replayTogglePause()
                 return nil
             }
 
@@ -495,7 +421,7 @@ final class MainWindowController: NSWindowController,
                     self.toggleMuteAll()
                     return nil
                 }
-                if self.inActiveMatch && !self.inReplayMode && self.resultModal.isHidden {
+                if self.inActiveMatch && !self.inReplayMode && !self.quadResultModalOpen {
                     switch chars {
                     case "1": self.toggleSlotSelection(0); return nil
                     case "2": self.toggleSlotSelection(1); return nil
@@ -526,14 +452,54 @@ final class MainWindowController: NSWindowController,
         let dt = min(0.05, max(0.001, now - lastFrameUptime))
         lastFrameUptime = now
 
-        // Pause 3D showcase rendering while fullscreen splash covers the window
         if inSplash {
             return
         }
 
-        let liveOrReplay = inActiveMatch || inReplayMode
+        // Expire transient QuadUI banners & hand animations cleanly at 60Hz
+        var uiNeedsSync = false
+        if !quadToastText.isEmpty && now >= quadToastExpiry {
+            quadToastText = ""
+            uiNeedsSync = true
+        }
+        if !quadCenterTitle.isEmpty && now >= quadCenterExpiry {
+            quadCenterTitle = ""
+            quadCenterSub = ""
+            uiNeedsSync = true
+        }
+        if quadMidfieldCrownCount > 0 && now >= quadMidfieldCrownExpiry {
+            quadMidfieldCrownCount = 0
+            uiNeedsSync = true
+        }
+        if let disc = quadOpponentDisconnectedRem {
+            let nextDisc = disc - dt
+            quadOpponentDisconnectedRem = nextDisc > 0 ? nextDisc : nil
+            if Int(ceil(disc)) != Int(ceil(max(0, nextDisc))) {
+                uiNeedsSync = true
+            }
+        }
 
-        // Throttle background rendering gently while lobby overlay covers screen
+        for idx in 0..<4 {
+            if quadHandCycleAnim[idx] > 0 {
+                quadHandCycleAnim[idx] = max(0, quadHandCycleAnim[idx] - dt * 4.2)
+                uiNeedsSync = true
+            }
+            if quadHandFlashAnim[idx] > 0 {
+                quadHandFlashAnim[idx] = max(0, quadHandFlashAnim[idx] - dt * 3.5)
+                uiNeedsSync = true
+            }
+            if quadHandDealAnim[idx] > 0 {
+                quadHandDealAnim[idx] = max(0, quadHandDealAnim[idx] - dt * 2.5)
+                uiNeedsSync = true
+            }
+        }
+
+        if uiNeedsSync {
+            quadUiView.updateStateOnly(buildQuadUiState())
+        }
+        quadUiView.tick(now: now)
+
+        let liveOrReplay = inActiveMatch || inReplayMode
         if !liveOrReplay && !inSandboxPreview {
             idleThrottleCounter += 1
             if idleThrottleCounter % 3 != 0 {
@@ -562,31 +528,23 @@ final class MainWindowController: NSWindowController,
     // MARK: - NetworkClientDelegate
 
     func networkClient(_ client: NetworkClient, didChangeConnection connected: Bool, reconnecting: Bool) {
-        lobbyOverlay.setConnectionState(connected: connected, reconnecting: reconnecting)
-
         if connected {
-            disconnectWifiView.hide()
             refreshReplays(showLoading: false)
         } else {
-            if inActiveMatch {
-                disconnectWifiView.show(attempt: client.reconnectAttempt)
-            }
             if inReplayMode {
                 exitReplayToLobby(sendStop: false)
                 showToast("网络连接断开，已退出战报回放")
             }
             if inWaitingModal {
                 inWaitingModal = false
-                waitingModal.isHidden = true
-                lobbyOverlay.isHidden = false
                 showToast("网络连接断开，已退出等待")
             }
         }
+        syncQuadUI()
     }
 
     func networkClient(_ client: NetworkClient, didUpdateServerInfo info: ServerInfoResponse?) {
-        lobbyOverlay.updateServerInfo(info)
-        graphicsModal.updateServerInfo(info)
+        syncQuadUI()
     }
 
     func networkClient(_ client: NetworkClient, didEncounterError text: String) {
@@ -602,80 +560,73 @@ final class MainWindowController: NSWindowController,
                 returnToLobby(sendLeave: false)
             } else if !resumed && inWaitingModal {
                 inWaitingModal = false
-                waitingModal.isHidden = true
-                lobbyOverlay.isHidden = false
                 showToast("连接已刷新，请重新发起匹配")
+                syncQuadUI()
             }
 
         case .opponentStatus(let connected, let graceSeconds):
             if !connected {
-                let sec = Int((graceSeconds ?? 18.0).rounded())
-                royalCenterCallout.showHeadline(
-                    title: "对手网络波动",
-                    subtitle: "等待重连（\(sec)秒）",
-                    colorHex: 0xF59E0B,
-                    duration: 3.2
-                )
+                let sec = max(1, graceSeconds ?? 18.0)
+                quadOpponentDisconnectedRem = sec
+                showCenterBanner(title: "对手网络波动", subtitle: "等待重连（\(Int(sec.rounded()))秒）", colorHex: "#F59E0B", duration: 3.0)
             } else {
+                quadOpponentDisconnectedRem = nil
                 showToast("对手已重新连接")
+                syncQuadUI()
             }
 
         case .roomCreated(let roomCode):
-            waitingModal.updateRoomCode(roomCode)
+            quadWaitingCode = roomCode
+            syncQuadUI()
 
         case .matchWaiting(let mode, let roomCode):
             matchEndSeq += 1
             inWaitingModal = true
+            quadModeModalOpen = false
+            quadResultModalOpen = false
             setSandboxPreview(false)
-            lobbyOverlay.isHidden = true
-            resultModal.hideAndReset()
-            vsBannerView.hideImmediately()
-            royalCenterCallout.hideImmediately()
-            let hint = network.latestServerInfo?.lanUrls?.first ?? network.serverAddress
-            waitingModal.show(mode: mode, roomCode: roomCode, serverHint: hint)
+            quadWaitingCode = roomCode ?? ""
+            if mode == .room {
+                quadWaitingSub = "将 4 位房间码分享给校园好友加入"
+            } else {
+                let hint = network.latestServerInfo?.lanUrls?.first
+                quadWaitingSub = hint.map { "联机地址：\($0)" } ?? "正在校园对局池中寻找势均力敌的对手"
+            }
+            syncQuadUI()
 
         case .matchStarted(let mySide, let mode, _, let resumed):
             if inSplash {
                 finishSplashImmediately(stopAudio: true)
             }
             inWaitingModal = false
+            quadModeModalOpen = false
+            quadSettingsModalOpen = false
+            quadResultModalOpen = false
             inReplayMode = false
             currentReplayState = nil
             activeReplayId = nil
-            replayControlBar.isHidden = true
             inActiveMatch = true
             currentMatchMode = mode
             currentMySide = mySide
-            // Always clear previous authoritative snapshot so stale deltas can never apply across matches or reconnects
             snapshot = nil
+            quadOpponentDisconnectedRem = nil
+            quadMidfieldCrownCount = 0
             setSandboxPreview(false)
             cancelCardInteraction()
 
             arenaView.resetMatchState()
             arenaView.setMySide(mySide)
-
-            lobbyOverlay.isHidden = true
-            graphicsModal.dismiss()
-            waitingModal.isHidden = true
-            resultModal.hideAndReset()
-            vsBannerView.hideImmediately()
-            royalCenterCallout.hideImmediately()
-            towerCrownBanner.hideImmediately()
             fightBannerSeq += 1
             matchEndSeq += 1
-            disconnectWifiView.hide()
             overtimeBorderView.setActive(false)
-            finalCountdownView.reset()
             flyingCrownOverlay.clearAll()
-            battleBottomBar.resetState()
-            battleBottomBar.applyTrayTheme(trayTheme)
-            rightCrownBadges.resetCounts()
-            rightCrownBadges.isHidden = false
             lastCountdownSecond = nil
             lastCountdownPhase = nil
-            battleTopBar.isHidden = false
-            battleBottomBar.isHidden = false
-            battleTopBar.setMatchMode(mode)
+            quadHandLastIds = [nil, nil, nil, nil]
+            quadHandLastAffordable = [false, false, false, false]
+            quadHandCycleAnim = [0, 0, 0, 0]
+            quadHandFlashAnim = [0, 0, 0, 0]
+            quadLastElixirFull = false
 
             let opponentTitle: String
             if mode == .bot {
@@ -686,17 +637,13 @@ final class MainWindowController: NSWindowController,
                 opponentTitle = "对手 · 联机匹配"
             }
             currentOpponentTitle = opponentTitle
-            battleTopBar.setOpponentName(
-                opponentTitle,
-                subtitle: (mode == .bot && infiniteElixirEnabled) ? "无限圣水 ∞" : "摩登都市校园"
-            )
-
             resetCombatAudioState()
 
             if resumed == true {
                 awaitingResumedSync = true
                 showToast("已恢复对局连接")
                 audio.playBgm(.battle, restart: false)
+                syncQuadUI()
             } else {
                 awaitingResumedSync = false
                 announcedDouble = false
@@ -704,23 +651,23 @@ final class MainWindowController: NSWindowController,
                 announcedEndingSoonRegular = false
                 announcedEndingSoonOvertime = false
                 announcedOvertime = false
-                battleBottomBar.armInitialDealIn()
+                quadHandDealAnim = [0.24, 0.36, 0.48, 0.60]
                 arenaView.triggerMatchStartSwoop()
                 audio.playMatchStartHorn()
-                let vsSubtitle = (mode == .bot && infiniteElixirEnabled)
+
+                let sub = (mode == .bot && infiniteElixirEnabled)
                     ? "一阶 · 摩登都市校园 · 无限圣水 ∞"
                     : "一阶竞技场 · 摩登都市校园"
-                vsBannerView.show(
-                    opponentTitle: opponentTitle,
-                    playerTrophies: playerRecord.trophies,
-                    subtitle: vsSubtitle
-                )
-                // Stage 3: Pop borderless "开战!" (FIGHT!) right as Stage 2 VS ribbons fade (~0.84s, cr_live_match1.mp4 00:15)
+                showCenterBanner(title: "1 阶竞技场", subtitle: sub, colorHex: "#FFE24D", duration: 0.44)
+
                 let fSeq = fightBannerSeq
                 Task { @MainActor [weak self] in
-                    try? await Task.sleep(nanoseconds: 840_000_000)
+                    try? await Task.sleep(nanoseconds: 420_000_000)
                     guard let self, self.fightBannerSeq == fSeq, self.inActiveMatch else { return }
-                    self.royalCenterCallout.showFight()
+                    self.showCenterBanner(title: "VS \(opponentTitle)", subtitle: "1v1 校园竞技", colorHex: "#FFFFFF", duration: 0.46)
+                    try? await Task.sleep(nanoseconds: 440_000_000)
+                    guard self.fightBannerSeq == fSeq, self.inActiveMatch else { return }
+                    self.showCenterBanner(title: "开战!", subtitle: "", colorHex: "#4ADE80", duration: 0.65)
                 }
                 audio.playBgm(.battle, restart: true)
             }
@@ -732,10 +679,10 @@ final class MainWindowController: NSWindowController,
 
         case .stateDelta(let delta):
             guard (inActiveMatch || inReplayMode), let prev = snapshot, delta.baseTick == prev.tick else {
-                return // Out-of-sync baseTick or inactive match: wait safely for next server keyframe
+                return
             }
-            let updated = SnapshotCodec.applyStateDelta(prev: prev, delta: delta)
-            applyAuthoritativeSnapshot(updated)
+            let merged = SnapshotCodec.applyStateDelta(prev: prev, delta: delta)
+            applyAuthoritativeSnapshot(merged)
 
         case .replayState(let state):
             handleReplayState(state)
@@ -747,13 +694,14 @@ final class MainWindowController: NSWindowController,
             inActiveMatch = false
             cancelCardInteraction()
             overtimeBorderView.setActive(false)
-            finalCountdownView.reset()
-            disconnectWifiView.hide()
+            quadOpponentDisconnectedRem = nil
             lastCountdownSecond = nil
             lastCountdownPhase = nil
 
             let mySide = snapshot?.mySide ?? currentMySide
+            let enemySide = (mySide == 0) ? 1 : 0
             let myCrowns = mySide < crowns.count ? crowns[mySide] : 0
+            let enemyCrowns = enemySide < crowns.count ? crowns[enemySide] : 0
             let isDraw: Bool
             let didWin: Bool
             switch winner {
@@ -768,44 +716,47 @@ final class MainWindowController: NSWindowController,
             playerRecord.recordMatch(won: didWin, draw: isDraw, myCrowns: myCrowns)
             let trophyDelta = playerRecord.trophies - prevTrophies
             ClientStorage.savePlayerRecord(playerRecord)
-            lobbyOverlay.updatePlayerRecord(playerRecord)
 
-            vsBannerView.hideImmediately()
-            towerCrownBanner.hideImmediately()
-            graphicsModal.dismiss()
-            rightCrownBadges.isHidden = true
-            battleTopBar.isHidden = true
-            battleBottomBar.isHidden = true
+            quadSettingsModalOpen = false
+            quadModeModalOpen = false
             fightBannerSeq += 1
             matchEndSeq += 1
             let endSeq = matchEndSeq
             let opponentNameSnapshot = currentOpponentTitle
             snapshot = nil
 
-            // Authentic 0.65s "比赛结束!" (MATCH OVER!) transition before opening dual-ribbon ResultModalView (cr_live_match1.mp4 03:01)
-            royalCenterCallout.showMatchOver()
-            if didWin {
-                audio.playEnd(win: true)
-            } else {
-                audio.playEnd(win: false)
-            }
+            quadResultTitle = isDraw ? "平局" : (didWin ? "胜利!" : "惜败")
+            quadResultTitleColor = isDraw ? "#93C5FD" : (didWin ? "#FFE24D" : "#FB7185")
+            quadResultSub = reason.isEmpty ? "对局已结算" : reason
+            quadResultEnemyName = opponentNameSnapshot
+            quadResultEnemySub = "\(enemyCrowns) 皇冠"
+            quadResultMySub = "\(myCrowns) 皇冠"
+            quadResultDeltaText = trophyDelta >= 0 ? "+\(trophyDelta)" : "\(trophyDelta)"
+            quadResultEnemyCrowns = enemyCrowns
+            quadResultMyCrowns = myCrowns
+
+            showCenterBanner(title: "比赛结束!", subtitle: "", colorHex: "#FACC15", duration: 0.72)
+            audio.playEnd(win: didWin)
+
             Task { @MainActor [weak self] in
                 try? await Task.sleep(nanoseconds: 650_000_000)
                 guard let self,
                       self.matchEndSeq == endSeq,
                       !self.inActiveMatch,
                       !self.inWaitingModal,
-                      !self.inReplayMode,
-                      self.lobbyOverlay.isHidden else { return }
-                self.royalCenterCallout.hideImmediately()
-                self.resultModal.show(
-                    winner: winner,
-                    mySide: mySide,
-                    crowns: crowns,
-                    reason: reason,
-                    trophyDelta: trophyDelta,
-                    opponentName: opponentNameSnapshot
-                )
+                      !self.inReplayMode else { return }
+                self.quadCenterTitle = ""
+                self.quadCenterSub = ""
+                self.quadResultModalOpen = true
+                self.syncQuadUI()
+
+                for idx in 0..<max(0, min(3, myCrowns)) {
+                    self.audio.playCrownStamp(index: idx)
+                    if idx < 2 {
+                        try? await Task.sleep(nanoseconds: 140_000_000)
+                    }
+                    guard self.matchEndSeq == endSeq, self.quadResultModalOpen else { return }
+                }
             }
 
         case .error(let msg):
@@ -831,185 +782,344 @@ final class MainWindowController: NSWindowController,
         updateBattleHUD(snap: snap)
     }
 
-    // MARK: - LobbyOverlayDelegate
+    // MARK: - QuadUICGViewDelegate
 
-    func lobbyDidRequestReconnect(serverAddress: String) {
-        network.connect(to: serverAddress)
-        showToast("正在连接 \(serverAddress)…")
-    }
+    func quadUIView(_ view: QuadUICGView, didTriggerAction action: QuadActionId, param: String?, index: Int?) {
+        switch action {
+        case .none:
+            break
 
-    func lobbyDidRequestStartBot() {
-        guard ensureDeckValid(), ensureConnected() else { return }
-        lastRequestedMode = "bot"
-        _ = network.send(.startBot(deck: deck, infiniteElixir: infiniteElixirEnabled, difficulty: botDifficulty))
-    }
+        case .switchTab:
+            let nextTab = param ?? "battle"
+            quadActiveTab = nextTab
+            quadFocusedInputKey = nil
+            quadUiView.blurTextInput()
+            if nextTab == "replays" {
+                refreshReplays(showLoading: false)
+            }
+            syncQuadUI()
 
-    func lobbyDidRequestQuickMatch() {
-        guard ensureDeckValid(), ensureConnected() else { return }
-        lastRequestedMode = "quick"
-        _ = network.send(.quickMatch(deck: deck))
-    }
+        case .openModeModal:
+            quadModeModalOpen = true
+            syncQuadUI()
 
-    func lobbyDidRequestCreateRoom() {
-        guard ensureDeckValid(), ensureConnected() else { return }
-        lastRequestedMode = "room"
-        _ = network.send(.createRoom(deck: deck))
-    }
+        case .closeModeModal:
+            quadModeModalOpen = false
+            quadFocusedInputKey = nil
+            quadUiView.blurTextInput()
+            syncQuadUI()
 
-    func lobbyDidRequestJoinRoom(code: String) {
-        guard ensureDeckValid(), ensureConnected() else { return }
-        lastRequestedMode = "room"
-        _ = network.send(.joinRoom(roomCode: code, deck: deck))
-    }
+        case .startBot:
+            quadModeModalOpen = false
+            startBotMatch()
 
-    func lobbyDidToggleInfiniteElixir() {
-        infiniteElixirEnabled.toggle()
-        ClientStorage.saveInfiniteElixir(infiniteElixirEnabled)
-        lobbyOverlay.setInfiniteElixir(infiniteElixirEnabled)
-        graphicsModal.setInfiniteElixir(infiniteElixirEnabled)
-        showToast(infiniteElixirEnabled ? "人机无限圣水已开启" : "人机无限圣水已关闭")
-    }
+        case .quickMatch:
+            quadModeModalOpen = false
+            startQuickMatch()
 
-    func lobbyDidSelectBotDifficulty(_ difficulty: BotDifficulty) {
-        botDifficulty = difficulty
-        ClientStorage.saveBotDifficulty(difficulty)
-        lobbyOverlay.setBotDifficulty(difficulty)
-        showToast("人机难度已切换为：\(difficulty.displayName)")
-    }
+        case .cycleBotDifficulty:
+            let next: BotDifficulty
+            switch botDifficulty {
+            case .easy: next = .normal
+            case .normal: next = .hard
+            case .hard: next = .easy
+            }
+            botDifficulty = next
+            ClientStorage.saveBotDifficulty(next)
+            showToast("人机难度已切换为：\(next.displayName)")
+            syncQuadUI()
 
-    func lobbyDidToggleMute() {
-        toggleMuteAll()
-    }
+        case .setBotDifficulty:
+            if let p = param, let d = BotDifficulty(rawValue: p) {
+                botDifficulty = d
+                ClientStorage.saveBotDifficulty(d)
+                showToast("人机难度已切换为：\(d.displayName)")
+                syncQuadUI()
+            }
 
-    func lobbyDidToggleSandboxPreview() {
-        if inActiveMatch || inReplayMode {
-            showToast("请先退出当前对局后再进入 3D 沙盒预览")
-            return
-        }
-        setSandboxPreview(!inSandboxPreview)
-    }
+        case .createRoom:
+            quadModeModalOpen = false
+            startCreateRoom()
 
-    func lobbyDidChangeDeck(_ newDeck: [CardId]) {
-        self.deck = newDeck
-    }
+        case .joinRoom:
+            let code = quadRoomCodeInput.trimmingCharacters(in: .whitespacesAndNewlines).uppercased()
+            guard code.count == 4 else {
+                showToast("请输入 4 位好友房号")
+                return
+            }
+            quadModeModalOpen = false
+            quadFocusedInputKey = nil
+            quadUiView.blurTextInput()
+            startJoinRoom(code: code)
 
-    func lobbyDidRequestRefreshReplays() {
-        refreshReplays(showLoading: true)
-    }
+        case .focusRoomCode:
+            quadFocusedInputKey = "room_code"
+            syncQuadUI()
+            quadUiView.focusTextInput(fieldKey: "room_code")
 
-    func lobbyDidRequestWatchReplay(_ summary: ReplaySummary) {
-        guard ensureConnected() else { return }
-        activeReplayId = summary.id
-        _ = network.send(.startReplay(replayId: summary.id, viewSide: 0))
-    }
+        case .focusServer:
+            quadFocusedInputKey = "server_addr"
+            syncQuadUI()
+            quadUiView.focusTextInput(fieldKey: "server_addr")
 
-    func lobbyDidRequestReplayIntro() {
-        guard !inSplash, !inActiveMatch, !inReplayMode else { return }
-        startSplashSequence(isReplay: true)
-    }
+        case .applyServer:
+            let addr = quadServerInput.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !addr.isEmpty else {
+                showToast("请输入服务器地址，例如 127.0.0.1:3000")
+                return
+            }
+            quadFocusedInputKey = nil
+            quadUiView.blurTextInput()
+            ClientStorage.saveServerAddress(addr)
+            network.connect(to: addr)
+            showToast("正在连接 \(addr)…")
+            syncQuadUI()
 
-    func lobbyDidRequestOpenGraphicsSettings() {
-        graphicsModal.present(
-            with: graphicsSettings,
-            serverAddress: network.serverAddress,
-            infiniteElixir: infiniteElixirEnabled,
-            trayTheme: trayTheme
-        )
-    }
+        case .toggleInfiniteLobby:
+            infiniteElixirEnabled.toggle()
+            ClientStorage.saveInfiniteElixir(infiniteElixirEnabled)
+            showToast(infiniteElixirEnabled ? "人机无限圣水已开启" : "人机无限圣水已关闭")
+            syncQuadUI()
 
-    func lobbyDidEmitToast(_ message: String) {
-        showToast(message)
-    }
+        case .toggleDeckCard:
+            guard let raw = param, let cid = CardId(rawValue: raw) else { return }
+            if let existingIdx = deck.firstIndex(of: cid) {
+                guard deck.count > 1 else {
+                    showToast("卡组至少保留 1 张卡牌")
+                    return
+                }
+                deck.remove(at: existingIdx)
+            } else {
+                guard deck.count < 8 else {
+                    showToast("卡组已满 8 张，请先点击上方卡位移除一张")
+                    return
+                }
+                deck.append(cid)
+            }
+            ClientStorage.saveDeck(deck)
+            syncQuadUI()
 
-    // MARK: - ReplayControlBarDelegate
+        case .resetDeck:
+            deck = GameConstants.defaultDeck
+            ClientStorage.saveDeck(deck)
+            showToast("已恢复默认 8 张校园卡组")
+            syncQuadUI()
 
-    func replayBarDidTogglePause() {
-        guard inReplayMode, let state = currentReplayState else { return }
-        if state.ended {
-            let rid = activeReplayId ?? state.replayId
-            snapshot = nil
-            arenaView.resetMatchState()
-            resetCombatAudioState()
-            announcedDouble = false
-            announcedThirty = false
-            announcedEndingSoonRegular = false
-            announcedEndingSoonOvertime = false
-            announcedOvertime = false
-            rightCrownBadges.resetCounts()
-            royalCenterCallout.hideImmediately()
-            towerCrownBanner.hideImmediately()
-            lastCountdownSecond = nil
-            lastCountdownPhase = nil
-            _ = network.send(.startReplay(replayId: rid, viewSide: state.viewSide))
-            return
-        }
-        _ = network.send(.replayControl(paused: !state.paused, speed: nil, viewSide: nil))
-    }
+        case .selectEncyCard:
+            if let raw = param, let cid = CardId(rawValue: raw) {
+                quadSelectedEncyCard = cid
+                syncQuadUI()
+            }
 
-    func replayBarDidSelectSpeed(_ speed: Int) {
-        guard inReplayMode else { return }
-        _ = network.send(.replayControl(paused: nil, speed: speed, viewSide: nil))
-    }
+        case .refreshReplays:
+            refreshReplays(showLoading: true)
 
-    func replayBarDidFlipViewSide() {
-        guard inReplayMode, let state = currentReplayState else { return }
-        let nextSide: Side = (state.viewSide == 0) ? 1 : 0
-        _ = network.send(.replayControl(paused: nil, speed: nil, viewSide: nextSide))
-    }
+        case .watchReplay:
+            guard let rid = param, let summary = quadCachedReplays.first(where: { $0.id == rid }) else {
+                showToast("请先刷新战报列表")
+                return
+            }
+            guard ensureConnected() else { return }
+            _ = network.send(.startReplay(replayId: summary.id, viewSide: 0))
 
-    func replayBarDidRequestExit() {
-        exitReplayToLobby(sendStop: true)
-    }
+        case .replaySplash:
+            quadSettingsModalOpen = false
+            quadFocusedInputKey = nil
+            quadUiView.blurTextInput()
+            startSplashSequence(isReplay: true)
+            syncQuadUI()
 
-    // MARK: - BattleHUDDelegate
+        case .openSettings:
+            quadSettingsModalOpen = true
+            syncQuadUI()
 
-    func battleHudDidToggleMute() {
-        toggleMuteAll()
-    }
+        case .closeSettings:
+            quadSettingsModalOpen = false
+            quadFocusedInputKey = nil
+            quadUiView.blurTextInput()
+            syncQuadUI()
 
-    func battleHudDidOpenSettings() {
-        graphicsModal.present(
-            with: graphicsSettings,
-            serverAddress: network.serverAddress,
-            infiniteElixir: infiniteElixirEnabled,
-            trayTheme: trayTheme
-        )
-    }
+        case .setGfxPreset:
+            if let p = param, let preset = QualityPreset(rawValue: p) {
+                let next = GraphicsQualitySettings.forPreset(preset)
+                graphicsSettings = next
+                applyGraphicsSettings(next)
+                showToast("画质已切换：\(next.preset.displayName)")
+                syncQuadUI()
+            }
 
-    func battleHudDidToggleInfiniteElixir() {
-        guard inActiveMatch, currentMatchMode == .bot else { return }
-        let nextState = !(snapshot?.infiniteElixir ?? infiniteElixirEnabled)
-        infiniteElixirEnabled = nextState
-        ClientStorage.saveInfiniteElixir(nextState)
-        lobbyOverlay.setInfiniteElixir(nextState)
-        graphicsModal.setInfiniteElixir(nextState)
-        battleTopBar.setOpponentName(currentOpponentTitle, subtitle: nextState ? "无限圣水 ∞" : "摩登都市校园")
-        _ = network.send(.setInfiniteElixir(enabled: nextState))
-    }
+        case .setGfxShadow:
+            if let p = param, let sq = ShadowQuality(rawValue: p) {
+                graphicsSettings.shadowQuality = sq
+                graphicsSettings.preset = .custom
+                applyGraphicsSettings(graphicsSettings)
+                showToast("阴影画质：\(sq.displayName)")
+                syncQuadUI()
+            }
 
-    func battleHudDidRequestLeave() {
-        if inReplayMode {
+        case .setGfxScale:
+            let scale: Double
+            switch param {
+            case "low": scale = 1.0
+            case "med": scale = 1.5
+            default: scale = 2.0
+            }
+            graphicsSettings.renderScale = scale
+            graphicsSettings.preset = .custom
+            applyGraphicsSettings(graphicsSettings)
+            showToast("渲染分辨率倍率：\(String(format: "%.1fx", scale))")
+            syncQuadUI()
+
+        case .toggleGfxMsaa:
+            graphicsSettings.antialias.toggle()
+            graphicsSettings.preset = .custom
+            applyGraphicsSettings(graphicsSettings)
+            showToast(graphicsSettings.antialias ? "抗锯齿 MSAA 已开启" : "抗锯齿 MSAA 已关闭")
+            syncQuadUI()
+
+        case .toggleGfxParticles:
+            graphicsSettings.particleDensity = (graphicsSettings.particleDensity == .full) ? .reduced : .full
+            graphicsSettings.preset = .custom
+            applyGraphicsSettings(graphicsSettings)
+            showToast("粒子特效：\(graphicsSettings.particleDensity.displayName)")
+            syncQuadUI()
+
+        case .toggleGfxBlur:
+            graphicsSettings.glassBlur.toggle()
+            graphicsSettings.preset = .custom
+            applyGraphicsSettings(graphicsSettings)
+            showToast(graphicsSettings.glassBlur ? "磨砂玻璃已开启" : "磨砂玻璃已关闭")
+            syncQuadUI()
+
+        case .setTrayTheme:
+            if let p = param, let theme = BattleTrayTheme(rawValue: p) {
+                trayTheme = theme
+                ClientStorage.saveTrayTheme(theme)
+                showToast("底栏托盘已切换：\(theme.displayName)")
+                syncQuadUI()
+            }
+
+        case .preview3d:
+            quadSettingsModalOpen = false
+            quadFocusedInputKey = nil
+            quadUiView.blurTextInput()
+            setSandboxPreview(!inSandboxPreview)
+
+        case .copyLanUrl:
+            let addr = network.latestServerInfo?.lanUrls?.first ?? "ws://\(network.serverAddress)"
+            NSPasteboard.general.clearContents()
+            NSPasteboard.general.setString(addr, forType: .string)
+            showToast("已复制联机地址：\(addr)")
+
+        case .previewFire:
+            arenaView.addOptimisticDeployRing(wx: 9.0, wy: 15.0, radius: 2.8, isMine: true)
+            arenaView.triggerDeployFloat(wx: 9.0, wy: 15.0, cardName: "试火冲击波", cost: 4)
+            arenaView.triggerShake(intensity: 0.28, duration: 0.24)
+            audio.playDeploy(cardId: .empPulse)
+            audio.playEmpBlast()
+
+        case .previewReset:
+            arenaView.setPreviewOrbit(true)
+            showToast("视角已重置")
+
+        case .previewBack:
+            setSandboxPreview(false)
+
+        case .cancelWaiting:
+            _ = network.send(.cancelMatch)
+            inWaitingModal = false
+            syncQuadUI()
+
+        case .toggleMute:
+            toggleMuteAll()
+
+        case .toggleInfiniteBattle:
+            guard inActiveMatch, currentMatchMode == .bot else { return }
+            let nextState = !(snapshot?.infiniteElixir ?? infiniteElixirEnabled)
+            infiniteElixirEnabled = nextState
+            ClientStorage.saveInfiniteElixir(nextState)
+            _ = network.send(.setInfiniteElixir(enabled: nextState))
+            showToast(nextState ? "人机无限圣水 ∞ 已开启" : "人机无限圣水已关闭")
+            syncQuadUI()
+
+        case .leaveMatch:
+            if inReplayMode {
+                exitReplayToLobby(sendStop: true)
+            } else {
+                returnToLobby(sendLeave: true)
+            }
+
+        case .handSlotDown:
+            if let idx = index {
+                toggleSlotSelection(idx)
+            }
+
+        case .replayTogglePause:
+            replayTogglePause()
+
+        case .replaySetSpeed:
+            guard inReplayMode, let st = currentReplayState else { return }
+            let cur = Int(st.speed)
+            let nextSpeed = (cur >= 4) ? 1 : (cur >= 2 ? 4 : 2)
+            _ = network.send(.replayControl(paused: nil, speed: nextSpeed, viewSide: nil))
+
+        case .replayFlipSide:
+            guard inReplayMode, let st = currentReplayState else { return }
+            let nextSide: Side = (st.viewSide == 0) ? 1 : 0
+            _ = network.send(.replayControl(paused: nil, speed: nil, viewSide: nextSide))
+
+        case .stopReplay:
             exitReplayToLobby(sendStop: true)
-        } else {
+
+        case .playAgain:
+            quadResultModalOpen = false
+            handlePlayAgain()
+
+        case .backToLobby:
+            quadResultModalOpen = false
             returnToLobby(sendLeave: true)
+
+        case .modalBackdrop:
+            if quadSettingsModalOpen {
+                quadSettingsModalOpen = false
+            } else if quadModeModalOpen {
+                quadModeModalOpen = false
+            }
+            quadFocusedInputKey = nil
+            quadUiView.blurTextInput()
+            syncQuadUI()
         }
     }
 
-    func battleHudDidSelectSlot(_ slotIndex: Int?) {
-        selectedSlot = slotIndex
-        if slotIndex == nil {
-            activePreview = nil
+    func quadUIView(_ view: QuadUICGView, didChangeInput fieldKey: String, value: String) {
+        if fieldKey == "room_code" {
+            quadRoomCodeInput = value
+        } else if fieldKey == "server_addr" {
+            quadServerInput = value
         }
-        if let snap = snapshot {
-            battleBottomBar.update(snapshot: snap, selectedSlot: selectedSlot)
+        quadUiView.updateStateOnly(buildQuadUiState())
+    }
+
+    func quadUIView(_ view: QuadUICGView, didSubmitInput fieldKey: String, value: String) {
+        if fieldKey == "room_code" {
+            quadRoomCodeInput = value
+            quadUIView(view, didTriggerAction: .joinRoom, param: nil, index: nil)
+        } else if fieldKey == "server_addr" {
+            quadServerInput = value
+            quadUIView(view, didTriggerAction: .applyServer, param: nil, index: nil)
         }
     }
 
-    func battleHudDidDragSlot(_ slotIndex: Int, windowPoint: NSPoint) {
-        guard inActiveMatch, let snap = snapshot, slotIndex >= 0, slotIndex < snap.hand.count else { return }
+    func quadUIViewDidEndInputFocus(_ view: QuadUICGView) {
+        quadFocusedInputKey = nil
+        syncQuadUI()
+    }
+
+    func quadUIView(_ view: QuadUICGView, didDragHandSlot slot: Int, windowPoint: NSPoint) {
+        guard inActiveMatch, let snap = snapshot, slot >= 0, slot < snap.hand.count else { return }
         isDraggingCard = true
-        selectedSlot = slotIndex
-        let cardId = snap.hand[slotIndex]
+        selectedSlot = slot
+        let cardId = snap.hand[slot]
         if let root = window?.contentView {
             let rootPt = root.convert(windowPoint, from: nil)
             dragGhost.show(cardId: cardId, image: assets.cardImage(for: cardId), at: rootPt)
@@ -1017,34 +1127,32 @@ final class MainWindowController: NSWindowController,
         let arenaPt = arenaView.convert(windowPoint, from: nil)
         let (wx, wy) = arenaView.screenToWorld(viewPoint: arenaPt)
         activePreview = DeployPreview(cardId: cardId, worldX: wx, worldY: wy)
-        battleBottomBar.update(snapshot: snap, selectedSlot: selectedSlot)
+        quadUiView.updateStateOnly(buildQuadUiState())
     }
 
-    func battleHudDidReleaseDrag(_ slotIndex: Int, windowPoint: NSPoint, didMoveAsDrag: Bool) {
+    func quadUIView(_ view: QuadUICGView, didReleaseHandSlot slot: Int, windowPoint: NSPoint, didDrag: Bool) {
         dragGhost.hide()
-        let wasDragging = isDraggingCard || didMoveAsDrag
+        let wasDragging = isDraggingCard || didDrag
         isDraggingCard = false
 
-        guard inActiveMatch, let snap = snapshot, slotIndex >= 0, slotIndex < snap.hand.count else {
+        guard inActiveMatch, let snap = snapshot, slot >= 0, slot < snap.hand.count else {
             activePreview = nil
             return
         }
 
         if wasDragging {
-            let dockRect = battleBottomBar.dockRectInWindow()
-            if dockRect.contains(windowPoint) {
-                // Dropped back inside card dock -> cancel
+            let localPt = quadUiView.convert(windowPoint, from: nil)
+            if localPt.y >= quadUiView.bounds.height - 156.0 {
                 selectedSlot = nil
                 activePreview = nil
-                battleBottomBar.update(snapshot: snap, selectedSlot: nil)
+                quadUiView.updateStateOnly(buildQuadUiState())
                 return
             }
             let arenaPt = arenaView.convert(windowPoint, from: nil)
             let (wx, wy) = arenaView.screenToWorld(viewPoint: arenaPt)
-            attemptPlayCard(slot: slotIndex, wx: wx, wy: wy)
+            attemptPlayCard(slot: slot, wx: wx, wy: wy)
         } else {
-            // Short click -> toggle card selection for click-to-deploy
-            toggleSlotSelection(slotIndex)
+            toggleSlotSelection(slot)
         }
     }
 
@@ -1078,7 +1186,51 @@ final class MainWindowController: NSWindowController,
         cancelCardInteraction()
     }
 
-    // MARK: - Actions & Helpers
+    // MARK: - Gameplay & Card Helpers
+
+    private func startBotMatch() {
+        guard ensureDeckValid(), ensureConnected() else { return }
+        lastRequestedMode = "bot"
+        _ = network.send(.startBot(deck: deck, infiniteElixir: infiniteElixirEnabled, difficulty: botDifficulty))
+    }
+
+    private func startQuickMatch() {
+        guard ensureDeckValid(), ensureConnected() else { return }
+        lastRequestedMode = "quick"
+        _ = network.send(.quickMatch(deck: deck))
+    }
+
+    private func startCreateRoom() {
+        guard ensureDeckValid(), ensureConnected() else { return }
+        lastRequestedMode = "room"
+        _ = network.send(.createRoom(deck: deck))
+    }
+
+    private func startJoinRoom(code: String) {
+        guard ensureDeckValid(), ensureConnected() else { return }
+        lastRequestedMode = "room"
+        _ = network.send(.joinRoom(roomCode: code, deck: deck))
+    }
+
+    private func replayTogglePause() {
+        guard inReplayMode, let state = currentReplayState else { return }
+        if state.ended {
+            let rid = activeReplayId ?? state.replayId
+            snapshot = nil
+            arenaView.resetMatchState()
+            resetCombatAudioState()
+            announcedDouble = false
+            announcedThirty = false
+            announcedEndingSoonRegular = false
+            announcedEndingSoonOvertime = false
+            announcedOvertime = false
+            lastCountdownSecond = nil
+            lastCountdownPhase = nil
+            _ = network.send(.startReplay(replayId: rid, viewSide: state.viewSide))
+            return
+        }
+        _ = network.send(.replayControl(paused: !state.paused, speed: nil, viewSide: nil))
+    }
 
     private func toggleSlotSelection(_ slot: Int) {
         if selectedSlot == slot {
@@ -1087,9 +1239,7 @@ final class MainWindowController: NSWindowController,
         } else {
             selectedSlot = slot
         }
-        if let snap = snapshot {
-            battleBottomBar.update(snapshot: snap, selectedSlot: selectedSlot)
-        }
+        quadUiView.updateStateOnly(buildQuadUiState())
     }
 
     private func cancelCardInteraction() {
@@ -1097,9 +1247,7 @@ final class MainWindowController: NSWindowController,
         activePreview = nil
         isDraggingCard = false
         dragGhost.hide()
-        if let snap = snapshot {
-            battleBottomBar.update(snapshot: snap, selectedSlot: nil)
-        }
+        quadUiView.updateStateOnly(buildQuadUiState())
     }
 
     private func attemptPlayCard(slot: Int, wx: Double, wy: Double) {
@@ -1129,7 +1277,6 @@ final class MainWindowController: NSWindowController,
             return
         }
 
-        // <16ms immediate client-side optimistic deploy ring before server round-trip
         let optimisticRadius = card.spell?.radius ?? card.trap?.triggerRadius ?? card.unit.map { $0.radius + 0.45 } ?? 1.15
         arenaView.addOptimisticDeployRing(wx: wx, wy: wy, radius: optimisticRadius, isMine: true)
         audio.playDeploy(cardId: cardId)
@@ -1138,38 +1285,52 @@ final class MainWindowController: NSWindowController,
     }
 
     private func updateBattleHUD(snap: GameStateSnapshot) {
-        battleTopBar.update(snapshot: snap)
-        let mySide = snap.mySide
-        let myC = mySide < snap.crowns.count ? snap.crowns[mySide] : 0
-        let enemyIdx = mySide == 0 ? 1 : 0
-        let enemyC = enemyIdx < snap.crowns.count ? snap.crowns[enemyIdx] : 0
-        rightCrownBadges.update(myCrowns: myC, enemyCrowns: enemyC)
+        overtimeBorderView.setActive(snap.phase == .overtime)
+
+        let isInf = snap.infiniteElixir ?? false
+        let isFull = !isInf && snap.elixir >= 9.95
+        if isFull && !quadLastElixirFull && inActiveMatch {
+            audio.playElixirFull()
+        }
+        quadLastElixirFull = isFull
 
         if inActiveMatch {
-            battleBottomBar.update(snapshot: snap, selectedSlot: selectedSlot)
+            for idx in 0..<min(4, snap.hand.count) {
+                let cid = snap.hand[idx]
+                let card = CardCatalog.card(for: cid)
+                let affordable = isInf || (snap.elixir + 1e-4 >= Double(card.cost))
+                if let prevId = quadHandLastIds[idx], prevId != cid {
+                    quadHandCycleAnim[idx] = 1.0
+                    audio.playCardCycle()
+                } else if quadHandLastIds[idx] == cid && !quadHandLastAffordable[idx] && affordable {
+                    quadHandFlashAnim[idx] = 1.0
+                    audio.playCardReady()
+                }
+                quadHandLastIds[idx] = cid
+                quadHandLastAffordable[idx] = affordable
+            }
         }
-        overtimeBorderView.setActive(snap.phase == .overtime)
 
         if snap.phase == .overtime && !announcedOvertime {
             announcedOvertime = true
             announcedThirty = true
             announcedEndingSoonRegular = true
-            royalCenterCallout.showSuddenDeath()
+            showCenterBanner(title: "加时赛!", subtitle: "骤死赛 · 优先推塔胜", colorHex: "#FACC15", duration: 1.8)
             audio.playBgm(.overtime, restart: false, keepCurrentIfMissing: true)
         } else if snap.doubleElixir && !announcedDouble && snap.phase != .overtime {
             announcedDouble = true
-            royalCenterCallout.showSixtySecondsSequence()
+            showCenterBanner(title: "60 秒!", subtitle: "双倍圣水!", colorHex: "#F472B6", duration: 1.6)
             audio.playDoubleElixirGong()
             audio.playBgm(.overtime, restart: false, keepCurrentIfMissing: true)
         } else if snap.phase == .playing && !announcedThirty && snap.timeRemaining <= 30.0 && snap.timeRemaining > 12.0 {
             announcedThirty = true
-            royalCenterCallout.showThirtySeconds()
+            showCenterBanner(title: "还剩 30 秒", subtitle: "", colorHex: "#FFE24D", duration: 1.4)
         } else if snap.phase == .playing && !announcedEndingSoonRegular && snap.timeRemaining <= 12.0 && snap.timeRemaining > 10.2 {
             announcedEndingSoonRegular = true
-            royalCenterCallout.showMatchEndingSoon()
+            showCenterBanner(title: "比赛即将结束...", subtitle: "", colorHex: "#FBBF24", duration: 1.3)
         } else if snap.phase == .overtime && !announcedEndingSoonOvertime && snap.timeRemaining <= 12.0 && snap.timeRemaining > 10.2 {
             announcedEndingSoonOvertime = true
-            royalCenterCallout.showMatchEndingSoon()
+            showCenterBanner(title: "比赛即将结束...", subtitle: "", colorHex: "#FBBF24", duration: 1.3)
         }
 
         if snap.phase == .playing || snap.phase == .overtime {
@@ -1180,21 +1341,318 @@ final class MainWindowController: NSWindowController,
             let secLeft = Int(ceil(snap.timeRemaining))
             if secLeft >= 1 && secLeft <= 10 && lastCountdownSecond != secLeft {
                 lastCountdownSecond = secLeft
-                finalCountdownView.trigger(number: secLeft, isOvertime: snap.phase == .overtime)
+                let cHex = (snap.phase == .overtime) ? "#FACC15" : (secLeft <= 3 ? "#EF4444" : "#FFE24D")
+                showCenterBanner(title: "\(secLeft)", subtitle: "", colorHex: cHex, duration: 0.92)
                 audio.playCountdownTick()
             } else if secLeft > 10 {
                 lastCountdownSecond = nil
             }
         }
+
+        syncQuadUI()
     }
 
     private func applyGraphicsSettings(_ settings: GraphicsQualitySettings) {
+        ClientStorage.saveGraphicsSettings(settings)
         arenaView.applyGraphicsSettings(settings)
-        lobbyOverlay.applyGlassBlur(settings.glassBlur)
-        graphicsModal.applyGlassBlur(settings.glassBlur)
-        battleTopBar.applyGlassBlur(settings.glassBlur)
-        battleBottomBar.applyGlassBlur(settings.glassBlur)
-        replayControlBar.applyGlassBlur(settings.glassBlur)
+    }
+
+    // MARK: - QuadUI State Synthesis
+
+    private func activeQuadBaseScreen() -> QuadScreenKey? {
+        if inReplayMode { return .replayHud }
+        if inSandboxPreview { return .sandboxHud }
+        if inActiveMatch || quadResultModalOpen { return .battleHud }
+        switch quadActiveTab {
+        case "deck": return .lobbyDeck
+        case "ency": return .lobbyEncy
+        case "replays": return .lobbyReplays
+        default: return .lobbyBattle
+        }
+    }
+
+    private func syncQuadUI() {
+        let state = buildQuadUiState()
+        quadUiView.apply(
+            baseScreen: activeQuadBaseScreen(),
+            state: state,
+            waiting: inWaitingModal,
+            modeModal: quadModeModalOpen,
+            settingsModal: quadSettingsModalOpen,
+            resultOverlay: quadResultModalOpen,
+            toast: !quadToastText.isEmpty && !inSplash
+        )
+    }
+
+    private func buildQuadUiState() -> QuadUiState {
+        let inLobby = !inActiveMatch && !inReplayMode && !inSandboxPreview
+        let snap = snapshot
+        let isBotMatch = (currentMatchMode == .bot)
+        let isOvertime = (snap?.phase == .overtime)
+        let isDouble = (snap?.doubleElixir ?? false) || isOvertime
+        let isInf = snap?.infiniteElixir ?? false
+        let elixir = snap?.elixir ?? 5.0
+        let elixirFullPulse = !isInf && elixir >= 9.95
+
+        let mySide = snap?.mySide ?? currentMySide
+        let enemySide = (mySide == 0) ? 1 : 0
+        let myCrownCount = (mySide < (snap?.crowns.count ?? 0)) ? snap!.crowns[mySide] : 0
+        let enemyCrownCount = (enemySide < (snap?.crowns.count ?? 0)) ? snap!.crowns[enemySide] : 0
+
+        let flags: [String: Bool] = [
+            "inLobby": inLobby,
+            "isBotMatch": isBotMatch,
+            "doubleElixir": isDouble,
+            "elixirFullPulse": elixirFullPulse,
+            "opponentDisconnected": (quadOpponentDisconnectedRem ?? 0) > 0,
+            "showCenterBanner": !quadCenterTitle.isEmpty,
+            "showMidfieldCrownRow": quadMidfieldCrownCount > 0,
+            "midCrown0": quadMidfieldCrownCount >= 1,
+            "midCrown1": quadMidfieldCrownCount >= 2,
+            "midCrown2": quadMidfieldCrownCount >= 3,
+            "focusRoomCode": quadFocusedInputKey == "room_code",
+            "focusServer": quadFocusedInputKey == "server_addr",
+            "hasToast": !quadToastText.isEmpty && !inSplash,
+            "hasWaitingCode": !quadWaitingCode.isEmpty,
+            "modeModalOpen": quadModeModalOpen,
+            "settingsModalOpen": quadSettingsModalOpen,
+            "showServerConfig": inLobby,
+            "showResultRibbons": quadResultModalOpen,
+            "enemyCrown0": quadResultEnemyCrowns >= 1,
+            "enemyCrown1": quadResultEnemyCrowns >= 2,
+            "enemyCrown2": quadResultEnemyCrowns >= 3,
+            "myCrown0": quadResultMyCrowns >= 1,
+            "myCrown1": quadResultMyCrowns >= 2,
+            "myCrown2": quadResultMyCrowns >= 3,
+            "myCrownBurst0": quadResultMyCrowns > quadResultEnemyCrowns && quadResultMyCrowns >= 1,
+            "myCrownBurst1": quadResultMyCrowns > quadResultEnemyCrowns && quadResultMyCrowns >= 2,
+            "myCrownBurst2": quadResultMyCrowns > quadResultEnemyCrowns && quadResultMyCrowns >= 3
+        ]
+
+        let onlinePlayers = network.latestServerInfo?.onlinePlayers ?? 1
+        let onlineText: String
+        if network.isConnected {
+            onlineText = "在线 · \(onlinePlayers)人"
+        } else if network.isReconnecting {
+            onlineText = "重连(\(network.reconnectAttempt))"
+        } else {
+            onlineText = "离线"
+        }
+
+        let avgCost: Double = deck.isEmpty ? 0 : Double(deck.reduce(0) { $0 + CardCatalog.card(for: $1).cost }) / Double(deck.count)
+        let encyCard = CardCatalog.card(for: quadSelectedEncyCard)
+        let encyEntry = encyclopediaAll14.first(where: { $0.cardId == quadSelectedEncyCard })
+        let encyTypeStr: String
+        switch encyCard.kind {
+        case .unit: encyTypeStr = "部队"
+        case .building: encyTypeStr = "建筑"
+        case .trap: encyTypeStr = "陷阱"
+        case .spell: encyTypeStr = "法术"
+        }
+
+        let remSec = max(0, Int(ceil(snap?.timeRemaining ?? 180.0)))
+        let timerText = String(format: "%d:%02d", remSec / 60, remSec % 60)
+        let timerLabel = isOvertime ? "加时赛" : (isDouble ? "双倍圣水" : "剩余时间")
+        let timerLabelColor = isOvertime ? "#FACC15" : (isDouble ? "#F472B6" : "#CBD5E1")
+
+        let nextCid = snap?.nextCard ?? deck.first ?? .wildDog
+        let nextCard = CardCatalog.card(for: nextCid)
+
+        let repTick = Double(currentReplayState?.tick ?? 0)
+        let repTotal = Double(max(1, currentReplayState?.totalTicks ?? 1))
+        let repCurSec = Int(repTick / 20.0)
+        let repTotSec = Int(repTotal / 20.0)
+
+        let lanAddr = network.latestServerInfo?.lanUrls?.first ?? "ws://\(network.serverAddress)"
+        let xpProgress = playerRecord.totalCrowns % 6
+
+        let strings: [String: String] = [
+            "playerName": "校园指挥官",
+            "level": "\(playerRecord.level)",
+            "xpText": "\(xpProgress)/6",
+            "trophiesText": "\(playerRecord.trophies)",
+            "crownsTotalText": "\(playerRecord.totalCrowns)",
+            "recordSummary": "\(playerRecord.wins)胜 \(playerRecord.losses)负 \(playerRecord.draws)平",
+            "onlineText": onlineText,
+            "battleModeSub": "人机 \(botDifficulty.displayName) · 1v1 校园",
+            "botDiffLabel": botDifficulty.displayName,
+            "diffEasyVariant": botDifficulty == .easy ? "blue" : "steel",
+            "diffNormalVariant": botDifficulty == .normal ? "blue" : "steel",
+            "diffHardVariant": botDifficulty == .hard ? "blue" : "steel",
+            "roomCodeInput": quadRoomCodeInput,
+            "serverInput": quadServerInput,
+            "lanInfoText": "局域网联机：\(lanAddr) · 在线 \(onlinePlayers) 人",
+            "infVariant": infiniteElixirEnabled ? "green" : "steel",
+            "infLabel": infiniteElixirEnabled ? "开启" : "关闭",
+            "deckAvgElixir": String(format: "%.1f", avgCost),
+            "deckAvgElixirText": String(format: "%.1f", avgCost),
+            "deckAvgElixirLabel": "均费 \(String(format: "%.1f", avgCost))",
+            "allCardsCountText": "\(GameConstants.allCardIds.count) 张",
+            "encyCardId": encyCard.id.rawValue,
+            "encyCardArt": encyCard.id.rawValue,
+            "encyCardName": "\(encyCard.name) · \(encyCard.cost) 费",
+            "encyRarityLabel": encyCard.rarity.displayName,
+            "encyCardRarity": encyCard.rarity.rawValue,
+            "encyTypeLabel": encyTypeStr,
+            "encySummary": encyEntry?.summary ?? encyCard.summary,
+            "encyCounterTip": encyEntry?.counterTip ?? encyCard.counterTip,
+            "gfxUltraVariant": graphicsSettings.preset == .ultra ? "blue" : "steel",
+            "gfxHighVariant": graphicsSettings.preset == .high ? "blue" : "steel",
+            "gfxMediumVariant": graphicsSettings.preset == .medium ? "blue" : "steel",
+            "gfxLowVariant": graphicsSettings.preset == .low ? "blue" : "steel",
+            "shHighVariant": graphicsSettings.shadowQuality == .high ? "blue" : "steel",
+            "shMedVariant": graphicsSettings.shadowQuality == .medium ? "blue" : "steel",
+            "shOffVariant": graphicsSettings.shadowQuality == .off ? "blue" : "steel",
+            "scHighVariant": graphicsSettings.renderScale >= 1.85 ? "blue" : "steel",
+            "scMedVariant": (graphicsSettings.renderScale >= 1.25 && graphicsSettings.renderScale < 1.85) ? "blue" : "steel",
+            "scLowVariant": graphicsSettings.renderScale < 1.25 ? "blue" : "steel",
+            "msaaVariant": graphicsSettings.antialias ? "green" : "steel",
+            "msaaLabel": graphicsSettings.antialias ? "开启" : "关闭",
+            "particlesVariant": graphicsSettings.particleDensity == .full ? "green" : "steel",
+            "particlesLabel": graphicsSettings.particleDensity == .full ? "全特效" : "精简",
+            "trayTheme": trayTheme.rawValue,
+            "trayWoodVariant": trayTheme == .wood ? "gold" : "steel",
+            "trayRoyalVariant": trayTheme == .royal ? "gold" : "steel",
+            "trayObsidianVariant": trayTheme == .obsidian ? "gold" : "steel",
+            "waitingTitle": quadWaitingCode.isEmpty ? "正在匹配校园对手…" : "好友房间等待加入",
+            "waitingCode": quadWaitingCode,
+            "waitingSub": quadWaitingSub,
+            "waitingTip": "提示：可在设置中切换 经典橡木 / 皇家钴蓝 / 曜石金边 对战托盘",
+            "enemyName": currentOpponentTitle,
+            "muteIcon": audio.isMuted ? "volume_off" : "volume_on",
+            "battleInfVariant": isInf ? "green" : "dark_pill",
+            "timerLabel": timerLabel,
+            "timerLabelColor": timerLabelColor,
+            "timerText": timerText,
+            "enemyCrowns": "\(enemyCrownCount)",
+            "myCrowns": "\(myCrownCount)",
+            "disconnectText": "对手断线重连中 (\(max(1, Int(ceil(quadOpponentDisconnectedRem ?? 0))))s)…",
+            "nextCardId": nextCid.rawValue,
+            "nextCardArt": nextCid.rawValue,
+            "nextCardName": nextCard.name,
+            "nextCardRarity": nextCard.rarity.rawValue,
+            "elixirText": isInf ? "∞" : "\(Int(floor(elixir)))",
+            "elixirFullText": isInf ? "无限圣水" : (elixir >= 9.95 ? "圣水已满!" : ""),
+            "centerBannerTitle": quadCenterTitle,
+            "centerBannerColor": quadCenterColor,
+            "centerBannerSub": quadCenterSub,
+            "midfieldCrownName": quadMidfieldCrownName,
+            "replayPauseLabel": currentReplayState?.paused == true ? "继续" : "暂停",
+            "replaySpeedLabel": "\(Int(currentReplayState?.speed ?? 1))x",
+            "replaySideLabel": (currentReplayState?.viewSide ?? 0) == 0 ? "蓝方视角" : "红方视角",
+            "replayTimeText": String(format: "%d:%02d / %d:%02d", repCurSec / 60, repCurSec % 60, repTotSec / 60, repTotSec % 60),
+            "resultTitle": quadResultTitle,
+            "resultTitleColor": quadResultTitleColor,
+            "resultSub": quadResultSub,
+            "resultEnemyName": quadResultEnemyName,
+            "resultEnemySub": quadResultEnemySub,
+            "resultMySub": quadResultMySub,
+            "resultDeltaText": quadResultDeltaText,
+            "toastText": quadToastText
+        ]
+
+        let numbers: [String: Double] = [
+            "xpRatio": Double(xpProgress) / 6.0,
+            "elixirRatio": isInf ? 1.0 : min(1.0, max(0.0, elixir / 10.0)),
+            "nextCardCost": Double(nextCard.cost),
+            "encyCardCost": Double(encyCard.cost),
+            "replayRatio": min(1.0, max(0.0, repTick / repTotal))
+        ]
+
+        let deckItems: [QuadUiRepeatItem] = deck.map { cid in
+            let c = CardCatalog.card(for: cid)
+            return QuadUiRepeatItem(
+                id: cid.rawValue,
+                label: c.name,
+                art: cid.rawValue,
+                cost: Double(c.cost),
+                rarity: c.rarity.rawValue,
+                selected: false,
+                action: QuadActionId.toggleDeckCard.rawValue,
+                param: cid.rawValue
+            )
+        }
+
+        let allCardItems: [QuadUiRepeatItem] = GameConstants.allCardIds.map { cid in
+            let c = CardCatalog.card(for: cid)
+            let inDeck = deck.contains(cid)
+            let isSelected = (quadActiveTab == "ency") ? (cid == quadSelectedEncyCard) : inDeck
+            return QuadUiRepeatItem(
+                id: cid.rawValue,
+                label: c.name,
+                art: cid.rawValue,
+                cost: Double(c.cost),
+                rarity: c.rarity.rawValue,
+                selected: isSelected,
+                badge: inDeck ? "出战" : "",
+                action: QuadActionId.toggleDeckCard.rawValue,
+                param: cid.rawValue
+            )
+        }
+
+        let handCardIds = snap?.hand ?? Array(deck.prefix(4))
+        let handItems: [QuadUiRepeatItem] = handCardIds.enumerated().map { idx, cid in
+            let c = CardCatalog.card(for: cid)
+            let costDouble = max(1.0, Double(c.cost))
+            let affordable = isInf || (elixir + 1e-4 >= costDouble)
+            let curtain = affordable ? 0.0 : max(0.02, min(0.98, elixir / costDouble))
+            let cyc = idx < 4 ? quadHandCycleAnim[idx] : 0
+            let deal = idx < 4 ? quadHandDealAnim[idx] : 0
+            let fl = idx < 4 ? quadHandFlashAnim[idx] : 0
+            return QuadUiRepeatItem(
+                id: cid.rawValue,
+                label: c.name,
+                art: cid.rawValue,
+                cost: costDouble,
+                rarity: c.rarity.rawValue,
+                selected: selectedSlot == idx,
+                disabled: !affordable,
+                curtain: curtain,
+                hotkey: "\(idx + 1)",
+                cycleSlide: cyc,
+                dealDelay: deal,
+                readyFlash: fl,
+                action: QuadActionId.handSlotDown.rawValue,
+                param: "\(idx)"
+            )
+        }
+
+        let replayItems: [QuadUiRepeatItem] = quadCachedReplays.map { rep in
+            let c0 = rep.crowns.count > 0 ? rep.crowns[0] : 0
+            let c1 = rep.crowns.count > 1 ? rep.crowns[1] : 0
+            let outcome: String
+            switch rep.winner {
+            case .draw: outcome = "平局 \(c0):\(c1)"
+            case .side(let w): outcome = (w == 0 ? "蓝方胜 " : "红方胜 ") + "\(c0):\(c1)"
+            }
+            let durSec = max(1, rep.durationTicks / 20)
+            let modeName = (rep.mode == .bot) ? "人机对局" : "联网对战"
+            return QuadUiRepeatItem(
+                id: rep.id,
+                label: "\(modeName) · \(outcome)",
+                sub: "\(rep.winReason) · \(durSec / 60)m\(durSec % 60)s · \(rep.actionCount) 次出牌",
+                action: QuadActionId.watchReplay.rawValue,
+                param: rep.id
+            )
+        }
+
+        let encySpecPairs = encyEntry?.specs ?? CardCatalog.specLines(for: encyCard)
+        let encySpecItems: [QuadUiRepeatItem] = encySpecPairs.enumerated().map { idx, pair in
+            QuadUiRepeatItem(id: "spec_\(idx)", label: pair.0, sub: pair.1)
+        }
+
+        return QuadUiState(
+            flags: flags,
+            strings: strings,
+            numbers: numbers,
+            lists: [
+                .deck: deckItems,
+                .allCards: allCardItems,
+                .hand: handItems,
+                .replays: replayItems,
+                .encySpecs: encySpecItems
+            ]
+        )
     }
 
     // MARK: - Full 2-Stage Opening Splash Ceremony (Zero Skip, Async 14-GLB Warmup)
@@ -1219,10 +1677,10 @@ final class MainWindowController: NSWindowController,
             self.inSplash = false
             self.activeSplashState = nil
             if !self.inActiveMatch && !self.inReplayMode {
-                // Rebuild lobby 3D showcase towers with newly preloaded GLBs
                 self.arenaView.resetMatchState()
                 _ = self.audio.fadeInBgm(.lobby, duration: 0.9)
             }
+            self.syncQuadUI()
         }
     }
 
@@ -1230,7 +1688,8 @@ final class MainWindowController: NSWindowController,
         splashRunId += 1
         let myRun = splashRunId
         inSplash = true
-        graphicsModal.dismiss()
+        quadSettingsModalOpen = false
+        quadModeModalOpen = false
 
         let progressState = SplashProgressState()
         activeSplashState = progressState
@@ -1242,7 +1701,6 @@ final class MainWindowController: NSWindowController,
             self.splashOverlay.triggerBarkPunch()
         }
 
-        // Background async warmup of all 14 GLB models + PNG cards + audio readiness
         Task { @MainActor [weak self] in
             guard let self else { return }
             await self.arenaView.glbLibrary.preloadAllAsync { [weak self] loaded, total in
@@ -1265,7 +1723,6 @@ final class MainWindowController: NSWindowController,
             self.tryCompleteSplash(runId: myRun)
         }
 
-        // Stage 1 blackout -> Stage 2 key-art loading screen (~2.5s)
         let blackoutMs = max(900, timing.stage1CutMs - 260)
         Task { @MainActor [weak self] in
             try? await Task.sleep(nanoseconds: UInt64(blackoutMs) * 1_000_000)
@@ -1280,7 +1737,6 @@ final class MainWindowController: NSWindowController,
             state.stage2Shown = true
             if isReplay {
                 self.splashOverlay.enterStage2Loading(fraction: 0.08)
-                // Smooth visual sweep during replay ceremony while honoring real readiness
                 let steps = 12
                 let stage2Ms = max(800, timing.totalDurationMs - timing.stage1CutMs - 250)
                 let stepNs = UInt64(stage2Ms / steps) * 1_000_000
@@ -1297,7 +1753,6 @@ final class MainWindowController: NSWindowController,
             }
         }
 
-        // Minimum Stage 2 ceremony duration (~4.9s total)
         Task { @MainActor [weak self] in
             try? await Task.sleep(nanoseconds: UInt64(timing.totalDurationMs) * 1_000_000)
             guard let self, self.splashRunId == myRun, self.inSplash,
@@ -1306,7 +1761,6 @@ final class MainWindowController: NSWindowController,
             self.tryCompleteSplash(runId: myRun)
         }
 
-        // Safety deadline so slow/offline disk cannot trap splash indefinitely
         Task { @MainActor [weak self] in
             try? await Task.sleep(nanoseconds: UInt64(timing.totalDurationMs + 4000) * 1_000_000)
             guard let self, self.splashRunId == myRun, self.inSplash,
@@ -1335,29 +1789,18 @@ final class MainWindowController: NSWindowController,
             inReplayMode = true
             inActiveMatch = false
             inWaitingModal = false
+            quadModeModalOpen = false
+            quadSettingsModalOpen = false
+            quadResultModalOpen = false
             snapshot = nil
             setSandboxPreview(false)
             cancelCardInteraction()
 
             arenaView.resetMatchState()
             arenaView.setMySide(state.viewSide)
-
-            lobbyOverlay.isHidden = true
-            graphicsModal.dismiss()
-            waitingModal.isHidden = true
-            resultModal.hideAndReset()
-            vsBannerView.hideImmediately()
-            royalCenterCallout.hideImmediately()
-            towerCrownBanner.hideImmediately()
             fightBannerSeq += 1
             matchEndSeq += 1
-            battleBottomBar.resetState()
-            battleBottomBar.isHidden = true
-            rightCrownBadges.resetCounts()
-            rightCrownBadges.isHidden = false
-            disconnectWifiView.hide()
             overtimeBorderView.setActive(false)
-            finalCountdownView.reset()
             flyingCrownOverlay.clearAll()
             lastCountdownSecond = nil
             lastCountdownPhase = nil
@@ -1367,13 +1810,9 @@ final class MainWindowController: NSWindowController,
             announcedEndingSoonOvertime = false
             announcedOvertime = false
             resetCombatAudioState()
-
             currentOpponentTitle = "红方"
-            battleTopBar.setReplayMode(true)
-            battleTopBar.isHidden = false
-            replayControlBar.isHidden = false
             audio.playBgm(.battle, restart: true)
-            royalCenterCallout.showHeadline(title: "3D 战报回放", subtitle: "摩登都市校园", colorHex: 0xE879F9, duration: 1.6)
+            showToast("3D 战报回放 · 按空格暂停/继续")
         }
 
         let prevSide = currentReplayState?.viewSide
@@ -1382,18 +1821,15 @@ final class MainWindowController: NSWindowController,
         activeReplayId = state.replayId
         currentMySide = state.viewSide
         if !entering, let prevSide, prevSide != state.viewSide {
-            // Rebuild all 3D rigs & clear old-perspective stealth traps for the immediately following keyframe
             snapshot = nil
             arenaView.resetMatchState()
             arenaView.setMySide(state.viewSide)
         }
-        replayControlBar.update(state: state)
-
         if state.ended && !prevEnded {
             overtimeBorderView.setActive(false)
-            finalCountdownView.reset()
-            royalCenterCallout.showHeadline(title: "战报回放已结束", colorHex: 0x4ADE80, duration: 2.0)
+            showToast("战报回放已结束")
         }
+        syncQuadUI()
     }
 
     private func exitReplayToLobby(sendStop: Bool) {
@@ -1405,52 +1841,43 @@ final class MainWindowController: NSWindowController,
         activeReplayId = nil
         snapshot = nil
         resetCombatAudioState()
-
-        battleTopBar.isHidden = true
-        battleBottomBar.isHidden = true
-        battleBottomBar.resetState()
-        rightCrownBadges.isHidden = true
-        replayControlBar.isHidden = true
-        vsBannerView.hideImmediately()
-        royalCenterCallout.hideImmediately()
-        towerCrownBanner.hideImmediately()
         fightBannerSeq += 1
         matchEndSeq += 1
-        eventBanner.hide()
-        disconnectWifiView.hide()
         overtimeBorderView.setActive(false)
-        finalCountdownView.reset()
         flyingCrownOverlay.clearAll()
         lastCountdownSecond = nil
         lastCountdownPhase = nil
 
-        lobbyOverlay.isHidden = false
         arenaView.resetMatchState()
         arenaView.setMySide(0)
         audio.playBgm(.lobby, restart: false)
+        syncQuadUI()
     }
 
     private func refreshReplays(showLoading: Bool) {
         if showLoading {
-            lobbyOverlay.updateReplays(nil, loading: true)
+            showToast("正在加载战报列表…")
         }
         network.fetchReplays { [weak self] replays in
-            self?.lobbyOverlay.updateReplays(replays, loading: false)
+            guard let self else { return }
+            self.quadCachedReplays = replays ?? []
+            self.syncQuadUI()
         }
     }
+
+    // MARK: - Combat Audio Synthesis
 
     private func processCombatAudio(snap: GameStateSnapshot) {
         for v in snap.vfx {
             guard !seenAudioVfxIds.contains(v.id) else { continue }
             seenAudioVfxIds.insert(v.id)
             seenAudioVfxOrder.append(v.id)
-
             switch v.kind {
             case .spikePop: audio.playTrapPop()
             case .empBlast: audio.playEmpBlast()
             case .summonBurst: audio.playSummon()
             case .biteSlash: audio.playBite()
-            case .crownExplosion: break // Handled exclusively by tiered onTowerDestroyed -> playTowerCollapse(isKing:)
+            case .crownExplosion: break
             default: break
             }
         }
@@ -1459,7 +1886,6 @@ final class MainWindowController: NSWindowController,
             seenAudioVfxIds.remove(old)
         }
 
-        // Tower firing SFX detection
         for t in snap.towers {
             let prev = prevTowerAttackAnim[t.id] ?? 0.0
             if !t.destroyed && t.attackAnim > prev + 0.05 {
@@ -1472,7 +1898,6 @@ final class MainWindowController: NSWindowController,
             prevTowerAttackAnim[t.id] = t.attackAnim
         }
 
-        // Tower shot impact SFX detection
         var activeShots = Set<String>()
         for p in snap.projectiles where p.style == .towerShot {
             activeShots.insert(p.id)
@@ -1511,7 +1936,7 @@ final class MainWindowController: NSWindowController,
     }
 
     private func arenaXToPan(x: Double, mySide: Side) -> Float {
-        let sign = (mySide == 0) ? 1.0 : -1.0
+        let sign: Double = (mySide == 1) ? -1.0 : 1.0
         let norm = ((x / GameConstants.arenaWidth) * 2.0 - 1.0) * sign
         return Float(max(-0.42, min(0.42, norm * 0.42)))
     }
@@ -1523,15 +1948,17 @@ final class MainWindowController: NSWindowController,
         trackedTowerShots.removeAll()
     }
 
+    // MARK: - Navigation & Shared Transitions
+
     private func handlePlayAgain() {
         matchEndSeq += 1
-        resultModal.hideAndReset()
+        quadResultModalOpen = false
         if lastRequestedMode == "quick" {
-            lobbyDidRequestQuickMatch()
+            startQuickMatch()
         } else if lastRequestedMode == "room" {
             returnToLobby(sendLeave: true)
         } else {
-            lobbyDidRequestStartBot()
+            startBotMatch()
         }
     }
 
@@ -1544,37 +1971,32 @@ final class MainWindowController: NSWindowController,
         currentReplayState = nil
         activeReplayId = nil
         inWaitingModal = false
+        quadModeModalOpen = false
+        quadSettingsModalOpen = false
+        quadResultModalOpen = false
+        quadFocusedInputKey = nil
+        quadUiView.blurTextInput()
         awaitingResumedSync = false
         snapshot = nil
+        quadOpponentDisconnectedRem = nil
+        quadMidfieldCrownCount = 0
+        quadCenterTitle = ""
+        quadCenterSub = ""
         cancelCardInteraction()
         resetCombatAudioState()
 
-        battleTopBar.isHidden = true
-        battleBottomBar.isHidden = true
-        battleBottomBar.resetState()
-        rightCrownBadges.isHidden = true
-        replayControlBar.isHidden = true
-        graphicsModal.dismiss()
-        waitingModal.isHidden = true
-        resultModal.hideAndReset()
-        vsBannerView.hideImmediately()
-        royalCenterCallout.hideImmediately()
-        towerCrownBanner.hideImmediately()
         fightBannerSeq += 1
         matchEndSeq += 1
-        eventBanner.hide()
-        disconnectWifiView.hide()
         overtimeBorderView.setActive(false)
-        finalCountdownView.reset()
         flyingCrownOverlay.clearAll()
         lastCountdownSecond = nil
         lastCountdownPhase = nil
         setSandboxPreview(false)
 
-        lobbyOverlay.isHidden = false
         arenaView.resetMatchState()
         arenaView.setMySide(0)
         audio.playBgm(.lobby, restart: false)
+        syncQuadUI()
         if network.isConnected {
             refreshReplays(showLoading: false)
         }
@@ -1583,16 +2005,11 @@ final class MainWindowController: NSWindowController,
     private func setSandboxPreview(_ enabled: Bool) {
         inSandboxPreview = enabled
         arenaView.setPreviewOrbit(enabled)
-        sandboxBar.isHidden = !enabled
-        if !inActiveMatch && !inWaitingModal {
-            lobbyOverlay.isHidden = enabled
-        }
+        syncQuadUI()
     }
 
     private func toggleMuteAll() {
         let muted = audio.toggleMute()
-        lobbyOverlay.setMuted(muted)
-        battleTopBar.setMuted(muted)
         showToast(muted ? "音频已静音" : "音频已开启")
     }
 
@@ -1612,7 +2029,21 @@ final class MainWindowController: NSWindowController,
         return true
     }
 
+    private func showCenterBanner(title: String, subtitle: String, colorHex: String, duration: TimeInterval) {
+        quadCenterTitle = title
+        quadCenterSub = subtitle
+        quadCenterColor = colorHex
+        quadCenterExpiry = ProcessInfo.processInfo.systemUptime + duration
+        syncQuadUI()
+    }
+
     private func showToast(_ text: String) {
-        toastBanner.show(text: text, accentHex: 0x60A5FA, autoHideAfter: 2.0)
+        if inSplash || quadBundleErrorMessage != nil {
+            toastBanner.show(text: text, accentHex: 0x60A5FA, autoHideAfter: 2.0)
+            return
+        }
+        quadToastText = text
+        quadToastExpiry = ProcessInfo.processInfo.systemUptime + 2.0
+        syncQuadUI()
     }
 }

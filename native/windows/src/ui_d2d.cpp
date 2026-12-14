@@ -166,6 +166,11 @@ bool UiD2D::init(
   artCache_.clear();
   pendingArtQueue_.clear();
   uniqueArtCount_ = 0;
+  assetsDir_ = assetsDir;
+  if (!quadEngine_.loadFromFile(assetsDir / quad_ui::gen::kBundleRelativePath, outErr)) {
+    return false;
+  }
+
   hasSplashArt_ = loadImageBitmap(assetsDir / "art" / "loading-splash.jpg", "loading_splash", {}, false);
   hasArenaBannerArt_ = loadImageBitmap(assetsDir / "art" / "arena-campus.png", "arena_campus", {}, false);
   queueAllArt(assetsDir);
@@ -176,6 +181,8 @@ bool UiD2D::init(
 }
 
 void UiD2D::shutdown() {
+  quadFmtCache_.clear();
+  lastQuadLayout_ = {};
   artCache_.clear();
   pendingArtQueue_.clear();
   uniqueArtCount_ = 0;
@@ -423,6 +430,9 @@ HitRect UiD2D::hitTest(float x, float y) const {
 }
 
 bool UiD2D::isPointOverBattleHud(float x, float y, float width, float height) const {
+  if (quadEngine_.isLoaded()) {
+    return isPointOverQuadHud(x, y);
+  }
   if (y > height - 150.0f) return true;
   if (y < 72.0f && x < 176.0f) return true;
   if (y < 64.0f && x > width - 106.0f) return true;
@@ -559,10 +569,12 @@ void UiD2D::drawElixirDropBadge(float cx, float cy, float size, const std::strin
       sink->Close();
 
       // Subtle dark drop shadow beneath teardrop
-      dc_->SetTransform(D2D1::Matrix3x2F::Translation(0.0f, 1.8f));
+      D2D1_MATRIX_3X2_F prevXform{};
+      dc_->GetTransform(&prevXform);
+      dc_->SetTransform(D2D1::Matrix3x2F::Translation(0.0f, 1.8f) * prevXform);
       brush_->SetColor(D2D1::ColorF(0.02f, 0.02f, 0.05f, 0.68f));
       dc_->FillGeometry(geo.Get(), brush_.Get());
-      dc_->SetTransform(D2D1::Matrix3x2F::Identity());
+      dc_->SetTransform(prevXform);
 
       // Vivid Clash Royale magenta-purple teardrop gradient (#FF7BFF -> #EC3AE8 -> #9E14B2)
       D2D1_GRADIENT_STOP stops[3] = {
@@ -700,10 +712,12 @@ void UiD2D::drawVectorCrown(float cx, float cy, float size, bool earned, float f
       sink->Close();
 
       // Drop shadow beneath crown
-      dc_->SetTransform(D2D1::Matrix3x2F::Translation(0.0f, 3.0f));
+      D2D1_MATRIX_3X2_F prevXform{};
+      dc_->GetTransform(&prevXform);
+      dc_->SetTransform(D2D1::Matrix3x2F::Translation(0.0f, 3.0f) * prevXform);
       brush_->SetColor(D2D1::ColorF(0.02f, 0.02f, 0.06f, earned ? 0.58f : 0.35f));
       dc_->FillGeometry(geo.Get(), brush_.Get());
-      dc_->SetTransform(D2D1::Matrix3x2F::Identity());
+      dc_->SetTransform(prevXform);
 
       if (earned) {
         D2D1_GRADIENT_STOP stops[3] = {
@@ -1025,13 +1039,15 @@ void UiD2D::drawNavIcon(int tabIndex, float cx, float cy, float size) {
     drawCrossedSwordsIcon(cx, cy, size * 0.96f, true);
   } else if (tabIndex == 1) {
     // Deck: Stacked Purple Cards with Gold Star
-    dc_->SetTransform(D2D1::Matrix3x2F::Rotation(-12.0f, D2D1::Point2F(cx - s * 0.25f, cy)));
+    D2D1_MATRIX_3X2_F prevXform{};
+    dc_->GetTransform(&prevXform);
+    dc_->SetTransform(D2D1::Matrix3x2F::Rotation(-12.0f, D2D1::Point2F(cx - s * 0.25f, cy)) * prevXform);
     fillRoundRect(makeRect(cx - s * 0.68f, cy - s * 0.78f, cx + s * 0.34f, cy + s * 0.72f), 3.0f,
                   colorFromHex(0x6d28d9), colorFromHex(0xc4b5fd), 1.1f);
-    dc_->SetTransform(D2D1::Matrix3x2F::Rotation(8.0f, D2D1::Point2F(cx + s * 0.15f, cy)));
+    dc_->SetTransform(D2D1::Matrix3x2F::Rotation(8.0f, D2D1::Point2F(cx + s * 0.15f, cy)) * prevXform);
     fillRoundRect(makeRect(cx - s * 0.36f, cy - s * 0.80f, cx + s * 0.68f, cy + s * 0.76f), 3.0f,
                   colorFromHex(0x9333ea), colorFromHex(0xe9d5ff), 1.2f);
-    dc_->SetTransform(D2D1::Matrix3x2F::Identity());
+    dc_->SetTransform(prevXform);
     brush_->SetColor(colorFromHex(0xfde047));
     dc_->FillEllipse(D2D1::Ellipse(D2D1::Point2F(cx + s * 0.15f, cy - s * 0.02f), s * 0.22f, s * 0.22f), brush_.Get());
   } else if (tabIndex == 2) {
@@ -4077,46 +4093,45 @@ void UiD2D::render(
 
   if (ui.screen == ScreenMode::Splash) {
     if (ui.splashStage == SplashStage::Exiting) {
-      drawLobby(ui, width, height);
-      hitRects_.clear();  // Ignore stray clicks while splash fades out
+      renderQuadScreens(ui, snap, width, height);
+      lastQuadLayout_ = {};
+      hitRects_.clear();
     }
     drawSplashOverlay(ui, width, height);
-    drawToast(ui, width);
+    if (ui.toastTimer > 0.0f && !ui.toastText.empty()) {
+      drawToast(ui, width);
+    }
     dc_->EndDraw();
     return;
   }
 
-  if (snap && (ui.screen == ScreenMode::Battle || ui.screen == ScreenMode::Result)) {
+  if (snap && (ui.screen == ScreenMode::Battle || ui.screen == ScreenMode::Result ||
+               ui.screen == ScreenMode::Sandbox || ui.screen == ScreenMode::Replay)) {
     drawWorldHud(ui, *snap, renderer);
-    if (ui.screen == ScreenMode::Battle) {
-      drawBattleChrome(ui, *snap, width, height);
-      drawVsIntroBanner(ui, width, height);
-      drawPhaseBanner(ui, width, height);
-      drawMidfieldCrownRow(ui, width, height);
+  }
+
+  renderQuadScreens(ui, snap, width, height);
+
+  if (snap && ui.screen == ScreenMode::Battle) {
+    // 3D -> Top-Right / Top-Left Dock Flying Crown VFX
+    for (const auto& fc : ui.flyingCrowns) {
+      float t = std::clamp(fc.progress, 0.0f, 1.0f);
+      float u = 1.0f - std::pow(1.0f - t, 3.0f);
+      float dstX = width - 48.0f;
+      float dstY = fc.forMine ? 100.0f : 44.0f;
+      float cx = fc.startX + (dstX - fc.startX) * u;
+      float cy = fc.startY + (dstY - fc.startY) * u - std::sin(t * kPi) * 58.0f;
+      float sz = 28.0f + 16.0f * std::sin(t * kPi);
+      drawVectorCrown(cx, cy, sz, true, 0.25f, fc.forMine);
     }
-    drawOuterPhoneRim(width, height);
-  } else if (snap && ui.screen == ScreenMode::Replay) {
-    drawWorldHud(ui, *snap, renderer);
-    drawReplayHud(ui, *snap, width, height);
-    drawOuterPhoneRim(width, height);
   }
 
-  if (ui.screen == ScreenMode::Lobby) {
-    drawLobby(ui, width, height);
-  } else if (ui.screen == ScreenMode::Waiting) {
-    drawLobby(ui, width, height);
-    drawWaitingModal(ui, width, height);
-  } else if (ui.screen == ScreenMode::Result) {
-    drawResultModal(ui, width, height);
-  }
-
-  if (ui.settingsModalOpen) {
-    drawSettingsModal(ui, width, height);
+  if (ui.screen == ScreenMode::Battle || ui.screen == ScreenMode::Replay ||
+      ui.screen == ScreenMode::Sandbox || (ui.screen == ScreenMode::Result && snap)) {
+    drawOuterPhoneRim(width, height);
   }
 
   drawReconnectBanner(ui, width);
-  // Topmost Toast is ALWAYS drawn dead last so modals never occlude it!
-  drawToast(ui, width);
 
   dc_->EndDraw();
 }

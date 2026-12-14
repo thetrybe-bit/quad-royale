@@ -858,6 +858,7 @@ void App::updateAndRender(float dt) {
     if (ui_.pressAnim <= 0.001f) {
       ui_.pressedAction = UiAction::None;
       ui_.pressedIndex = -1;
+      ui_.quadPressedId.clear();
     }
   }
   for (size_t i = 0; i < ui_.localCallouts.size();) {
@@ -905,7 +906,8 @@ void App::updateAndRender(float dt) {
   }
 
   const GameStateSnapshot* activeSnap =
-      (ui_.screen == ScreenMode::Battle || ui_.screen == ScreenMode::Replay || ui_.screen == ScreenMode::Result) && hasLiveSnap_
+      (ui_.screen == ScreenMode::Battle || ui_.screen == ScreenMode::Replay ||
+       ui_.screen == ScreenMode::Sandbox || ui_.screen == ScreenMode::Result) && hasLiveSnap_
           ? &liveSnap_
           : &showcaseSnap_;
 
@@ -1186,6 +1188,194 @@ void App::triggerAction(const HitRect& hit) {
   }
 }
 
+void App::triggerQuadAction(const quadui::QuadHitRect& hit) {
+  using QA = quad_ui::gen::QuadActionId;
+  if (hit.action == QA::None) return;
+
+  auto applyGfx = [&]() {
+    renderer_.applyGraphicsSettings(ui_.graphics);
+    persistSettings();
+  };
+
+  switch (hit.action) {
+    case QA::OpenModeModal:
+      audio_.playSfx(SfxId::UiClick);
+      ui_.modeModalOpen = true;
+      ui_.focusedField = FocusField::None;
+      return;
+    case QA::CloseModeModal:
+      audio_.playSfx(SfxId::UiClick);
+      ui_.modeModalOpen = false;
+      ui_.focusedField = FocusField::None;
+      return;
+    case QA::ModalBackdrop:
+      if (ui_.modeModalOpen) ui_.modeModalOpen = false;
+      else if (ui_.settingsModalOpen) ui_.settingsModalOpen = false;
+      ui_.focusedField = FocusField::None;
+      return;
+    case QA::CycleBotDifficulty: {
+      audio_.playSfx(SfxId::UiClick);
+      if (ui_.botDifficulty == "easy") ui_.botDifficulty = "normal";
+      else if (ui_.botDifficulty == "normal") ui_.botDifficulty = "hard";
+      else ui_.botDifficulty = "easy";
+      persistSettings();
+      const char* lbl = (ui_.botDifficulty == "easy") ? "简单" : (ui_.botDifficulty == "hard" ? "困难" : "普通");
+      showToast(std::string("人机难度已切换为：") + lbl, 1.6f);
+      return;
+    }
+    case QA::ResetDeck:
+      audio_.playSfx(SfxId::UiClick);
+      ui_.deck.assign(DEFAULT_DECK_IDS.begin(), DEFAULT_DECK_IDS.end());
+      persistSettings();
+      showToast("已恢复默认推荐 8 卡配置", 1.8f);
+      return;
+    case QA::SelectEncyCard:
+      audio_.playSfx(SfxId::UiClick);
+      if (!hit.param.empty()) ui_.inspectedCard = hit.param;
+      return;
+    case QA::ToggleGfxBlur:
+      audio_.playSfx(SfxId::UiClick);
+      ui_.gfxBlurOff = !ui_.gfxBlurOff;
+      showToast(ui_.gfxBlurOff ? "UI 动态模糊已关闭" : "UI 动态模糊已开启", 1.5f);
+      return;
+    case QA::Preview3d:
+      audio_.playSfx(SfxId::UiClick);
+      ui_.settingsModalOpen = false;
+      ui_.modeModalOpen = false;
+      liveSnap_ = makeSmokeBattleSnapshot();
+      hasLiveSnap_ = true;
+      ui_.screen = ScreenMode::Sandbox;
+      audio_.setBgm(BgmMode::Battle);
+      showToast("进入 3D 校园沙盘实景测试", 1.8f);
+      return;
+    case QA::PreviewFire: {
+      audio_.playSfx(SfxId::TowerFire);
+      if (!hasLiveSnap_) liveSnap_ = makeSmokeBattleSnapshot();
+      hasLiveSnap_ = true;
+      ProjectileSnapshot p;
+      p.id = "sandbox_emp_" + std::to_string(static_cast<int>(ui_.timeSec * 100.0f));
+      p.owner = 0;
+      p.style = "emp_pulse";
+      p.x = 3.6f;
+      p.y = 20.5f;
+      p.targetX = 11.5f;
+      p.targetY = 11.5f;
+      p.progress = 0.25f;
+      liveSnap_.projectiles.push_back(std::move(p));
+      if (liveSnap_.projectiles.size() > 8) liveSnap_.projectiles.erase(liveSnap_.projectiles.begin());
+      liveSnap_.towers[1].attackAnim = 0.28f;
+      showToast("沙盘开火测试脉冲已发射", 1.2f);
+      return;
+    }
+    case QA::PreviewReset:
+      audio_.playSfx(SfxId::UiClick);
+      liveSnap_ = makeSmokeBattleSnapshot();
+      hasLiveSnap_ = true;
+      renderer_.resetMatchVisuals();
+      showToast("3D 沙盘场景已重置", 1.4f);
+      return;
+    case QA::PreviewBack:
+      audio_.playSfx(SfxId::UiClick);
+      hasLiveSnap_ = false;
+      ui_.screen = ScreenMode::Lobby;
+      ui_.settingsModalOpen = true;
+      audio_.setBgm(BgmMode::Lobby);
+      return;
+    case QA::CopyLanUrl: {
+      audio_.playSfx(SfxId::UiClick);
+      std::wstring w = utf8ToWide(ui_.serverInput);
+      if (!w.empty() && OpenClipboard(hwnd_)) {
+        EmptyClipboard();
+        size_t bytes = (w.size() + 1) * sizeof(wchar_t);
+        if (HGLOBAL hg = GlobalAlloc(GMEM_MOVEABLE, bytes)) {
+          if (void* ptr = GlobalLock(hg)) {
+            std::memcpy(ptr, w.data(), bytes);
+            GlobalUnlock(hg);
+            SetClipboardData(CF_UNICODETEXT, hg);
+          } else {
+            GlobalFree(hg);
+          }
+        }
+        CloseClipboard();
+      }
+      showToast("已复制服务器地址：" + ui_.serverInput, 1.8f);
+      return;
+    }
+    case QA::SwitchTab: {
+      int idx = 0;
+      if (hit.param == "deck") idx = 1;
+      else if (hit.param == "ency") idx = 2;
+      else if (hit.param == "replays") idx = 3;
+      triggerAction({{}, UiAction::SwitchTab, hit.param, idx});
+      return;
+    }
+    case QA::SetGfxShadow: {
+      int sz = (hit.param == "off") ? 0 : (hit.param == "medium" ? 1024 : 2048);
+      triggerAction({{}, UiAction::SetGfxShadow, hit.param, sz});
+      return;
+    }
+    case QA::SetGfxScale: {
+      int pct = (hit.param == "low") ? 70 : (hit.param == "med" ? 85 : 100);
+      triggerAction({{}, UiAction::SetGfxScale, hit.param, pct});
+      return;
+    }
+    case QA::ToggleGfxMsaa:
+      audio_.playSfx(SfxId::UiClick);
+      ui_.graphics.msaaEnabled = !ui_.graphics.msaaEnabled;
+      ui_.graphics.preset = "custom";
+      applyGfx();
+      return;
+    case QA::ToggleGfxParticles:
+      audio_.playSfx(SfxId::UiClick);
+      ui_.graphics.fullParticles = !ui_.graphics.fullParticles;
+      ui_.graphics.preset = "custom";
+      applyGfx();
+      return;
+    case QA::ReplaySetSpeed: {
+      int nextSp = (ui_.replaySpeed == 1) ? 2 : (ui_.replaySpeed == 2 ? 4 : 1);
+      triggerAction({{}, UiAction::ReplaySetSpeed, {}, nextSp});
+      return;
+    }
+    default:
+      break;
+  }
+
+  UiAction mapped = UiAction::None;
+  switch (hit.action) {
+    case QA::FocusServer: mapped = UiAction::FocusServer; break;
+    case QA::ApplyServer: mapped = UiAction::ApplyServer; break;
+    case QA::ToggleInfiniteLobby: mapped = UiAction::ToggleInfiniteLobby; break;
+    case QA::SetBotDifficulty: mapped = UiAction::SetBotDifficulty; break;
+    case QA::StartBot: ui_.modeModalOpen = false; mapped = UiAction::StartBot; break;
+    case QA::QuickMatch: ui_.modeModalOpen = false; mapped = UiAction::QuickMatch; break;
+    case QA::CreateRoom: ui_.modeModalOpen = false; mapped = UiAction::CreateRoom; break;
+    case QA::FocusRoomCode: mapped = UiAction::FocusRoomCode; break;
+    case QA::JoinRoom: ui_.modeModalOpen = false; mapped = UiAction::JoinRoom; break;
+    case QA::ToggleDeckCard: mapped = UiAction::ToggleDeckCard; break;
+    case QA::RefreshReplays: mapped = UiAction::RefreshReplays; break;
+    case QA::ReplaySplash: mapped = UiAction::ReplaySplash; break;
+    case QA::WatchReplay: mapped = UiAction::WatchReplay; break;
+    case QA::ReplayTogglePause: mapped = UiAction::ReplayTogglePause; break;
+    case QA::ReplayFlipSide: mapped = UiAction::ReplayFlipSide; break;
+    case QA::StopReplay: mapped = UiAction::StopReplay; break;
+    case QA::OpenSettings: mapped = UiAction::OpenSettings; break;
+    case QA::CloseSettings: mapped = UiAction::CloseSettings; break;
+    case QA::SetGfxPreset: mapped = UiAction::SetGfxPreset; break;
+    case QA::SetTrayTheme: mapped = UiAction::SetTrayTheme; break;
+    case QA::CancelWaiting: mapped = UiAction::CancelWaiting; break;
+    case QA::ToggleMute: mapped = UiAction::ToggleMute; break;
+    case QA::ToggleInfiniteBattle: mapped = UiAction::ToggleInfiniteBattle; break;
+    case QA::LeaveMatch: mapped = UiAction::LeaveMatch; break;
+    case QA::HandSlotDown: mapped = UiAction::HandSlotDown; break;
+    case QA::PlayAgain: mapped = UiAction::PlayAgain; break;
+    case QA::BackToLobby: mapped = UiAction::BackToLobby; break;
+    default: break;
+  }
+  if (mapped != UiAction::None) {
+    triggerAction({{}, mapped, hit.param, hit.index});
+  }
+}
+
 void App::deploySelectedAt(float screenX, float screenY) {
   if (ui_.screen != ScreenMode::Battle || !hasLiveSnap_ || ui_.selectedSlot < 0) return;
   if (static_cast<size_t>(ui_.selectedSlot) >= liveSnap_.hand.size()) return;
@@ -1223,6 +1413,41 @@ void App::onMouseDown(float x, float y) {
   // Strictly no click-to-skip during opening splash!
   if (ui_.screen == ScreenMode::Splash) return;
 
+  if (uiD2d_.isQuadEngineLoaded()) {
+    auto qHit = uiD2d_.hitTestQuad(x, y);
+    if (qHit.has_value()) {
+      ui_.quadPressedId = qHit->id;
+      ui_.pressAnim = 1.0f;
+      pointerDownButton_ = true;
+
+      using QA = quad_ui::gen::QuadActionId;
+      if (qHit->action == QA::HandSlotDown &&
+          ui_.screen == ScreenMode::Battle && !ui_.settingsModalOpen && !ui_.modeModalOpen) {
+        ui_.selectedSlot = qHit->index;
+        ui_.dragCardId = qHit->param;
+        pointerDownOnHand_ = true;
+        SetCapture(hwnd_);
+        audio_.playSfx(SfxId::UiClick);
+        return;
+      }
+
+      if (qHit->action != QA::FocusServer && qHit->action != QA::FocusRoomCode) {
+        ui_.focusedField = FocusField::None;
+      }
+      if (qHit->action != QA::None) {
+        triggerQuadAction(*qHit);
+      }
+      return;
+    }
+
+    ui_.focusedField = FocusField::None;
+    if (ui_.screen == ScreenMode::Battle && !ui_.settingsModalOpen && !ui_.modeModalOpen &&
+        ui_.selectedSlot >= 0 && !uiD2d_.isPointOverQuadHud(x, y)) {
+      deploySelectedAt(x, y);
+    }
+    return;
+  }
+
   HitRect hit = uiD2d_.hitTest(x, y);
   if (hit.action != UiAction::None) {
     ui_.pressedAction = hit.action;
@@ -1259,7 +1484,7 @@ void App::onMouseMove(float x, float y) {
   ui_.mouseX = x;
   ui_.mouseY = y;
 
-  if (ui_.screen != ScreenMode::Battle || !hasLiveSnap_ || ui_.settingsModalOpen) {
+  if (ui_.screen != ScreenMode::Battle || !hasLiveSnap_ || ui_.settingsModalOpen || ui_.modeModalOpen) {
     ui_.preview.active = false;
     return;
   }
@@ -1309,15 +1534,20 @@ void App::onRightClick() {
 }
 
 void App::onMouseWheel(int delta) {
-  if (ui_.screen == ScreenMode::Lobby && !ui_.settingsModalOpen) {
+  if (ui_.screen == ScreenMode::Lobby && !ui_.settingsModalOpen && !ui_.modeModalOpen) {
     if (ui_.lobbyTab == LobbyTab::Deck) {
-      float maxScroll = 340.0f;
+      float contentH = uiD2d_.quadScrollContentHeight("deck_pool");
+      float viewH = uiD2d_.quadScrollViewportHeight("deck_pool");
+      float maxScroll = (contentH > 1.0f && viewH > 1.0f) ? std::max(0.0f, contentH - viewH) : 340.0f;
       ui_.deckScroll = std::clamp(ui_.deckScroll - static_cast<float>(delta) * 0.45f, 0.0f, maxScroll);
     } else if (ui_.lobbyTab == LobbyTab::Encyclopedia) {
       float maxScroll = std::max(0.0f, static_cast<float>(allEncyclopediaEntries().size()) * 102.0f - 480.0f);
       ui_.encyScroll = std::clamp(ui_.encyScroll - static_cast<float>(delta) * 0.45f, 0.0f, maxScroll);
     } else if (ui_.lobbyTab == LobbyTab::Replays) {
-      float maxScroll = std::max(0.0f, static_cast<float>(ui_.replays.size()) * 124.0f - 480.0f);
+      float contentH = uiD2d_.quadScrollContentHeight("replays");
+      float viewH = uiD2d_.quadScrollViewportHeight("replays");
+      float maxScroll = (contentH > 1.0f && viewH > 1.0f) ? std::max(0.0f, contentH - viewH)
+                                                          : std::max(0.0f, static_cast<float>(ui_.replays.size()) * 80.0f - 420.0f);
       ui_.replayScroll = std::clamp(ui_.replayScroll - static_cast<float>(delta) * 0.45f, 0.0f, maxScroll);
     }
   }
@@ -1367,8 +1597,14 @@ void App::onKeyDown(WPARAM vk) {
   }
 
   if (vk == VK_ESCAPE) {
-    if (ui_.settingsModalOpen) ui_.settingsModalOpen = false;
-    else if (ui_.screen == ScreenMode::Replay) exitReplayToLobby(true);
+    if (ui_.modeModalOpen) ui_.modeModalOpen = false;
+    else if (ui_.settingsModalOpen) ui_.settingsModalOpen = false;
+    else if (ui_.screen == ScreenMode::Sandbox) {
+      hasLiveSnap_ = false;
+      ui_.screen = ScreenMode::Lobby;
+      ui_.settingsModalOpen = true;
+      audio_.setBgm(BgmMode::Lobby);
+    } else if (ui_.screen == ScreenMode::Replay) exitReplayToLobby(true);
     else onRightClick();
   } else if (vk == 'M') {
     audio_.toggleMute();
@@ -1691,7 +1927,16 @@ int App::runSmokeTest(const LaunchOptions& opts, std::string& outLog) {
       << " (" << ((artCnt >= 14 && splashArtOk && arenaArtOk) ? "PASS" : "FAIL") << ")\n";
   if (artCnt < 10 || !splashArtOk || !arenaArtOk) ok = false;
 
-  // 8. Render requested frame (splash logo / splash loading / replay / battle / lobby) & verify GPU Instanced Batching!
+  // 7b. QuadUI JSON bundle load & layout solver self-test (1:1 nav_bar 1.45x + 10px pop & battle pass-through)
+  {
+    std::string qErr;
+    bool qOk = quadui::QuadUiEngine::validateSelfTest(uiD2d_.quadEngine(), &qErr);
+    log << "  quadui_bundle: version=" << uiD2d_.quadEngine().version()
+        << " selftest=" << (qOk ? "PASS" : ("FAIL: " + qErr)) << "\n";
+    if (!qOk) ok = false;
+  }
+
+  // 8. Render requested frame (splash / lobby / deck / modes / settings / replay / battle / result) & verify GPU Instanced Batching!
   liveSnap_ = makeSmokeBattleSnapshot();
   hasLiveSnap_ = true;
   ui_.wsConnected = true;
@@ -1699,6 +1944,10 @@ int App::runSmokeTest(const LaunchOptions& opts, std::string& outLog) {
   ui_.selectedSlot = -1;
   ui_.preview = {false, "", 0.0f, 0.0f};
   ui_.countdownPop = 0.0f;
+  if (!opts.trayThemeOverride.empty()) {
+    ui_.trayTheme = opts.trayThemeOverride;
+    sanitizeTrayTheme(ui_.trayTheme);
+  }
 
   if (opts.splashStage == "logo") {
     ui_.screen = ScreenMode::Splash;
@@ -1724,7 +1973,8 @@ int App::runSmokeTest(const LaunchOptions& opts, std::string& outLog) {
     ui_.resultTrophyDelta = 30;
     ui_.record.trophies = 1230;
     ui_.matchOverIntroTimer = 0.0f;  // Static screenshot shows full twin-ribbon result immediately!
-    ui_.resultElapsed = 1.08f;  // All 3 golden cyan-band crowns stamped with crisp starburst rays on velvet pillows!
+    ui_.resultElapsed = 1.08f;
+    ui_.resultCrownsStamped = 3;     // All 3 golden cyan-band crowns stamped with crisp starburst rays!
   } else if (opts.smokeReplayView) {
     ui_.screen = ScreenMode::Replay;
     ui_.replayId = "r_smoke_01";
@@ -1734,18 +1984,23 @@ int App::runSmokeTest(const LaunchOptions& opts, std::string& outLog) {
     ui_.replayPaused = false;
     ui_.replayViewSide = 0;
     ui_.replayEnded = false;
+  } else if (opts.smokeBattleView) {
+    ui_.screen = ScreenMode::Battle;
+    ui_.vsOpponentLabel = "校园 AI · 普通";
+    ui_.selectedSlot = 2;  // Select non-Spell "轮滑冲锋手" -> showcases 3D Crimson Spawn-Restriction Overlay!
+    ui_.elixirPipFlash = 0.65f;
+    ui_.lastElixirInt = 3;
+    ui_.localCallouts.push_back({9.0f, 3.6f, 1.05f, 1.45f, "国王塔苏醒!", 0xfde047});
+    ui_.deployFloats.push_back({6.4f, 20.4f, 1.95f, 0.20f, 0.95f, "野狗", 2});
   } else {
-    ui_.screen = opts.smokeBattleView ? ScreenMode::Battle : ScreenMode::Lobby;
-    if (opts.smokeBattleView) {
-      ui_.trayTheme = "wood";  // Showcase default classic walnut-oak tray!
-      ui_.vsOpponentLabel = "校园 AI · 普通";
-      ui_.selectedSlot = 2;  // Select non-Spell "轮滑冲锋手" -> showcases 3D Crimson Spawn-Restriction Overlay!
-      ui_.elixirPipFlash = 0.65f;
-      ui_.lastElixirInt = 3;
-      ui_.localCallouts.push_back({9.0f, 3.6f, 1.05f, 1.45f, "国王塔苏醒!", 0xfde047});
-      // Showcase authentic CR borderless Deploy Float ("野狗 / -2") right above our deploying wild dog!
-      ui_.deployFloats.push_back({6.4f, 20.4f, 1.95f, 0.20f, 0.95f, "野狗", 2});
+    ui_.screen = ScreenMode::Lobby;
+    if (opts.smokeDeckView) {
+      ui_.lobbyTab = LobbyTab::Deck;
+    } else if (opts.smokeLobbyView) {
+      ui_.lobbyTab = LobbyTab::Battle;
     }
+    if (opts.smokeModeModal) ui_.modeModalOpen = true;
+    if (opts.smokeSettingsModal) ui_.settingsModalOpen = true;
   }
 
   for (int f = 0; f < 3; ++f) {

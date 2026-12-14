@@ -13,6 +13,8 @@ add_executable(QuadRoyale WIN32
   src/audio.cpp
   src/renderer3d.cpp
   src/ui_d2d.cpp
+  src/quad_ui_engine.cpp
+  src/quad_ui_d2d.cpp
 )
 
 target_compile_definitions(QuadRoyale PRIVATE
