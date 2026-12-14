@@ -331,6 +331,9 @@ class GameClient {
   private announcedDouble = false;
   private announcedOvertime = false;
   private lastCountdownSec = -1;
+  private prevAwakeKingIds = new Set<string>();
+  private elixirFullSoundArmed = true;
+  private matchHandSeeded = false;
 
   // HUD dirty-check cache (eliminates redundant 20Hz DOM writes)
   private lastTimerText = '';
@@ -1510,7 +1513,10 @@ class GameClient {
     this.seenVfxIds.clear();
     this.prevTowerAttackAnim.clear();
     this.prevDestroyedTowerIds.clear();
+    this.prevAwakeKingIds.clear();
     this.trackedTowerShots.clear();
+    this.elixirFullSoundArmed = true;
+    this.matchHandSeeded = false;
     this.lastCountdownSec = -1;
     this.finalCountdownEl.classList.add('hidden');
     this.overtimeFrameEl.classList.add('hidden');
@@ -2411,12 +2417,18 @@ class GameClient {
     }
     this.prevTowerAttackAnim.clear();
     this.prevDestroyedTowerIds.clear();
+    this.prevAwakeKingIds.clear();
     for (const t of snap.towers) {
       this.prevTowerAttackAnim.set(t.id, t.attackAnim);
       if (t.destroyed) {
         this.prevDestroyedTowerIds.add(t.id);
       }
+      if (t.role === 'king' && !t.destroyed && t.awake) {
+        this.prevAwakeKingIds.add(t.id);
+      }
     }
+    this.elixirFullSoundArmed = !snap.infiniteElixir && snap.elixir < snap.maxElixir - 0.1;
+    this.matchHandSeeded = true;
     this.trackedTowerShots.clear();
 
     if (snap.phase === 'overtime' || snap.doubleElixir) {
@@ -2560,6 +2572,10 @@ class GameClient {
         this.prevNextCard = null;
         this.announcedDouble = false;
         this.announcedOvertime = false;
+        this.prevAwakeKingIds.clear();
+        this.elixirFullSoundArmed = true;
+        this.matchHandSeeded = false;
+        this.sound.playMatchStartHorn();
         this.showEventBanner(
           msg.mode === 'bot' && this.localInfiniteElixir
             ? '1阶 · 摩登都市校园 — 无限圣水开战!'
@@ -2790,7 +2806,13 @@ class GameClient {
 
     this.pendingDeploySlot = slot;
     this.pendingDeployUntilMs = nowMs + 280;
-    this.sound.playDeploy();
+    const deployWeight: 'heavy' | 'light' | 'spell' =
+      card.kind === 'spell' || card.kind === 'trap'
+        ? 'spell'
+        : card.id === 'pe_juggernaut' || card.id === 'disco_zombie' || card.id === 'buyi_kennel'
+          ? 'heavy'
+          : 'light';
+    this.sound.playDeploy(deployWeight);
     this.send({ type: 'PLAY_CARD', slotIndex: slot, x: wx, y: wy });
     this.selectedSlot = null;
     this.syncHandDom();
@@ -2891,15 +2913,20 @@ class GameClient {
       void this.sound.playBgm('overtime', { fadeInMs: 400, fadeOutMs: 350, keepCurrentIfMissing: true });
     } else if (snap.doubleElixir && !this.announcedDouble && snap.phase !== 'overtime') {
       this.announcedDouble = true;
+      this.sound.playDoubleElixirGong();
       this.showEventBanner('最后 60 秒 · 双倍圣水 ×2!', 'double');
       void this.sound.playBgm('overtime', { fadeInMs: 400, fadeOutMs: 350, keepCurrentIfMissing: true });
     }
 
-    // Detect newly destroyed towers for flying crown animation
+    // Detect newly destroyed towers for flying crown animation + King awakening SFX
     for (const t of snap.towers) {
       if (t.destroyed && !this.prevDestroyedTowerIds.has(t.id)) {
         this.prevDestroyedTowerIds.add(t.id);
         this.launchFlyingCrown(t.id, t.owner !== snap.mySide);
+      }
+      if (t.role === 'king' && !t.destroyed && t.awake && !this.prevAwakeKingIds.has(t.id)) {
+        this.prevAwakeKingIds.add(t.id);
+        this.sound.playKingWake();
       }
     }
 
@@ -2955,6 +2982,12 @@ class GameClient {
       this.lastFullElixirUi = isFull;
       this.elixirFillEl.classList.toggle('full-elixir', isFull);
     }
+    if (!isInfinite && snap.elixir < snap.maxElixir - 0.1) {
+      this.elixirFullSoundArmed = true;
+    } else if (!isInfinite && isFull && this.elixirFullSoundArmed && this.prevElixirFloor >= 0 && this.inActiveMatch) {
+      this.elixirFullSoundArmed = false;
+      this.sound.playElixirFull();
+    }
 
     if (!isInfinite && this.prevElixirFloor >= 0 && floorElixir > this.prevElixirFloor) {
       this.restartCssAnimation(this.elixirDropBadge, 'elixir-tick');
@@ -2989,6 +3022,8 @@ class GameClient {
 
     const nowMs = performance.now();
     const isInfinite = Boolean(snap.infiniteElixir);
+    let cycledAny = false;
+    const hadSeededHand = this.matchHandSeeded;
 
     snap.hand.forEach((cardId, idx) => {
       const dom = this.handSlotDoms[idx];
@@ -3016,6 +3051,9 @@ class GameClient {
 
         if (hadPrev) {
           this.restartCssAnimation(dom.btn, 'cycle-in');
+          if (hadSeededHand) {
+            cycledAny = true;
+          }
         }
       }
 
@@ -3030,6 +3068,9 @@ class GameClient {
 
       if (!dom.affordable && affordable) {
         this.restartCssAnimation(dom.btn, 'ready-pop');
+        if (hadSeededHand && this.inActiveMatch && !this.replayMode && !this.previewMode) {
+          this.sound.playCardReady();
+        }
       }
       dom.affordable = affordable;
 
@@ -3037,6 +3078,12 @@ class GameClient {
       dom.btn.classList.toggle('unaffordable', !affordable);
       dom.btn.classList.toggle('pending-deploy', isPending);
     });
+
+    if (!hadSeededHand) {
+      this.matchHandSeeded = true;
+    } else if (cycledAny && this.inActiveMatch && !this.replayMode && !this.previewMode) {
+      this.sound.playCardCycle();
+    }
   }
 
   private showEventBanner(text: string, style: 'normal' | 'double' | 'overtime' = 'normal'): void {

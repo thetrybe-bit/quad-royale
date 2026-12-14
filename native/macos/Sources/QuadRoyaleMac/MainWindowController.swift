@@ -84,6 +84,12 @@ final class MainWindowController: NSWindowController,
     private var seenAudioVfxOrder: [String] = []
     private var prevTowerAttackAnim: [String: Double] = [:]
     private var trackedTowerShots: [String: TrackedTowerShot] = [:]
+    private var prevDestroyedTowerIds: Set<String> = []
+    private var prevAwakeKingIds: Set<String> = []
+    private var prevHandCards: [CardId] = []
+    private var prevAffordableSlots: [Bool] = []
+    private var elixirFullSoundArmed: Bool = true
+    private var prevElixirPositiveForFull: Bool = false
     private var announcedDouble: Bool = false
     private var announcedOvertime: Bool = false
 
@@ -600,6 +606,7 @@ final class MainWindowController: NSWindowController,
                     ? "1阶 · 摩登都市校园 — 无限圣水开战!"
                     : "1阶 · 摩登都市校园 — 开战!"
                 eventBanner.show(text: startMsg, accentHex: 0x38BDF8, autoHideAfter: 2.2)
+                audio.playMatchStartHorn()
                 audio.playBgm(.battle, restart: true)
             }
 
@@ -666,6 +673,13 @@ final class MainWindowController: NSWindowController,
             awaitingResumedSync = false
             announcedDouble = snap.doubleElixir
             announcedOvertime = (snap.phase == .overtime)
+            prevDestroyedTowerIds = Set(snap.towers.filter { $0.destroyed }.map { $0.id })
+            prevAwakeKingIds = Set(snap.towers.filter { $0.role == .king && !$0.destroyed && $0.awake }.map { $0.id })
+            prevHandCards = snap.hand
+            let isInf = snap.infiniteElixir ?? false
+            prevAffordableSlots = snap.hand.map { isInf || (snap.elixir + 1e-4) >= Double(CardCatalog.card(for: $0).cost) }
+            elixirFullSoundArmed = !isInf && snap.elixir < (snap.maxElixir - 0.1)
+            prevElixirPositiveForFull = true
             if snap.phase == .overtime || snap.doubleElixir {
                 audio.playBgm(.overtime, restart: false, keepCurrentIfMissing: true)
             }
@@ -948,7 +962,7 @@ final class MainWindowController: NSWindowController,
         // <16ms immediate client-side optimistic deploy ring before server round-trip
         let optimisticRadius = card.spell?.radius ?? card.trap?.triggerRadius ?? card.unit.map { $0.radius + 0.45 } ?? 1.15
         arenaView.addOptimisticDeployRing(wx: wx, wy: wy, radius: optimisticRadius, isMine: true)
-        audio.playDeploy()
+        audio.playDeploy(cardId: cardId)
         _ = network.send(.playCard(slotIndex: slot, x: wx, y: wy))
         cancelCardInteraction()
     }
@@ -967,6 +981,7 @@ final class MainWindowController: NSWindowController,
         } else if snap.doubleElixir && !announcedDouble && snap.phase != .overtime {
             announcedDouble = true
             eventBanner.show(text: "最后 1 分钟 · 双倍圣水 ×2", accentHex: 0xC084FC, autoHideAfter: 2.2)
+            audio.playDoubleElixirGong()
             audio.playBgm(.overtime, restart: false, keepCurrentIfMissing: true)
         }
 
@@ -1229,7 +1244,7 @@ final class MainWindowController: NSWindowController,
             case .empBlast: audio.playEmpBlast()
             case .summonBurst: audio.playSummon()
             case .biteSlash: audio.playBite()
-            case .crownExplosion: audio.playCrown()
+            case .crownExplosion: break // Handled per-tower via playTowerCollapse(isKing:)
             default: break
             }
         }
@@ -1238,8 +1253,16 @@ final class MainWindowController: NSWindowController,
             seenAudioVfxIds.remove(old)
         }
 
-        // Tower firing SFX detection
+        // Tower collapse, King awakening & tower firing SFX detection
         for t in snap.towers {
+            if t.destroyed && !prevDestroyedTowerIds.contains(t.id) {
+                prevDestroyedTowerIds.insert(t.id)
+                audio.playTowerCollapse(isKing: t.role == .king)
+            }
+            if t.role == .king && !t.destroyed && t.awake && !prevAwakeKingIds.contains(t.id) {
+                prevAwakeKingIds.insert(t.id)
+                audio.playKingWake()
+            }
             let prev = prevTowerAttackAnim[t.id] ?? 0.0
             if !t.destroyed && t.attackAnim > prev + 0.05 {
                 audio.playTowerFire(
@@ -1249,6 +1272,36 @@ final class MainWindowController: NSWindowController,
                 )
             }
             prevTowerAttackAnim[t.id] = t.attackAnim
+        }
+
+        // Active live match hand cycle, card ready & elixir full cues
+        if inActiveMatch && !inReplayMode {
+            let isInf = snap.infiniteElixir ?? false
+            if !isInf {
+                if snap.elixir < (snap.maxElixir - 0.1) {
+                    elixirFullSoundArmed = true
+                } else if snap.elixir >= (snap.maxElixir - 0.01) && elixirFullSoundArmed && prevElixirPositiveForFull {
+                    elixirFullSoundArmed = false
+                    audio.playElixirFull()
+                }
+                prevElixirPositiveForFull = true
+            }
+
+            let nextAffordable = snap.hand.map {
+                isInf || (snap.elixir + 1e-4) >= Double(CardCatalog.card(for: $0).cost)
+            }
+            if !prevHandCards.isEmpty {
+                if snap.hand != prevHandCards {
+                    audio.playCardCycle()
+                } else if prevAffordableSlots.count == nextAffordable.count {
+                    for i in 0..<nextAffordable.count where !prevAffordableSlots[i] && nextAffordable[i] {
+                        audio.playCardReady()
+                        break
+                    }
+                }
+            }
+            prevHandCards = snap.hand
+            prevAffordableSlots = nextAffordable
         }
 
         // Tower shot impact SFX detection
@@ -1299,6 +1352,12 @@ final class MainWindowController: NSWindowController,
         seenAudioVfxIds.removeAll()
         seenAudioVfxOrder.removeAll()
         prevTowerAttackAnim.removeAll()
+        prevDestroyedTowerIds.removeAll()
+        prevAwakeKingIds.removeAll()
+        prevHandCards.removeAll()
+        prevAffordableSlots.removeAll()
+        elixirFullSoundArmed = true
+        prevElixirPositiveForFull = false
         trackedTowerShots.removeAll()
     }
 
