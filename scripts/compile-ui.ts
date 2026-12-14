@@ -350,6 +350,7 @@ function makeMockValidationState(showServerConfig: boolean): QuadUiState {
   return {
     flags: {
       hasWaitingCode: true,
+      hasReplays: true,
       modeModalOpen: true,
       settingsModalOpen: true,
       inLobby: true,
@@ -524,9 +525,14 @@ export function validateCompiledUi(bundle: QuadUiBundle): string[] {
     [500, 880],
     [420, 700]
   ];
+  const emptyReplayState = makeMockValidationState(true);
+  emptyReplayState.flags.hasReplays = false;
+  emptyReplayState.lists.replays = [];
+
   const stateVariants: Array<[string, QuadUiState]> = [
     ['serverConfig=true', makeMockValidationState(true)],
-    ['serverConfig=false', makeMockValidationState(false)]
+    ['serverConfig=false', makeMockValidationState(false)],
+    ['hasReplays=false', emptyReplayState]
   ];
 
   for (const [w, h] of viewports) {

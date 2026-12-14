@@ -157,10 +157,14 @@ export class QuadUiCanvasRenderer {
   private images = new Map<string, HTMLImageElement>();
   private diamondTileCanvas: HTMLCanvasElement | null = null;
   private diamondPattern: CanvasPattern | null = null;
-  private woodGrainCanvas: HTMLCanvasElement | null = null;
-  private woodGrainPattern: CanvasPattern | null = null;
-  private obsidianGrainCanvas: HTMLCanvasElement | null = null;
-  private obsidianGrainPattern: CanvasPattern | null = null;
+
+  private readonly onCanvasContextLost = (): void => {
+    this.resetCachedPatterns();
+  };
+
+  private readonly onCanvasContextRestored = (): void => {
+    this.resetCachedPatterns();
+  };
 
   private cardReadyFlashAt = new Map<string, number>();
   private lastCardFlashVal = new Map<string, number>();
@@ -173,8 +177,21 @@ export class QuadUiCanvasRenderer {
     const ctx = canvas.getContext('2d', { alpha: true });
     if (!ctx) throw new Error('QuadUI 2D context unavailable');
     this.ctx = ctx;
+    this.canvas.addEventListener('contextlost', this.onCanvasContextLost);
+    this.canvas.addEventListener('contextrestored', this.onCanvasContextRestored);
     this.preloadAssets();
     this.resize();
+  }
+
+  public dispose(): void {
+    this.canvas.removeEventListener('contextlost', this.onCanvasContextLost);
+    this.canvas.removeEventListener('contextrestored', this.onCanvasContextRestored);
+    this.resetCachedPatterns();
+  }
+
+  private resetCachedPatterns(): void {
+    this.diamondTileCanvas = null;
+    this.diamondPattern = null;
   }
 
   public get designWidth(): number {
@@ -386,97 +403,98 @@ export class QuadUiCanvasRenderer {
   ): void {
     const ctx = this.ctx;
     ctx.save();
-
-    if (op.clipRect) {
-      ctx.beginPath();
-      ctx.rect(op.clipRect.x, op.clipRect.y, op.clipRect.w, op.clipRect.h);
-      ctx.clip();
-    }
-
-    const isPressed = boolProp(op.resolved, 'pressed', false) && PRESSABLE_KINDS.has(op.kind);
-    let drawRect = op.rect;
-    if (isPressed && op.kind !== 'bevel_btn') {
-      const pAnim = clamp(numProp(op.resolved, 'pressAnim', 1), 0, 1);
-      const scale = 1 - 0.04 * pAnim;
-      const cx = op.rect.x + op.rect.w * 0.5;
-      const cy = op.rect.y + op.rect.h * 0.5;
-      ctx.translate(cx, cy);
-      ctx.scale(scale, scale);
-      ctx.translate(-cx, -cy);
-      drawRect = { ...op.rect, y: op.rect.y + 1.5 * pAnim };
-    }
-
-    switch (op.kind) {
-      case 'diamond_bg':
-        this.drawDiamondBg(drawRect, timeSec);
-        break;
-      case 'panel':
-        this.drawPanel(drawRect, op.resolved, timeSec, isPressed);
-        break;
-      case 'bevel_btn':
-        this.drawBevelBtn(drawRect, op.resolved, timeSec, isPressed);
-        break;
-      case 'text':
-        this.drawTextOp(drawRect, op.resolved);
-        break;
-      case 'image':
-        this.drawImageOp(drawRect, op.resolved);
-        break;
-      case 'level_star':
-        this.drawLevelStar(drawRect, op.resolved);
-        break;
-      case 'elixir_drop':
-        this.drawElixirDrop(drawRect, op.resolved, timeSec);
-        break;
-      case 'crown':
-        this.drawCrownOp(op.id, drawRect, op.resolved, timeSec);
-        break;
-      case 'swallow_ribbon':
-        this.drawSwallowRibbon(drawRect, op.resolved);
-        break;
-      case 'velvet_cushion':
-        this.drawVelvetCushion(drawRect, op.resolved);
-        break;
-      case 'progress_bar':
-        this.drawProgressBar(drawRect, op.resolved, timeSec);
-        break;
-      case 'arena_pedestal':
-        this.drawArenaPedestal(drawRect, op.resolved, timeSec);
-        break;
-      case 'nav_bar':
-        this.drawNavBar(drawRect, op.resolved, op.tabs ?? [], timeSec, state);
-        break;
-      case 'card_tile': {
-        const isDraggedSlot =
-          screen === 'battle_hud' &&
-          dragSlot !== null &&
-          op.id.startsWith('card_tile_hand_') &&
-          op.id.endsWith(`_${dragSlot}`);
-        if (isDraggedSlot) {
-          ctx.globalAlpha = 0.28;
-        }
-        this.drawCardTile(op.id, drawRect, op.resolved, timeSec);
-        break;
+    try {
+      if (op.clipRect) {
+        ctx.beginPath();
+        ctx.rect(op.clipRect.x, op.clipRect.y, op.clipRect.w, op.clipRect.h);
+        ctx.clip();
       }
-      case 'icon':
-        this.drawIconOp(
-          strProp(op.resolved, 'icon', 'swords'),
-          drawRect.x + drawRect.w * 0.5,
-          drawRect.y + drawRect.h * 0.5,
-          numProp(op.resolved, 'iconSize', Math.min(drawRect.w, drawRect.h) * 0.85),
-          strProp(op.resolved, 'iconColor', '#FFFFFF'),
-          timeSec,
-          false
-        );
-        break;
-      case 'text_input':
-        this.drawTextInput(drawRect, op.resolved, timeSec);
-        break;
-      default:
-        break;
-    }
 
-    ctx.restore();
+      const isPressed = boolProp(op.resolved, 'pressed', false) && PRESSABLE_KINDS.has(op.kind);
+      let drawRect = op.rect;
+      if (isPressed && op.kind !== 'bevel_btn') {
+        const pAnim = clamp(numProp(op.resolved, 'pressAnim', 1), 0, 1);
+        const scale = 1 - 0.04 * pAnim;
+        const cx = op.rect.x + op.rect.w * 0.5;
+        const cy = op.rect.y + op.rect.h * 0.5;
+        ctx.translate(cx, cy);
+        ctx.scale(scale, scale);
+        ctx.translate(-cx, -cy);
+        drawRect = { ...op.rect, y: op.rect.y + 1.5 * pAnim };
+      }
+
+      switch (op.kind) {
+        case 'diamond_bg':
+          this.drawDiamondBg(drawRect, timeSec);
+          break;
+        case 'panel':
+          this.drawPanel(drawRect, op.resolved, timeSec, isPressed);
+          break;
+        case 'bevel_btn':
+          this.drawBevelBtn(drawRect, op.resolved, timeSec, isPressed);
+          break;
+        case 'text':
+          this.drawTextOp(drawRect, op.resolved);
+          break;
+        case 'image':
+          this.drawImageOp(drawRect, op.resolved);
+          break;
+        case 'level_star':
+          this.drawLevelStar(drawRect, op.resolved);
+          break;
+        case 'elixir_drop':
+          this.drawElixirDrop(drawRect, op.resolved, timeSec);
+          break;
+        case 'crown':
+          this.drawCrownOp(op.id, drawRect, op.resolved, timeSec);
+          break;
+        case 'swallow_ribbon':
+          this.drawSwallowRibbon(drawRect, op.resolved);
+          break;
+        case 'velvet_cushion':
+          this.drawVelvetCushion(drawRect, op.resolved);
+          break;
+        case 'progress_bar':
+          this.drawProgressBar(drawRect, op.resolved, timeSec);
+          break;
+        case 'arena_pedestal':
+          this.drawArenaPedestal(drawRect, op.resolved, timeSec);
+          break;
+        case 'nav_bar':
+          this.drawNavBar(drawRect, op.resolved, op.tabs ?? [], timeSec, state);
+          break;
+        case 'card_tile': {
+          const isDraggedSlot =
+            screen === 'battle_hud' &&
+            dragSlot !== null &&
+            op.id.startsWith('card_tile_hand_') &&
+            op.id.endsWith(`_${dragSlot}`);
+          if (isDraggedSlot) {
+            ctx.globalAlpha = 0.28;
+          }
+          this.drawCardTile(op.id, drawRect, op.resolved, timeSec);
+          break;
+        }
+        case 'icon':
+          this.drawIconOp(
+            strProp(op.resolved, 'icon', 'swords'),
+            drawRect.x + drawRect.w * 0.5,
+            drawRect.y + drawRect.h * 0.5,
+            numProp(op.resolved, 'iconSize', Math.min(drawRect.w, drawRect.h) * 0.85),
+            strProp(op.resolved, 'iconColor', '#FFFFFF'),
+            timeSec,
+            false
+          );
+          break;
+        case 'text_input':
+          this.drawTextInput(drawRect, op.resolved, timeSec);
+          break;
+        default:
+          break;
+      }
+    } finally {
+      ctx.restore();
+    }
   }
 
   // --------------------------------------------------------------------------
@@ -526,16 +544,44 @@ export class QuadUiCanvasRenderer {
 
   private drawDiamondBg(r: QuadRect, timeSec: number): void {
     const ctx = this.ctx;
-    const pat = this.ensureDiamondPattern();
+    const s = Math.max(20, this.tokens.diamondBg.tileSize);
+    const driftY = (timeSec * 3.5) % (s * 2);
     ctx.fillStyle = this.tokens.diamondBg.tileDark;
     ctx.fillRect(r.x, r.y, r.w, r.h);
 
-    if (pat) {
+    let drewPattern = false;
+    try {
+      const pat = this.ensureDiamondPattern();
+      if (pat) {
+        ctx.save();
+        ctx.translate(0, driftY);
+        ctx.fillStyle = pat;
+        ctx.fillRect(r.x, r.y - driftY, r.w, r.h + driftY + 4);
+        ctx.restore();
+        drewPattern = true;
+      }
+    } catch {
+      this.resetCachedPatterns();
+    }
+
+    if (!drewPattern) {
       ctx.save();
-      const driftY = (timeSec * 3.5) % (this.tokens.diamondBg.tileSize * 2);
-      ctx.translate(0, driftY);
-      ctx.fillStyle = pat;
-      ctx.fillRect(r.x, r.y - driftY, r.w, r.h + driftY + 4);
+      ctx.beginPath();
+      ctx.rect(r.x, r.y, r.w, r.h);
+      ctx.clip();
+      ctx.fillStyle = this.tokens.diamondBg.tileLight;
+      const step = s * 2;
+      for (let py = r.y - step + driftY; py <= r.y + r.h + step; py += step) {
+        for (let px = r.x; px <= r.x + r.w + step; px += step) {
+          ctx.beginPath();
+          ctx.moveTo(px + s, py - s);
+          ctx.lineTo(px + step, py);
+          ctx.lineTo(px + s, py + s);
+          ctx.lineTo(px, py);
+          ctx.closePath();
+          ctx.fill();
+        }
+      }
       ctx.restore();
     }
 
@@ -571,50 +617,6 @@ export class QuadUiCanvasRenderer {
   // --------------------------------------------------------------------------
   // 2. panel: Battle Trays + V2 Clash Slots (quest_card / chest_bay / clash_battle_dock / crownPattern)
   // --------------------------------------------------------------------------
-  private ensureWoodGrainPattern(): CanvasPattern | null {
-    if (this.woodGrainPattern) return this.woodGrainPattern;
-    const c = document.createElement('canvas');
-    c.width = 96;
-    c.height = 48;
-    const g = c.getContext('2d');
-    if (!g) return null;
-    for (let y = 0; y < c.height; y += 3) {
-      g.fillStyle = y % 6 === 0 ? 'rgba(255, 224, 184, 0.08)' : 'rgba(20, 10, 4, 0.11)';
-      g.fillRect(0, y, c.width, 1.5);
-    }
-    g.strokeStyle = 'rgba(255, 210, 165, 0.06)';
-    g.lineWidth = 1;
-    for (let i = 0; i < 4; i++) {
-      g.beginPath();
-      g.moveTo(0, 6 + i * 11);
-      g.bezierCurveTo(32, 3 + i * 11, 64, 9 + i * 11, 96, 6 + i * 11);
-      g.stroke();
-    }
-    this.woodGrainCanvas = c;
-    this.woodGrainPattern = this.ctx.createPattern(c, 'repeat');
-    return this.woodGrainPattern;
-  }
-
-  private ensureObsidianPattern(): CanvasPattern | null {
-    if (this.obsidianGrainPattern) return this.obsidianGrainPattern;
-    const c = document.createElement('canvas');
-    c.width = 24;
-    c.height = 24;
-    const g = c.getContext('2d');
-    if (!g) return null;
-    g.strokeStyle = 'rgba(255, 255, 255, 0.045)';
-    g.lineWidth = 2;
-    g.beginPath();
-    g.moveTo(-6, 18);
-    g.lineTo(18, -6);
-    g.moveTo(6, 30);
-    g.lineTo(30, 6);
-    g.stroke();
-    this.obsidianGrainCanvas = c;
-    this.obsidianGrainPattern = this.ctx.createPattern(c, 'repeat');
-    return this.obsidianGrainPattern;
-  }
-
   private drawPanel(
     r: QuadRect,
     resolved: Record<string, string | number | boolean>,
@@ -670,13 +672,15 @@ export class QuadUiCanvasRenderer {
       ctx.fillRect(r.x, r.y, r.w, r.h);
 
       if (themeName === 'wood' && tray.grainAlpha > 0) {
-        const wPat = this.ensureWoodGrainPattern();
-        if (wPat) {
-          ctx.save();
-          ctx.fillStyle = wPat;
-          ctx.fillRect(r.x, r.y, r.w, r.h);
-          ctx.restore();
+        ctx.save();
+        ctx.beginPath();
+        ctx.rect(r.x, r.y, r.w, r.h);
+        ctx.clip();
+        for (let py = r.y + 6; py < r.y + r.h; py += 9) {
+          ctx.fillStyle = py % 18 < 9 ? 'rgba(255, 224, 184, 0.075)' : 'rgba(20, 10, 4, 0.11)';
+          ctx.fillRect(r.x, py, r.w, 1.5);
         }
+        ctx.restore();
         roundedRectPath(ctx, r.x + 90, r.y + 5, Math.max(0, r.w - 98), 108, 10);
         ctx.fillStyle = 'rgba(30, 16, 8, 0.48)';
         ctx.fill();
@@ -684,13 +688,19 @@ export class QuadUiCanvasRenderer {
         ctx.lineWidth = 1;
         ctx.stroke();
       } else if (themeName === 'obsidian') {
-        const oPat = this.ensureObsidianPattern();
-        if (oPat) {
-          ctx.save();
-          ctx.fillStyle = oPat;
-          ctx.fillRect(r.x, r.y, r.w, r.h);
-          ctx.restore();
+        ctx.save();
+        ctx.beginPath();
+        ctx.rect(r.x, r.y, r.w, r.h);
+        ctx.clip();
+        ctx.strokeStyle = 'rgba(255, 255, 255, 0.045)';
+        ctx.lineWidth = 2;
+        ctx.beginPath();
+        for (let sx = r.x - r.h; sx < r.x + r.w + r.h; sx += 20) {
+          ctx.moveTo(sx, r.y + r.h);
+          ctx.lineTo(sx + r.h, r.y);
         }
+        ctx.stroke();
+        ctx.restore();
         roundedRectPath(ctx, r.x + 90, r.y + 5, Math.max(0, r.w - 98), 108, 10);
         ctx.fillStyle = 'rgba(8, 11, 18, 0.56)';
         ctx.fill();

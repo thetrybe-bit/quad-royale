@@ -247,6 +247,8 @@ export class SoundEngine {
 
   private persistence: SoundPersistenceHooks;
   private manifest: AudioManifest | null = null;
+  private availableAudioFiles: Set<string> | null = null;
+  private audioDiscoveryPromise: Promise<void> | null = null;
   private bufferCache = new Map<string, BufferCacheEntry>();
   private pendingBufferLoads = new Map<string, Promise<AudioBuffer | null>>();
   private activeIntroNodes: AudioNode[] = [];
@@ -274,6 +276,35 @@ export class SoundEngine {
 
   constructor(persistence: SoundPersistenceHooks = {}) {
     this.persistence = persistence;
+  }
+
+  public setAvailableAudioFiles(files: readonly string[]): void {
+    const next = new Set<string>();
+    for (const f of files) {
+      const clean = f.trim().split(/[?#]/)[0];
+      if (clean) next.add(clean);
+    }
+    this.availableAudioFiles = next;
+  }
+
+  private async ensureAudioFilesDiscovered(): Promise<void> {
+    if (this.availableAudioFiles !== null || this.disposed) return;
+    if (this.audioDiscoveryPromise) return this.audioDiscoveryPromise;
+    this.audioDiscoveryPromise = (async () => {
+      try {
+        const res = await fetch('/api/info');
+        if (!res.ok) return;
+        const data = (await res.json()) as { audioFiles?: unknown };
+        if (Array.isArray(data.audioFiles)) {
+          this.setAvailableAudioFiles(
+            data.audioFiles.filter((x): x is string => typeof x === 'string')
+          );
+        }
+      } catch {
+        // Keep null so direct fetch fallback still works if offline
+      }
+    })();
+    return this.audioDiscoveryPromise;
   }
 
   public setAppVisible(visible: boolean): void {
@@ -416,12 +447,16 @@ export class SoundEngine {
 
   public async loadManifest(forceReload = false): Promise<AudioManifest> {
     if (this.manifest && !forceReload) {
+      await this.ensureAudioFilesDiscovered();
       return this.manifest;
     }
     try {
-      const res = await fetch('/audio/manifest.json', {
-        cache: forceReload ? 'no-store' : 'default'
-      });
+      const [res] = await Promise.all([
+        fetch('/audio/manifest.json', {
+          cache: forceReload ? 'no-store' : 'default'
+        }),
+        this.ensureAudioFilesDiscovered()
+      ]);
       const contentType = res.headers.get('content-type') ?? '';
       if (res.ok && contentType.includes('json')) {
         const raw = (await res.json()) as Partial<AudioManifest> | null;
@@ -656,6 +691,11 @@ export class SoundEngine {
   private async checkAudioAvailable(src: string): Promise<boolean> {
     const trimmed = src.trim();
     if (!trimmed) return false;
+    await this.ensureAudioFilesDiscovered();
+    if (this.availableAudioFiles !== null) {
+      const clean = trimmed.split(/[?#]/)[0];
+      return this.availableAudioFiles.has(clean);
+    }
 
     const cached = this.bgmAvailability.get(trimmed);
     if (cached) {
@@ -944,6 +984,14 @@ export class SoundEngine {
     if (this.disposed) return null;
     const trimmed = src.trim();
     if (!trimmed) return null;
+    await this.ensureAudioFilesDiscovered();
+    if (this.availableAudioFiles !== null) {
+      const clean = trimmed.split(/[?#]/)[0];
+      if (!this.availableAudioFiles.has(clean)) {
+        this.bufferCache.set(trimmed, { buffer: null, permanentMiss: true, checkedAt: Date.now() });
+        return null;
+      }
+    }
 
     if (!forceReload) {
       const cached = this.bufferCache.get(trimmed);

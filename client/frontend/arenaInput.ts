@@ -18,7 +18,7 @@ export interface ArenaInputCallbacks {
  */
 export class ArenaInput {
   private canvas: HTMLCanvasElement;
-  private renderer: ArenaRenderer3D;
+  private renderer: ArenaRenderer3D | null;
   private cb: ArenaInputCallbacks;
 
   private draggingSlot: number | null = null;
@@ -29,7 +29,7 @@ export class ArenaInput {
   private lastPinchDist: number | null = null;
   private cachedRect: DOMRect | null = null;
 
-  constructor(canvas: HTMLCanvasElement, renderer: ArenaRenderer3D, cb: ArenaInputCallbacks) {
+  constructor(canvas: HTMLCanvasElement, renderer: ArenaRenderer3D | null, cb: ArenaInputCallbacks) {
     this.canvas = canvas;
     this.renderer = renderer;
     this.cb = cb;
@@ -84,7 +84,7 @@ export class ArenaInput {
     ) {
       return null;
     }
-    return this.renderer.screenToWorld(clientX - rect.left, clientY - rect.top);
+    return this.renderer?.screenToWorld(clientX - rect.left, clientY - rect.top) ?? null;
   }
 
   private canDeployNow(): boolean {
@@ -127,7 +127,7 @@ export class ArenaInput {
   private readonly onCanvasWheel = (e: WheelEvent): void => {
     if (!this.cb.isPreviewOrbit()) return;
     e.preventDefault();
-    this.renderer.adjustPreviewOrbit(0, 0, e.deltaY);
+    this.renderer?.adjustPreviewOrbit(0, 0, e.deltaY);
   };
 
   private readonly onCanvasPointerMove = (e: PointerEvent): void => {
@@ -167,11 +167,11 @@ export class ArenaInput {
       if (this.orbitPointers.size >= 2) {
         const dist = this.computePinchDistance();
         if (dist !== null && this.lastPinchDist !== null) {
-          this.renderer.adjustPreviewOrbit(0, 0, (this.lastPinchDist - dist) * 3.0);
+          this.renderer?.adjustPreviewOrbit(0, 0, (this.lastPinchDist - dist) * 3.0);
         }
         this.lastPinchDist = dist;
       } else {
-        this.renderer.adjustPreviewOrbit(dx, dy, 0);
+        this.renderer?.adjustPreviewOrbit(dx, dy, 0);
       }
       return;
     }

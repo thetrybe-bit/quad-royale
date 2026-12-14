@@ -1418,6 +1418,8 @@ void ClientBackend::configureSmokeState(const LaunchOptions& opts) {
   } else {
     ui_.screen = ScreenMode::Lobby;
     if (opts.smokeDeckView) ui_.lobbyTab = LobbyTab::Deck;
+    else if (opts.smokeEncyView) ui_.lobbyTab = LobbyTab::Encyclopedia;
+    else if (opts.smokeReplaysView) ui_.lobbyTab = LobbyTab::Replays;
     else if (opts.smokeLobbyView) ui_.lobbyTab = LobbyTab::Battle;
     if (opts.smokeModeModal) ui_.modeModalOpen = true;
     if (opts.smokeSettingsModal) ui_.settingsModalOpen = true;

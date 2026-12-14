@@ -452,8 +452,28 @@ export class ArenaRenderer3D {
 
   private readonly onContextRestored = (): void => {
     this.contextLost = false;
+    this.disposeSunShadowMap();
+    this.renderer.shadowMap.needsUpdate = true;
     this.resize();
   };
+
+  private disposeSunShadowMap(): void {
+    if (!this.sunLight?.shadow) return;
+    const sh = this.sunLight.shadow;
+    if (sh.map) {
+      if (sh.map.depthTexture) {
+        sh.map.depthTexture.dispose();
+        sh.map.depthTexture = null;
+      }
+      sh.map.dispose();
+      sh.map = null;
+    }
+    if (sh.mapPass) {
+      sh.mapPass.dispose();
+      sh.mapPass = null as unknown as typeof sh.mapPass;
+    }
+    sh.dispose();
+  }
 
   private readonly handleTowerSmoke = (smokePos: THREE.Vector3): void => {
     this.spawnParticleBurst(smokePos, 1, PALETTE.slate, 0.35, 1.2, 0.8, -0.5);
@@ -1119,6 +1139,9 @@ export class ArenaRenderer3D {
    */
   public applyGraphicsSettings(settings: GraphicsSettings): { requiresReloadForAA: boolean } {
     this.graphicsSettings = { ...settings };
+    if (this.contextLost || this.isDisposed) {
+      return { requiresReloadForAA: settings.antialias !== this.initialAntialias };
+    }
 
     // 1. Real-time shadow map toggle / resolution switch
     const prevEnabled = this.renderer.shadowMap.enabled;
@@ -1129,19 +1152,13 @@ export class ArenaRenderer3D {
     this.sunLight.castShadow = nextEnabled;
 
     if (!nextEnabled) {
-      if (this.sunLight.shadow.map) {
-        this.sunLight.shadow.map.dispose();
-        this.sunLight.shadow.map = null;
-      }
+      this.disposeSunShadowMap();
     } else {
       if (
         this.sunLight.shadow.mapSize.x !== targetRes ||
         this.sunLight.shadow.mapSize.y !== targetRes
       ) {
-        if (this.sunLight.shadow.map) {
-          this.sunLight.shadow.map.dispose();
-          this.sunLight.shadow.map = null;
-        }
+        this.disposeSunShadowMap();
         this.sunLight.shadow.mapSize.set(targetRes, targetRes);
       }
       this.sunLight.shadow.radius =
@@ -1159,7 +1176,7 @@ export class ArenaRenderer3D {
             ? [mesh.material]
             : [];
         for (const m of mats) {
-          if (m instanceof THREE.MeshStandardMaterial) {
+          if (m instanceof THREE.Material) {
             m.needsUpdate = true;
           }
         }
@@ -1258,10 +1275,10 @@ export class ArenaRenderer3D {
   }
 
   public resetPreviewCamera(): void {
-    this.orbitYaw = 0.42;
-    this.orbitPitch = 0.58;
-    this.orbitDist = 30;
-    this.orbitTarget.set(-2.5, 1.0, 5.5);
+    this.orbitYaw = 0.24;
+    this.orbitPitch = 0.78;
+    this.orbitDist = 66;
+    this.orbitTarget.set(0, 0.8, 0.5);
   }
 
   public adjustPreviewOrbit(dx: number, dy: number, wheelDelta = 0): void {
@@ -1269,7 +1286,7 @@ export class ArenaRenderer3D {
     this.orbitYaw -= dx * 0.007;
     this.orbitPitch = Math.max(0.24, Math.min(1.32, this.orbitPitch + dy * 0.006));
     if (wheelDelta !== 0) {
-      this.orbitDist = Math.max(12, Math.min(60, this.orbitDist + wheelDelta * 0.02));
+      this.orbitDist = Math.max(18, Math.min(95, this.orbitDist + wheelDelta * 0.02));
     }
   }
 
@@ -1505,8 +1522,11 @@ export class ArenaRenderer3D {
 
   private updateCamera(dt: number): void {
     if (this.previewOrbit) {
-      const horiz = Math.cos(this.orbitPitch) * this.orbitDist;
-      const y = Math.sin(this.orbitPitch) * this.orbitDist;
+      const aspectFactor =
+        this.camera.aspect < 0.7 ? 0.7 / Math.max(0.32, this.camera.aspect) : 1;
+      const effDist = this.orbitDist * aspectFactor;
+      const horiz = Math.cos(this.orbitPitch) * effDist;
+      const y = Math.sin(this.orbitPitch) * effDist;
       const x = this.orbitTarget.x + Math.sin(this.orbitYaw) * horiz;
       const z = this.orbitTarget.z + Math.cos(this.orbitYaw) * horiz;
       this.camera.position.set(x, y, z);
@@ -1599,7 +1619,12 @@ export class ArenaRenderer3D {
     this.updateCamera(dt);
 
     if (!this.contextLost) {
-      this.renderer.render(this.scene, this.camera);
+      try {
+        this.renderer.render(this.scene, this.camera);
+      } catch (err) {
+        console.warn('[ArenaRenderer3D] WebGL render error:', err);
+        this.contextLost = true;
+      }
     }
     this.drawHudOverlay(snap, preview, timeSec);
   }

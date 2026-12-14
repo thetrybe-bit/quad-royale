@@ -82,6 +82,8 @@ struct LaunchOptions {
   bool smokeTest = false;
   bool smokeLobbyView = false;
   bool smokeDeckView = false;
+  bool smokeEncyView = false;
+  bool smokeReplaysView = false;
   bool smokeModeModal = false;
   bool smokeSettingsModal = false;
   bool smokeBattleView = false;

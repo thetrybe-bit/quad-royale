@@ -473,18 +473,18 @@ const lobbyBattleScreen: QuadNode = {
               id: 'home_arena_pedestal',
               kind: 'arena_pedestal',
               wType: 'pct',
-              wVal: 86,
-              maxW: 388,
+              wVal: 90,
+              maxW: 416,
               hType: 'pct',
-              hVal: 88,
-              maxH: 256,
-              minH: 172,
+              hVal: 92,
+              maxH: 296,
+              minH: 196,
               props: {
                 ribbonStyle: 'bottom_classic',
                 artKey: 'arena_campus',
                 ribbonText: '一阶竞技场',
                 titleText: '摩登都市校园',
-                subText: '$recordSummary',
+                subText: '1v1 校园实时竞技 · 20Hz 同步',
                 haloHex: '#52B4FF'
               }
             }
@@ -1149,6 +1149,7 @@ const lobbyReplaysScreen: QuadNode = {
         },
         {
           id: 'replay_scroll',
+          visibleWhen: 'hasReplays',
           kind: 'vbox',
           wType: 'fill',
           hType: 'flex',
@@ -1202,6 +1203,61 @@ const lobbyReplaysScreen: QuadNode = {
                       action: 'watch_replay',
                       param: '$itemParam',
                       props: { variant: 'blue', icon: 'play', iconSize: 13, label: '观看', fontSize: 13, radius: 10, lipH: 4 }
+                    }
+                  ]
+                }
+              ]
+            }
+          ]
+        },
+        {
+          id: 'replay_empty_state',
+          visibleWhen: '!hasReplays',
+          kind: 'vbox',
+          wType: 'fill',
+          hType: 'flex',
+          hVal: 1,
+          pad: [16, 20, 16, 20],
+          align: 'center',
+          justify: 'center',
+          children: [
+            {
+              kind: 'panel',
+              wType: 'fill',
+              maxW: 392,
+              hType: 'px',
+              hVal: 194,
+              pad: [18, 18, 18, 18],
+              props: {
+                topHex: '#183258',
+                botHex: '#0D1C34',
+                strokeHex: '#3B6CB8',
+                strokeW: 1.8,
+                radius: 16,
+                lipHex: '#071122',
+                lipH: 4
+              },
+              children: [
+                {
+                  kind: 'vbox',
+                  wType: 'fill',
+                  hType: 'fill',
+                  gap: 10,
+                  align: 'center',
+                  justify: 'center',
+                  children: [
+                    { kind: 'icon', wType: 'px', wVal: 34, hType: 'px', hVal: 34, props: { icon: 'play', iconSize: 28, iconColor: '#7AE2FF' } },
+                    { kind: 'text', wType: 'fill', hType: 'px', hVal: 24, props: { text: '暂无已完赛战报', fontSize: 17, colorHex: '#FFFFFF', strokeHex: '#09101C', strokeW: 2.5, textAlign: 'center', bold: true } },
+                    { kind: 'text', wType: 'fill', hType: 'px', hVal: 22, props: { text: '完成一局人机或联机对战后可 1:1 3D 复盘', fontSize: 12.5, colorHex: '#93C5FD', textAlign: 'center', shrinkToFit: true } },
+                    {
+                      id: 'btn_empty_refresh_replays',
+                      kind: 'bevel_btn',
+                      wType: 'px',
+                      wVal: 132,
+                      hType: 'px',
+                      hVal: 40,
+                      action: 'refresh_replays',
+                      props: { variant: 'blue', icon: 'refresh', iconSize: 14, label: '刷新战报', fontSize: 13.5, radius: 10, lipH: 4 }
                     }
                   ]
                 }
@@ -1375,7 +1431,7 @@ const modalModesScreen: QuadNode = {
                   kind: 'hbox',
                   wType: 'fill',
                   hType: 'px',
-                  hVal: 36,
+                  hVal: 38,
                   justify: 'between',
                   align: 'center',
                   children: [
@@ -1384,9 +1440,9 @@ const modalModesScreen: QuadNode = {
                       id: 'btn_close_modes',
                       kind: 'bevel_btn',
                       wType: 'px',
-                      wVal: 34,
+                      wVal: 38,
                       hType: 'px',
-                      hVal: 34,
+                      hVal: 38,
                       action: 'close_mode_modal',
                       props: { variant: 'red', icon: 'close', iconSize: 16, radius: 9, lipH: 3 }
                     }
@@ -1582,7 +1638,7 @@ const modalSettingsScreen: QuadNode = {
                   kind: 'hbox',
                   wType: 'fill',
                   hType: 'px',
-                  hVal: 36,
+                  hVal: 38,
                   justify: 'between',
                   align: 'center',
                   children: [
@@ -1591,9 +1647,9 @@ const modalSettingsScreen: QuadNode = {
                       id: 'btn_close_settings',
                       kind: 'bevel_btn',
                       wType: 'px',
-                      wVal: 34,
+                      wVal: 38,
                       hType: 'px',
-                      hVal: 34,
+                      hVal: 38,
                       action: 'close_settings',
                       props: { variant: 'red', icon: 'close', iconSize: 16, radius: 9, lipH: 3 }
                     }

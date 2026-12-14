@@ -188,6 +188,7 @@ enum UIStateProjector {
             "focusServer": ctx.focusedInputKey == "server_addr",
             "hasToast": !ctx.toastText.isEmpty && !ctx.inSplash,
             "hasWaitingCode": !ctx.waitingCode.isEmpty,
+            "hasReplays": !ctx.cachedReplays.isEmpty,
             "modeModalOpen": ctx.modeModalOpen,
             "settingsModalOpen": ctx.settingsModalOpen,
             "showServerConfig": inLobby,

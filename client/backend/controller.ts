@@ -835,6 +835,9 @@ export class ClientController {
     const info = await this.wsClient.fetchLanInfo(app.serverInput);
     app.lanUrls = info.lanUrls;
     app.resolvedLanUrl = info.resolvedUrl;
+    if (info.audioFiles.length > 0) {
+      this.sound.setAvailableAudioFiles(info.audioFiles);
+    }
   }
 
   public async fetchReplays(showFeedback = false): Promise<void> {

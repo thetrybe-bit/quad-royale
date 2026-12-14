@@ -41,6 +41,7 @@ export class SplashController {
 
   private readonly delegate: SplashDelegate;
   private splashTimers: ReturnType<typeof setTimeout>[] = [];
+  private splashProgressInterval: ReturnType<typeof setInterval> | null = null;
   private splashExitTimer: ReturnType<typeof setTimeout> | null = null;
   private splashActive = false;
   private splashRunId = 0;
@@ -77,6 +78,10 @@ export class SplashController {
   private clearSplashTimers(): void {
     for (const timer of this.splashTimers) clearTimeout(timer);
     this.splashTimers = [];
+    if (this.splashProgressInterval) {
+      clearInterval(this.splashProgressInterval);
+      this.splashProgressInterval = null;
+    }
   }
 
   private scheduleSplashTimer(fn: () => void, ms: number): void {
@@ -158,6 +163,8 @@ export class SplashController {
     let assetsReady = false;
     let minDurationDone = false;
     let loadingStageShown = false;
+    let stage2ShownAtMs = 0;
+    let stage2DurationMs = 1800;
     let displayedPct = 0;
 
     const computeRealPct = (): number => {
@@ -168,9 +175,13 @@ export class SplashController {
 
     const pushProgressUi = (minFloor = 0): void => {
       if (this.splashRunId !== runId || !this.splashActive || !loadingStageShown) return;
-      const target = assetsReady
+      const bothDone = minDurationDone && assetsReady;
+      const elapsed = Math.max(0, Date.now() - stage2ShownAtMs);
+      const timeCap = bothDone ? 100 : Math.min(98, Math.max(minFloor, Math.round((elapsed / stage2DurationMs) * 98)));
+      const realFloor = assetsReady ? 98 : computeRealPct();
+      const target = bothDone
         ? 100
-        : Math.max(displayedPct, Math.min(99, Math.max(minFloor, computeRealPct())));
+        : Math.max(displayedPct, Math.min(98, Math.min(realFloor, timeCap)));
       if (target !== displayedPct) {
         displayedPct = target;
         this.progressFillEl.style.width = `${target}%`;
@@ -233,10 +244,14 @@ export class SplashController {
     this.scheduleSplashTimer(() => {
       if (this.splashRunId !== runId || !this.splashActive) return;
       loadingStageShown = true;
+      stage2ShownAtMs = Date.now();
+      stage2DurationMs = Math.max(1200, info.totalDurationMs - info.stage1CutMs - 100);
       this.stageLogoEl.classList.add('hidden');
       this.stageLoadingEl.classList.remove('hidden');
       this.restartCssAnimation(this.stageLoadingEl, 'active');
       pushProgressUi(8);
+      if (this.splashProgressInterval) clearInterval(this.splashProgressInterval);
+      this.splashProgressInterval = setInterval(() => pushProgressUi(8), 80);
     }, info.stage1CutMs);
 
     this.scheduleSplashTimer(() => {

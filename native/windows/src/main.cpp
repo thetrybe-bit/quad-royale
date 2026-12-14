@@ -40,6 +40,10 @@ qr::backend::LaunchOptions parseArgs() {
       opts.smokeLobbyView = true;
     } else if (arg == L"--deck-view") {
       opts.smokeDeckView = true;
+    } else if (arg == L"--ency-view") {
+      opts.smokeEncyView = true;
+    } else if (arg == L"--replays-view") {
+      opts.smokeReplaysView = true;
     } else if (arg == L"--mode-modal") {
       opts.smokeModeModal = true;
     } else if (arg == L"--settings-modal") {

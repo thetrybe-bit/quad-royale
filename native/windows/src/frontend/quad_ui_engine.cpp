@@ -369,7 +369,9 @@ struct ExpandedChild {
   int itemIdx = -1;
 };
 
-std::vector<ExpandedChild> expandChildren(const QuadNode& node, const QuadUiState& state) {
+std::vector<ExpandedChild> expandChildren(const QuadNode& node, const QuadUiState& state,
+                                          const QuadUiRepeatItem* inheritedItem = nullptr,
+                                          int inheritedItemIdx = -1) {
   std::vector<ExpandedChild> out;
   if (node.children.empty()) return out;
 
@@ -390,7 +392,7 @@ std::vector<ExpandedChild> expandChildren(const QuadNode& node, const QuadUiStat
   out.reserve(node.children.size());
   for (const auto& child : node.children) {
     if (evalQuadCondition(child.visibleWhen, state)) {
-      out.push_back(ExpandedChild{&child, nullptr, -1});
+      out.push_back(ExpandedChild{&child, inheritedItem, inheritedItemIdx});
     }
   }
   return out;
@@ -878,7 +880,7 @@ void walkNode(const QuadNode& node, const QuadRect& rect, WalkContext& ctx,
     }
   }
 
-  auto expanded = expandChildren(node, ctx.state);
+  auto expanded = expandChildren(node, ctx.state, item, itemIdx);
   if (expanded.empty()) return;
 
   std::optional<QuadRect> childClip = node.clip ? intersectRect(clipRect, effectiveRect) : clipRect;

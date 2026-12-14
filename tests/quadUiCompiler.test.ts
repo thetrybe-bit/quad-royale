@@ -224,3 +224,76 @@ test('QuadUI deck pool scroller computes overflow height and shifts clipped card
     assert.ok(scrolledCardTop.rect.y < topCardTop.rect.y);
   }
 });
+
+test('QuadUI expandChildren inherits repeat item to grandchildren (encySpecs & replays) and hides empty watch_replay', () => {
+  const bundle = createQuadUiBundle();
+  const baseLists: QuadUiState['lists'] = {
+    allCards: Array.from({ length: 10 }, (_, i) => ({
+      id: `c${i}`,
+      label: `卡牌${i}`,
+      artKey: 'wild_dog',
+      cost: 2,
+      rarity: 'common',
+      action: 'select_ency_card',
+      param: `c${i}`
+    })),
+    encySpecs: [
+      { id: 'spec_0', label: '生命 / 伤害', sub: '350 / 70' },
+      { id: 'spec_1', label: '移速 / 射程', sub: '4.5 / 近战' }
+    ],
+    replays: [
+      { id: 'rep_1', label: '蓝方胜 (3:1) · 人机', sub: '国王塔倒塌 · 01:42', action: 'watch_replay', param: 'rep_1' }
+    ]
+  };
+  const sharedStrings = {
+    level: '1',
+    xpText: '0/100',
+    trophiesText: '0',
+    crownsTotalText: '0',
+    allCardsCountText: '10 张',
+    encyCardId: 'wild_dog',
+    encyCardArt: 'wild_dog',
+    encyCardRarity: 'common',
+    encyCardName: '野狗 · 2圣水',
+    encyRarityLabel: '普通',
+    encyTypeLabel: '地面部队',
+    encySummary: '低费高攻速单位',
+    encyCounterTip: '惧怕范围伤害'
+  };
+
+  const encyLayout = evaluateQuadUi(
+    bundle.screens.lobby_ency,
+    500,
+    880,
+    { flags: {}, strings: sharedStrings, numbers: { xpRatio: 0, encyCardCost: 2 }, lists: baseLists },
+    bundle.tokens
+  );
+  const encyTexts = encyLayout.ops.filter((o) => o.kind === 'text').map((o) => String(o.resolved.text ?? ''));
+  assert.ok(encyTexts.includes('生命 / 伤害'), 'encySpecs grandchild label missing');
+  assert.ok(encyTexts.includes('350 / 70'), 'encySpecs grandchild value missing');
+  assert.ok(encyTexts.includes('移速 / 射程'));
+  assert.ok(encyTexts.includes('4.5 / 近战'));
+
+  const replaysPopulated = evaluateQuadUi(
+    bundle.screens.lobby_replays,
+    500,
+    880,
+    { flags: { hasReplays: true }, strings: sharedStrings, numbers: { xpRatio: 0 }, lists: baseLists },
+    bundle.tokens
+  );
+  const repTexts = replaysPopulated.ops.filter((o) => o.kind === 'text').map((o) => String(o.resolved.text ?? ''));
+  assert.ok(repTexts.includes('蓝方胜 (3:1) · 人机'), 'replays grandchild title missing');
+  assert.ok(repTexts.includes('国王塔倒塌 · 01:42'), 'replays grandchild sub missing');
+  const watchHit = replaysPopulated.hits.find((h) => h.action === 'watch_replay');
+  assert.ok(watchHit && watchHit.param === 'rep_1', 'watch_replay grandchild param missing');
+
+  const replaysEmpty = evaluateQuadUi(
+    bundle.screens.lobby_replays,
+    500,
+    880,
+    { flags: { hasReplays: false }, strings: sharedStrings, numbers: { xpRatio: 0 }, lists: { replays: [] } },
+    bundle.tokens
+  );
+  assert.equal(replaysEmpty.hits.filter((h) => h.action === 'watch_replay').length, 0);
+  assert.ok(replaysEmpty.hits.some((h) => h.action === 'refresh_replays'));
+});

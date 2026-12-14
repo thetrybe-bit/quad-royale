@@ -145,7 +145,9 @@ export class WsClient {
     return false;
   }
 
-  public async fetchLanInfo(serverHostInput: string): Promise<{ lanUrls: string[]; resolvedUrl: string }> {
+  public async fetchLanInfo(
+    serverHostInput: string
+  ): Promise<{ lanUrls: string[]; resolvedUrl: string; audioFiles: string[] }> {
     const fallbackOrigin =
       typeof globalThis.location !== 'undefined' && globalThis.location.origin
         ? globalThis.location.origin
@@ -153,14 +155,21 @@ export class WsClient {
     try {
       const base = this.resolveHttpBase(serverHostInput);
       const res = await fetch(`${base}/api/info`);
-      if (!res.ok) return { lanUrls: [], resolvedUrl: fallbackOrigin };
-      const data = (await res.json()) as { lanUrls?: string[]; port?: number };
+      if (!res.ok) return { lanUrls: [], resolvedUrl: fallbackOrigin, audioFiles: [] };
+      const data = (await res.json()) as {
+        lanUrls?: string[];
+        port?: number;
+        audioFiles?: string[];
+      };
       const lanUrls = Array.isArray(data.lanUrls) ? data.lanUrls : [];
       const resolvedUrl =
         lanUrls.length > 0 ? lanUrls[0] : `http://localhost:${data.port ?? 3000}`;
-      return { lanUrls, resolvedUrl };
+      const audioFiles = Array.isArray(data.audioFiles)
+        ? data.audioFiles.filter((x): x is string => typeof x === 'string')
+        : [];
+      return { lanUrls, resolvedUrl, audioFiles };
     } catch {
-      return { lanUrls: [], resolvedUrl: fallbackOrigin };
+      return { lanUrls: [], resolvedUrl: fallbackOrigin, audioFiles: [] };
     }
   }
 

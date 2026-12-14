@@ -305,7 +305,12 @@ interface ExpandedChild {
   itemIdx?: number;
 }
 
-function expandChildren(node: QuadNode, state: QuadUiState): ExpandedChild[] {
+function expandChildren(
+  node: QuadNode,
+  state: QuadUiState,
+  inheritedItem?: QuadUiRepeatItem,
+  inheritedItemIdx?: number
+): ExpandedChild[] {
   const children = node.children;
   if (!children || children.length === 0) return [];
 
@@ -325,7 +330,7 @@ function expandChildren(node: QuadNode, state: QuadUiState): ExpandedChild[] {
   const out: ExpandedChild[] = [];
   for (const child of children) {
     if (evalQuadCondition(child.visibleWhen, state)) {
-      out.push({ node: child });
+      out.push({ node: child, item: inheritedItem, itemIdx: inheritedItemIdx });
     }
   }
   return out;
@@ -832,8 +837,8 @@ function walkNode(
     }
   }
 
-  // Recurse into children
-  const expanded = expandChildren(node, ctx.state);
+  // Recurse into children, propagating any enclosing repeat item down to grandchildren
+  const expanded = expandChildren(node, ctx.state, item, itemIdx);
   if (expanded.length === 0) return;
 
   const childClip = node.clip ? intersectRect(clipRect, effectiveRect) : clipRect;

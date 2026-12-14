@@ -19,7 +19,7 @@ import { SplashController } from './splash.js';
  */
 export class AppShell {
   private readonly controller: ClientController;
-  private readonly renderer: ArenaRenderer3D;
+  private readonly renderer: ArenaRenderer3D | null;
   private readonly quadUi: QuadUiCanvasRenderer;
   private readonly input: ArenaInput;
   private readonly splash: SplashController;
@@ -58,7 +58,13 @@ export class AppShell {
     const gfx = controller.getAppState().graphicsConfig;
     document.body.classList.toggle('no-glass-blur', !gfx.glassBlur);
 
-    this.renderer = new ArenaRenderer3D(this.glCanvas, this.hudCanvas, gfx);
+    let renderer: ArenaRenderer3D | null = null;
+    try {
+      renderer = new ArenaRenderer3D(this.glCanvas, this.hudCanvas, gfx);
+    } catch (err) {
+      console.warn('[AppShell] 3D WebGL context unavailable, continuing in 2D UI mode:', err);
+    }
+    this.renderer = renderer;
     this.quadUi = new QuadUiCanvasRenderer(this.quadUiCanvas);
 
     this.input = new ArenaInput(this.glCanvas, this.renderer, {
@@ -110,28 +116,30 @@ export class AppShell {
   private handleBackendEffect(ev: Parameters<Parameters<ClientController['onEffect']>[0]>[0]): void {
     switch (ev.type) {
       case 'renderer_reset_match':
-        this.renderer.resetMatchState();
-        this.renderer.setMySide(ev.mySide);
-        if (ev.previewOrbit !== undefined) {
-          this.renderer.setPreviewOrbit(ev.previewOrbit);
+        if (this.renderer) {
+          this.renderer.resetMatchState();
+          this.renderer.setMySide(ev.mySide);
+          if (ev.previewOrbit !== undefined) {
+            this.renderer.setPreviewOrbit(ev.previewOrbit);
+          }
+          this.renderer.resize();
         }
-        this.renderer.resize();
         this.input.refreshRect();
         break;
       case 'renderer_set_side':
-        this.renderer.setMySide(ev.mySide);
+        this.renderer?.setMySide(ev.mySide);
         break;
       case 'renderer_preview_orbit':
-        this.renderer.setPreviewOrbit(ev.enabled);
+        this.renderer?.setPreviewOrbit(ev.enabled);
         break;
       case 'renderer_reset_preview_camera':
-        this.renderer.resetPreviewCamera();
+        this.renderer?.resetPreviewCamera();
         break;
       case 'renderer_swoop':
-        this.renderer.triggerMatchStartSwoop();
+        this.renderer?.triggerMatchStartSwoop();
         break;
       case 'renderer_optimistic_ring':
-        this.renderer.addOptimisticDeployRing(ev.x, ev.y, ev.radius, ev.ok);
+        this.renderer?.addOptimisticDeployRing(ev.x, ev.y, ev.radius, ev.ok);
         break;
       case 'renderer_clear_preview':
         this.preview = null;
@@ -153,9 +161,9 @@ export class AppShell {
         break;
       case 'apply_graphics': {
         document.body.classList.toggle('no-glass-blur', !ev.config.glassBlur);
-        const { requiresReloadForAA } = this.renderer.applyGraphicsSettings(ev.config);
+        const res = this.renderer?.applyGraphicsSettings(ev.config);
         this.input.refreshRect();
-        if (requiresReloadForAA) {
+        if (res?.requiresReloadForAA) {
           this.controller.showToast('抗锯齿设置已保存，刷新页面后生效');
         }
         break;
@@ -201,7 +209,7 @@ export class AppShell {
     if (!this.splash.isVisible()) {
       const app = this.controller.getAppState();
       const render3D = app.inActiveMatch || app.previewMode || app.replayMode;
-      if (render3D) {
+      if (render3D && this.renderer) {
         this.renderer.render(
           this.controller.getSnapshot(),
           this.controller.getSelectedCardId(),
@@ -510,7 +518,7 @@ export class AppShell {
 
     if (app.previewMode && !found) {
       e.preventDefault();
-      this.renderer.adjustPreviewOrbit(0, 0, e.deltaY);
+      this.renderer?.adjustPreviewOrbit(0, 0, e.deltaY);
       return;
     }
 
@@ -534,7 +542,7 @@ export class AppShell {
     const layerRect = this.crownFlightLayerEl.getBoundingClientRect();
     if (layerRect.width <= 0 || layerRect.height <= 0) return;
 
-    const towerPos = this.renderer.getTowerScreenPos(towerId);
+    const towerPos = this.renderer?.getTowerScreenPos(towerId) ?? null;
     const fromX = towerPos ? towerPos.x : layerRect.width * 0.5;
     const fromY = towerPos ? towerPos.y : layerRect.height * (isMyCrown ? 0.3 : 0.7);
 
@@ -622,11 +630,19 @@ export class AppShell {
   };
 
   private readonly onNativeInputBlur = (): void => {
+    // Only hide the HTML overlay without clearing an active QuadUI button press
+    if (this.activeQuadPointerId !== null) {
+      this.controller.setActiveInputField(null);
+      if (!this.nativeInputEl.classList.contains('hidden')) {
+        this.nativeInputEl.classList.add('hidden');
+      }
+      return;
+    }
     this.closeNativeInputOverlay();
   };
 
   private readonly onWindowResize = (): void => {
-    this.renderer.resize();
+    this.renderer?.resize();
     this.input.refreshRect();
     this.quadUi.resize();
     this.syncNativeInputOverlay(this.lastLayers);
@@ -704,7 +720,8 @@ export class AppShell {
     window.removeEventListener('keydown', this.onGlobalKeyDown);
 
     this.input.dispose();
+    this.quadUi.dispose();
     this.controller.dispose();
-    (this.renderer as { dispose?: () => void }).dispose?.();
+    this.renderer?.dispose();
   }
 }

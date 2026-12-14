@@ -40,6 +40,21 @@ export function resolveClientDistDir(): string | null {
   return null;
 }
 
+const AUDIO_FILE_EXT_RE = /\.(mp3|wav|ogg|webm|m4a)$/i;
+
+function scanAudioDirUrls(dir: string, out: Set<string>, relPrefix = ''): void {
+  if (!fs.existsSync(dir)) return;
+  for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+    const full = path.join(dir, entry.name);
+    const nextRel = relPrefix ? `${relPrefix}/${entry.name}` : entry.name;
+    if (entry.isDirectory()) {
+      scanAudioDirUrls(full, out, nextRel);
+    } else if (entry.isFile() && AUDIO_FILE_EXT_RE.test(entry.name)) {
+      out.add(`/audio/${nextRel}`);
+    }
+  }
+}
+
 export function isOriginAllowed(
   originHeader: string | undefined,
   allowedOrigins: readonly string[]
@@ -106,6 +121,15 @@ export function registerHttpRoutes(deps: HttpRoutesDeps): void {
   const corsMiddleware = createOriginCorsMiddleware(config.server.allowedOrigins, logger);
   app.use(['/healthz', '/api'], corsMiddleware);
 
+  const publicAudioDir = path.resolve(process.cwd(), 'public/audio');
+  const distDir = resolveClientDistDir();
+  const audioUrlSet = new Set<string>();
+  scanAudioDirUrls(publicAudioDir, audioUrlSet);
+  if (distDir) {
+    scanAudioDirUrls(path.join(distDir, 'audio'), audioUrlSet);
+  }
+  const availableAudioFiles = Array.from(audioUrlSet).sort();
+
   app.get('/healthz', (_req, res) => {
     const metrics = roomManager.getMetrics();
     const shuttingDown = isShuttingDown();
@@ -134,7 +158,8 @@ export function registerHttpRoutes(deps: HttpRoutesDeps): void {
         keyframeIntervalTicks: config.protocol.keyframeIntervalTicks,
         omitStaticFields: config.protocol.omitStaticFields,
         oneShotVfx: config.protocol.oneShotVfx
-      }
+      },
+      audioFiles: availableAudioFiles
     });
   });
 
@@ -153,12 +178,10 @@ export function registerHttpRoutes(deps: HttpRoutesDeps): void {
     });
   }
 
-  const publicAudioDir = path.resolve(process.cwd(), 'public/audio');
   if (fs.existsSync(publicAudioDir)) {
     app.use('/audio', express.static(publicAudioDir, { etag: false, maxAge: 0 }));
   }
 
-  const distDir = resolveClientDistDir();
   if (distDir) {
     const distAudioDir = path.join(distDir, 'audio');
     if (fs.existsSync(distAudioDir)) {

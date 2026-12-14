@@ -118,15 +118,7 @@ export function projectQuadUiState(app: ClientAppState, audioMuted: boolean, now
             param: r.id
           };
         })
-      : [
-          {
-            id: 'empty',
-            label: app.replaysLoading ? '正在加载 3D 战报…' : '暂无已完赛战报',
-            sub: '完成一局人机或联机对战后可 1:1 3D 复盘',
-            action: 'refresh_replays',
-            param: ''
-          }
-        ];
+      : [];
 
   const inspCard = CARD_DEFS[app.inspectedCard];
   const encySpecs = buildEncySpecItems(inspCard);
@@ -242,6 +234,7 @@ export function projectQuadUiState(app: ClientAppState, audioMuted: boolean, now
   return {
     flags: {
       hasWaitingCode: Boolean(app.waitingRoomCode),
+      hasReplays: app.replaySummaries.length > 0,
       modeModalOpen: app.modeModalOpen,
       settingsModalOpen: app.settingsModalOpen,
       inLobby: !app.inActiveMatch && !app.previewMode && !app.replayMode && !app.waitingForMatch,

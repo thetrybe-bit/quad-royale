@@ -106,6 +106,7 @@ ProjectedUiState projectUiState(const ClientViewState& ui, const GameStateSnapsh
   st.flags["settingsModalOpen"] = ui.settingsModalOpen;
   st.flags["showServerConfig"] = true;
   st.flags["hasWaitingCode"] = !ui.waitingCode.empty();
+  st.flags["hasReplays"] = !ui.replays.empty();
   st.flags["hasToast"] = (ui.toastTimer > 0.0f && !ui.toastText.empty());
   st.flags["focusRoomCode"] = (ui.focusedField == FocusField::RoomCode);
   st.flags["focusServer"] = (ui.focusedField == FocusField::ServerAddress);
