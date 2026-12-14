@@ -620,3 +620,145 @@ test('createGameServer serves /healthz, /api/info, /api/replays, enforces allowe
     await handle.shutdown('test');
   }
 });
+
+// ---------- 7. Server-Side 3D Replay Streaming (START_REPLAY / REPLAY_CONTROL / STOP_REPLAY) ----------
+
+test('RoomManager streams deterministic 3D replay via global scheduler with pause, 4x speed, viewSide flip, end state, and auto-cleanup', async () => {
+  const manager = new RoomManager();
+  try {
+    // Record a deterministic 40-tick (2.0s) Bot match with scripted player action
+    const seed = 777123;
+    const deck0 = [...DEFAULT_DECK];
+    const deck1 = pickBotDeck(0);
+    const simEngine = new GameEngine(deck0, deck1, { seed });
+    const simBot = new BotAI(1, 'normal', (seed ^ 0x9e3779b9) >>> 0);
+    const actions: MatchReplay['actions'] = [];
+    for (let i = 0; i < 40; i++) {
+      if (simEngine.tick === 5) {
+        const res = simEngine.playCard(0, 0, 4.0, 21.0);
+        if (res.ok) actions.push({ tick: 5, side: 0, slotIndex: 0, x: 4.0, y: 21.0 });
+      }
+      simBot.update(simEngine, TICK_DT);
+      simEngine.step(TICK_DT);
+    }
+
+    const replayId = 'stream_replay_40';
+    manager.replayStore.save({
+      replayVersion: 1,
+      id: replayId,
+      seed,
+      mode: 'bot',
+      botDifficulty: 'normal',
+      startedAt: new Date().toISOString(),
+      endedAt: new Date().toISOString(),
+      durationTicks: simEngine.tick,
+      winner: simEngine.winner ?? 'draw',
+      winReason: simEngine.winReason,
+      crowns: [simEngine.crowns[0], simEngine.crowns[1]],
+      deck0,
+      deck1,
+      actions
+    });
+
+    const viewer = new MockSocket();
+    manager.addClient(viewer, '10.2.0.1');
+
+    // 1. Missing replay returns ERROR
+    sendClient(manager, viewer, { type: 'START_REPLAY', replayId: 'nonexistent_id' });
+    assert.ok(viewer.sent.some((m) => m.type === 'ERROR'));
+
+    // 2. Starting replay while inside an active match returns ERROR
+    sendClient(manager, viewer, { type: 'START_BOT' });
+    assert.equal(manager.getStats().activeRooms, 1);
+    const errBefore = viewer.sent.filter((m) => m.type === 'ERROR').length;
+    sendClient(manager, viewer, { type: 'START_REPLAY', replayId });
+    assert.equal(viewer.sent.filter((m) => m.type === 'ERROR').length, errBefore + 1);
+    assert.equal(manager.getMetrics().activeReplays, 0);
+    sendClient(manager, viewer, { type: 'LEAVE_ROOM' });
+    assert.equal(manager.getStats().activeRooms, 0);
+
+    // 3. Start valid replay at viewSide=0 -> receives REPLAY_STATE + initial STATE_SNAPSHOT + STATE_DELTA stream
+    viewer.sent.length = 0;
+    sendClient(manager, viewer, { type: 'START_REPLAY', replayId, viewSide: 0 });
+    assert.equal(manager.getMetrics().activeReplays, 1);
+    const initState = viewer.sent.find((m) => m.type === 'REPLAY_STATE');
+    assert.ok(
+      initState &&
+        initState.type === 'REPLAY_STATE' &&
+        initState.replayId === replayId &&
+        initState.tick === 0 &&
+        initState.totalTicks === 40 &&
+        initState.speed === 1 &&
+        initState.paused === false &&
+        initState.viewSide === 0 &&
+        initState.ended === false
+    );
+    const initSnap = viewer.sent.find((m) => m.type === 'STATE_SNAPSHOT');
+    assert.ok(initSnap && initSnap.type === 'STATE_SNAPSHOT' && initSnap.snapshot.mySide === 0);
+
+    await waitMs(180);
+    assert.ok(
+      viewer.sent.some((m) => m.type === 'STATE_DELTA'),
+      'Replay should stream STATE_DELTA frames'
+    );
+
+    // 4. Pause replay -> tick must stay frozen while paused
+    sendClient(manager, viewer, { type: 'REPLAY_CONTROL', paused: true });
+    const pausedState = [...viewer.sent].reverse().find((m) => m.type === 'REPLAY_STATE');
+    assert.ok(pausedState && pausedState.type === 'REPLAY_STATE' && pausedState.paused === true);
+    const msgCountWhilePaused = viewer.sent.length;
+    await waitMs(120);
+    assert.equal(viewer.sent.length, msgCountWhilePaused, 'No frames should stream while paused');
+
+    // 5. Switch viewSide to 1 -> immediately receives REPLAY_STATE(viewSide=1) + full STATE_SNAPSHOT(mySide=1)
+    sendClient(manager, viewer, { type: 'REPLAY_CONTROL', viewSide: 1 });
+    const flipState = [...viewer.sent].reverse().find((m) => m.type === 'REPLAY_STATE');
+    const flipSnap = [...viewer.sent].reverse().find((m) => m.type === 'STATE_SNAPSHOT');
+    assert.ok(flipState && flipState.type === 'REPLAY_STATE' && flipState.viewSide === 1);
+    assert.ok(flipSnap && flipSnap.type === 'STATE_SNAPSHOT' && flipSnap.snapshot.mySide === 1);
+
+    // 6. Resume at 4x speed -> reaches ended=true cleanly within ~600ms (40 ticks @ 80 ticks/s = 0.5s)
+    sendClient(manager, viewer, { type: 'REPLAY_CONTROL', paused: false, speed: 4 });
+    await waitMs(700);
+    const endState = [...viewer.sent].reverse().find((m) => m.type === 'REPLAY_STATE');
+    assert.ok(
+      endState &&
+        endState.type === 'REPLAY_STATE' &&
+        endState.ended === true &&
+        endState.tick === 40 &&
+        endState.speed === 4,
+      `Expected ended replay at tick 40, got ${JSON.stringify(endState)}`
+    );
+
+    // Verify full wire stream decoded cleanly without baseTick errors
+    let decoded: GameStateSnapshot | null = null;
+    for (const msg of viewer.sent) {
+      if (msg.type === 'STATE_SNAPSHOT') {
+        decoded = hydrateSnapshot(msg.snapshot);
+      } else if (msg.type === 'STATE_DELTA') {
+        assert.ok(decoded);
+        assert.equal(msg.delta.baseTick, decoded.tick);
+        decoded = applyStateDelta(decoded, msg.delta);
+      }
+    }
+    assert.ok(decoded && decoded.tick === 40 && decoded.mySide === 1);
+
+    // 7. STOP_REPLAY cleans up session; START_BOT / disconnect also auto-clean active replays
+    sendClient(manager, viewer, { type: 'STOP_REPLAY' });
+    assert.equal(manager.getMetrics().activeReplays, 0);
+
+    sendClient(manager, viewer, { type: 'START_REPLAY', replayId });
+    assert.equal(manager.getMetrics().activeReplays, 1);
+    sendClient(manager, viewer, { type: 'START_BOT' });
+    assert.equal(manager.getMetrics().activeReplays, 0, 'START_BOT must auto-stop active replay');
+    sendClient(manager, viewer, { type: 'LEAVE_ROOM' });
+
+    sendClient(manager, viewer, { type: 'START_REPLAY', replayId });
+    assert.equal(manager.getMetrics().activeReplays, 1);
+    viewer.close();
+    manager.removeClient(viewer);
+    assert.equal(manager.getMetrics().activeReplays, 0, 'Disconnect must auto-stop active replay');
+  } finally {
+    manager.disposeAll();
+  }
+});

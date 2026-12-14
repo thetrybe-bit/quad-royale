@@ -353,6 +353,8 @@ export interface GameStateDelta {
   vfxReplace?: boolean;
 }
 
+export type ReplaySpeed = 1 | 2 | 4;
+
 export type ClientMessage =
   | { type: 'HELLO'; sessionId: string; resumeToken?: string }
   | { type: 'START_BOT'; deck?: CardId[]; infiniteElixir?: boolean; difficulty?: BotDifficulty }
@@ -362,7 +364,10 @@ export type ClientMessage =
   | { type: 'JOIN_ROOM'; roomCode: string; deck?: CardId[] }
   | { type: 'CANCEL_MATCH' }
   | { type: 'PLAY_CARD'; slotIndex: number; x: number; y: number }
-  | { type: 'LEAVE_ROOM' };
+  | { type: 'LEAVE_ROOM' }
+  | { type: 'START_REPLAY'; replayId: string; viewSide?: Side }
+  | { type: 'REPLAY_CONTROL'; paused?: boolean; speed?: ReplaySpeed; viewSide?: Side }
+  | { type: 'STOP_REPLAY' };
 
 export type ServerMessage =
   | { type: 'SESSION_READY'; sessionId: string; resumed: boolean; resumeToken?: string }
@@ -372,6 +377,16 @@ export type ServerMessage =
   | { type: 'MATCH_STARTED'; mySide: Side; mode: 'bot' | 'pvp'; roomCode?: string; resumed?: boolean }
   | { type: 'STATE_SNAPSHOT'; snapshot: WireGameStateSnapshot | GameStateSnapshot }
   | { type: 'STATE_DELTA'; delta: GameStateDelta }
+  | {
+      type: 'REPLAY_STATE';
+      replayId: string;
+      tick: number;
+      totalTicks: number;
+      speed: ReplaySpeed;
+      paused: boolean;
+      viewSide: Side;
+      ended: boolean;
+    }
   | { type: 'PLAY_REJECTED'; reason: string }
   | { type: 'MATCH_ENDED'; winner: Side | 'draw'; crowns: [number, number]; reason: string }
   | { type: 'ERROR'; message: string };

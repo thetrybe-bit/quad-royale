@@ -2,7 +2,7 @@ import crypto from 'node:crypto';
 import { performance } from 'node:perf_hooks';
 import { pickBotDeck, validateDeck } from '../shared/cards.js';
 import { ARENA_HEIGHT, ARENA_WIDTH, TICK_DT, TICK_HZ } from '../shared/constants.js';
-import type { BotDifficulty, CardId, ServerMessage, Side } from '../shared/types.js';
+import type { BotDifficulty, CardId, ReplaySpeed, ServerMessage, Side } from '../shared/types.js';
 import { BotAI } from './botAI.js';
 import {
   DEFAULT_CONFIG,
@@ -12,7 +12,7 @@ import {
   type StructuredLogger
 } from './config.js';
 import { EngineWireSyncer, GameEngine } from './gameEngine.js';
-import { ReplayStore, type MatchReplay, type ReplayAction } from './replayStore.js';
+import { ReplayRunner, ReplayStore, type MatchReplay, type ReplayAction } from './replayStore.js';
 
 export const DEFAULT_DISCONNECT_GRACE_MS = DEFAULT_CONFIG.rooms.disconnectGraceSec * 1000;
 export const MAX_WS_BUFFERED_BYTES = DEFAULT_CONFIG.websocket.backpressureDropBytes;
@@ -86,8 +86,25 @@ interface GameRoom {
   endedNotified: boolean;
 }
 
+interface ReplaySession {
+  client: ClientMeta;
+  replayId: string;
+  runner: ReplayRunner;
+  syncer: EngineWireSyncer;
+  totalTicks: number;
+  viewSide: Side;
+  speed: ReplaySpeed;
+  paused: boolean;
+  ended: boolean;
+  forceKeyframe: boolean;
+  lastKeyframeTick: number;
+  lastNow: number;
+  accumulatorMs: number;
+}
+
 export interface RoomManagerMetrics {
   activeRooms: number;
+  activeReplays: number;
   botRooms: number;
   pvpRooms: number;
   onlinePlayers: number;
@@ -162,6 +179,7 @@ export class RoomManager {
   private logger: StructuredLogger;
   private clients = new Map<SocketLike, ClientMeta>();
   private rooms = new Map<string, GameRoom>();
+  private replaySessions = new Map<SocketLike, ReplaySession>();
   private sessionToRoom = new Map<string, { roomId: string; side: Side }>();
   private waitingQuick: QuickQueueEntry[] = [];
   private waitingPrivate = new Map<string, PrivateWaitEntry>();
@@ -219,6 +237,7 @@ export class RoomManager {
   public removeClient(ws: SocketLike): void {
     const meta = this.clients.get(ws);
     if (!meta) return;
+    this.stopReplayForClient(ws);
     this.cleanupClientWaiting(meta);
     this.clients.delete(ws);
 
@@ -258,6 +277,7 @@ export class RoomManager {
 
     return {
       activeRooms: this.rooms.size,
+      activeReplays: this.replaySessions.size,
       botRooms,
       pvpRooms,
       onlinePlayers: this.clients.size,
@@ -303,6 +323,7 @@ export class RoomManager {
     for (const room of [...this.rooms.values()]) {
       this.destroyRoom(room);
     }
+    this.replaySessions.clear();
     this.waitingQuick = [];
     this.waitingPrivate.clear();
     this.sessionToRoom.clear();
@@ -378,6 +399,7 @@ export class RoomManager {
         break;
       }
       case 'START_BOT': {
+        this.stopReplayForClient(ws);
         this.cleanupClientWaiting(meta);
         this.leaveActiveRoom(meta, true);
         if (this.rooms.size >= this.maxActiveRooms) {
@@ -413,6 +435,7 @@ export class RoomManager {
         break;
       }
       case 'QUICK_MATCH': {
+        this.stopReplayForClient(ws);
         this.cleanupClientWaiting(meta);
         this.leaveActiveRoom(meta, true);
         meta.deck = validateDeck(msg.deck);
@@ -420,6 +443,7 @@ export class RoomManager {
         break;
       }
       case 'CREATE_ROOM': {
+        this.stopReplayForClient(ws);
         this.cleanupClientWaiting(meta);
         this.leaveActiveRoom(meta, true);
         meta.deck = validateDeck(msg.deck);
@@ -462,6 +486,7 @@ export class RoomManager {
           this.send(ws, { type: 'ERROR', message: '当前对局房间已满，请稍后重试' });
           return;
         }
+        this.stopReplayForClient(ws);
         this.cleanupClientWaiting(meta);
         this.leaveActiveRoom(meta, true);
         this.waitingPrivate.delete(code);
@@ -475,8 +500,22 @@ export class RoomManager {
         break;
       }
       case 'LEAVE_ROOM': {
+        this.stopReplayForClient(ws);
         this.cleanupClientWaiting(meta);
         this.leaveActiveRoom(meta, true);
+        this.stopSchedulerIfIdle();
+        break;
+      }
+      case 'START_REPLAY': {
+        this.handleStartReplay(meta, msg.replayId, msg.viewSide);
+        break;
+      }
+      case 'REPLAY_CONTROL': {
+        this.handleReplayControl(meta, msg.paused, msg.speed, msg.viewSide);
+        break;
+      }
+      case 'STOP_REPLAY': {
+        this.stopReplayForClient(ws);
         this.stopSchedulerIfIdle();
         break;
       }
@@ -670,6 +709,7 @@ export class RoomManager {
           }
         }
 
+        this.stopReplayForClient(meta.ws);
         room.clients[side] = meta;
         meta.roomId = room.id;
         meta.side = side;
@@ -1044,6 +1084,211 @@ export class RoomManager {
     this.ensureSchedulerRunning();
   }
 
+  private stopReplayForClient(ws: SocketLike): void {
+    this.replaySessions.delete(ws);
+  }
+
+  private sendReplayState(session: ReplaySession): void {
+    this.send(session.client.ws, {
+      type: 'REPLAY_STATE',
+      replayId: session.replayId,
+      tick: session.runner.engine.tick,
+      totalTicks: session.totalTicks,
+      speed: session.speed,
+      paused: session.paused,
+      viewSide: session.viewSide,
+      ended: session.ended
+    });
+  }
+
+  private handleStartReplay(meta: ClientMeta, rawReplayId: unknown, rawViewSide: unknown): void {
+    if (meta.roomId) {
+      this.send(meta.ws, { type: 'ERROR', message: '对局进行中无法观看回放，请先离开当前对局' });
+      return;
+    }
+    const replayId = typeof rawReplayId === 'string' ? rawReplayId.trim() : '';
+    if (!replayId) {
+      this.send(meta.ws, { type: 'ERROR', message: '战报编号无效' });
+      return;
+    }
+    if (rawViewSide !== undefined && rawViewSide !== 0 && rawViewSide !== 1) {
+      this.send(meta.ws, { type: 'ERROR', message: '回放视角参数无效' });
+      return;
+    }
+    const viewSide: Side = rawViewSide === 1 ? 1 : 0;
+
+    const replay = this.replayStore.get(replayId);
+    if (!replay) {
+      this.send(meta.ws, { type: 'ERROR', message: `战报 ${replayId} 不存在或已过期` });
+      return;
+    }
+
+    this.cleanupClientWaiting(meta);
+    this.stopReplayForClient(meta.ws);
+
+    const runner = new ReplayRunner(replay);
+    const syncer = runner.engine.createWireSyncer(this.config.protocol);
+    const session: ReplaySession = {
+      client: meta,
+      replayId: replay.id,
+      runner,
+      syncer,
+      totalTicks: replay.durationTicks,
+      viewSide,
+      speed: 1,
+      paused: false,
+      ended: runner.isEnded,
+      forceKeyframe: false,
+      lastKeyframeTick: 0,
+      lastNow: performance.now(),
+      accumulatorMs: 0
+    };
+    this.replaySessions.set(meta.ws, session);
+
+    this.logger.info('replay.started', {
+      replayId: replay.id,
+      sessionId: meta.sessionId,
+      viewSide,
+      totalTicks: replay.durationTicks
+    });
+
+    this.sendReplayState(session);
+    const initialFrames = syncer.buildTickPayloads([viewSide], { forceKeyframe: true });
+    for (const f of initialFrames) {
+      if (this.sendRaw(meta.ws, f.json, f.isKeyframe)) {
+        this.keyframesSent++;
+      } else {
+        session.forceKeyframe = true;
+      }
+    }
+    this.ensureSchedulerRunning();
+  }
+
+  private handleReplayControl(
+    meta: ClientMeta,
+    rawPaused: unknown,
+    rawSpeed: unknown,
+    rawViewSide: unknown
+  ): void {
+    const session = this.replaySessions.get(meta.ws);
+    if (!session) {
+      this.send(meta.ws, { type: 'ERROR', message: '当前没有正在播放的回放' });
+      return;
+    }
+
+    if (rawPaused !== undefined) {
+      if (typeof rawPaused !== 'boolean') {
+        this.send(meta.ws, { type: 'ERROR', message: '回放暂停参数无效' });
+        return;
+      }
+      if (session.paused && !rawPaused) {
+        session.lastNow = performance.now();
+        session.accumulatorMs = 0;
+      }
+      session.paused = rawPaused;
+    }
+
+    if (rawSpeed !== undefined) {
+      if (rawSpeed !== 1 && rawSpeed !== 2 && rawSpeed !== 4) {
+        this.send(meta.ws, { type: 'ERROR', message: '回放倍速仅支持 1/2/4 倍' });
+        return;
+      }
+      session.speed = rawSpeed;
+    }
+
+    let viewSideChanged = false;
+    if (rawViewSide !== undefined) {
+      if (rawViewSide !== 0 && rawViewSide !== 1) {
+        this.send(meta.ws, { type: 'ERROR', message: '回放视角参数无效' });
+        return;
+      }
+      if (rawViewSide !== session.viewSide) {
+        session.viewSide = rawViewSide;
+        viewSideChanged = true;
+      }
+    }
+
+    this.sendReplayState(session);
+
+    if (viewSideChanged) {
+      const kfJson = session.syncer.buildSingleKeyframePayload(session.viewSide);
+      if (this.sendRaw(meta.ws, kfJson, true)) {
+        session.forceKeyframe = false;
+        session.lastKeyframeTick = session.runner.engine.tick;
+        this.keyframesSent++;
+      } else {
+        session.forceKeyframe = true;
+      }
+    }
+  }
+
+  private tickReplaySession(session: ReplaySession, now: number, stepMs: number): void {
+    if (session.client.ws.readyState !== 1) {
+      this.replaySessions.delete(session.client.ws);
+      return;
+    }
+    if (session.paused || session.ended) {
+      session.lastNow = now;
+      session.accumulatorMs = 0;
+      return;
+    }
+
+    const deltaMs = Math.min(250, Math.max(0, now - session.lastNow));
+    session.lastNow = now;
+    session.accumulatorMs += deltaMs * session.speed;
+
+    let stepped = false;
+    let stepsThisWake = 0;
+    const maxSteps = Math.max(this.config.rooms.maxCatchUpSteps, session.speed * 4);
+
+    while (session.accumulatorMs >= stepMs && stepsThisWake < maxSteps) {
+      session.accumulatorMs -= stepMs;
+      stepsThisWake++;
+      if (session.runner.stepOneTick()) {
+        stepped = true;
+      }
+      if (session.runner.isEnded) {
+        break;
+      }
+    }
+
+    if (!stepped && !session.runner.isEnded) {
+      return;
+    }
+
+    const justEnded = session.runner.isEnded && !session.ended;
+    if (justEnded) {
+      session.ended = true;
+    }
+
+    const currentTick = session.runner.engine.tick;
+    const interval = Math.max(1, this.config.protocol.keyframeIntervalTicks);
+    const crossedKeyframe =
+      Math.floor(currentTick / interval) > Math.floor(session.lastKeyframeTick / interval);
+    const forceKeyframe = session.forceKeyframe || justEnded || crossedKeyframe;
+
+    const frames = session.syncer.buildTickPayloads([session.viewSide], { forceKeyframe });
+    let sentKeyframe = false;
+    for (const f of frames) {
+      if (this.sendRaw(session.client.ws, f.json, f.isKeyframe)) {
+        session.forceKeyframe = false;
+        if (f.isKeyframe) {
+          sentKeyframe = true;
+          session.lastKeyframeTick = currentTick;
+          this.keyframesSent++;
+        } else {
+          this.deltasSent++;
+        }
+      } else {
+        session.forceKeyframe = true;
+      }
+    }
+
+    if (justEnded || sentKeyframe) {
+      this.sendReplayState(session);
+    }
+  }
+
   private ensureSchedulerRunning(): void {
     if (this.schedulerTimer) return;
     this.schedulerTimer = setInterval(() => {
@@ -1055,6 +1300,7 @@ export class RoomManager {
     if (
       this.schedulerTimer &&
       this.rooms.size === 0 &&
+      this.replaySessions.size === 0 &&
       this.waitingQuick.length === 0 &&
       this.waitingPrivate.size === 0
     ) {
@@ -1071,6 +1317,10 @@ export class RoomManager {
 
     for (const room of [...this.rooms.values()]) {
       this.tickRoom(room, passStart, stepMs, maxSteps, maxDeltaMs);
+    }
+
+    for (const session of [...this.replaySessions.values()]) {
+      this.tickReplaySession(session, passStart, stepMs);
     }
 
     // Periodic queue timeout & IP-window maintenance (~every 500ms)
