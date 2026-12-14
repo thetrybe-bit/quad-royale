@@ -45,8 +45,8 @@ jobs:
           Get-Item 'native/windows/build/QuadRoyale.exe' | Select-Object FullName, Length
 
   build-macos-swift:
-    name: Build macOS Swift 5.9 Client (Apple Silicon)
-    runs-on: macos-14
+    name: Build macOS Swift Client (Apple Silicon)
+    runs-on: macos-latest
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
@@ -57,6 +57,17 @@ jobs:
       - name: Build zero-dependency AppKit/SceneKit client (Release)
         working-directory: native/macos
         run: swift build -c release
+
+      - name: Verify executable output
+        working-directory: native/macos
+        run: |
+          BIN_DIR="$(swift build -c release --show-bin-path)"
+          BIN_PATH="${BIN_DIR}/QuadRoyaleMac"
+          if [ ! -x "${BIN_PATH}" ]; then
+            echo "::error::Expected ${BIN_PATH} to exist and be executable"
+            exit 1
+          fi
+          ls -lh "${BIN_PATH}"
 
   verify-assets-and-config:
     name: Verify config.json, GLB Headers & Asset Alignment

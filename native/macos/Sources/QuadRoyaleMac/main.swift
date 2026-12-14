@@ -62,8 +62,10 @@ final class QuadRoyaleAppDelegate: NSObject, NSApplicationDelegate {
     }
 }
 
-let app = NSApplication.shared
-app.setActivationPolicy(.regular)
-let delegate = QuadRoyaleAppDelegate()
-app.delegate = delegate
-app.run()
+MainActor.assumeIsolated {
+    let app = NSApplication.shared
+    app.setActivationPolicy(.regular)
+    let delegate = QuadRoyaleAppDelegate()
+    app.delegate = delegate
+    app.run()
+}

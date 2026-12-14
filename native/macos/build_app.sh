@@ -27,7 +27,25 @@ mkdir -p "${MACOS_DIR}" "${RESOURCES_DIR}"
 cp "${BUILT_BIN}" "${MACOS_DIR}/${EXEC_NAME}"
 chmod +x "${MACOS_DIR}/${EXEC_NAME}"
 
-cat > "${CONTENTS_DIR}/Info.plist" << 'EOF'
+ICON_KEY=""
+COMMON_ROOT="$(cd "${REPO_ROOT}" && git rev-parse --git-common-dir 2>/dev/null || true)"
+ICON_SOURCE=""
+for candidate in \
+  "${SCRIPT_DIR}/AppIcon.icns" \
+  "${REPO_ROOT}/.app-bundle/野狗战争.app/Contents/Resources/AppIcon.icns" \
+  "${COMMON_ROOT:+${COMMON_ROOT}/../.app-bundle/野狗战争.app/Contents/Resources/AppIcon.icns}"; do
+  if [[ -n "${candidate}" && -f "${candidate}" ]]; then
+    ICON_SOURCE="${candidate}"
+    break
+  fi
+done
+
+if [[ -n "${ICON_SOURCE}" ]]; then
+  cp "${ICON_SOURCE}" "${RESOURCES_DIR}/AppIcon.icns"
+  ICON_KEY=$'  <key>CFBundleIconFile</key>\n  <string>AppIcon</string>'
+fi
+
+cat > "${CONTENTS_DIR}/Info.plist" << EOF
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
@@ -38,6 +56,7 @@ cat > "${CONTENTS_DIR}/Info.plist" << 'EOF'
   <string>野狗战争 · Quad Royale</string>
   <key>CFBundleExecutable</key>
   <string>QuadRoyaleMac</string>
+${ICON_KEY}
   <key>CFBundleIdentifier</key>
   <string>com.quadroyale.macos</string>
   <key>CFBundleInfoDictionaryVersion</key>
