@@ -1,96 +1,96 @@
 {
-  "version": 1,
+  "version": 2,
   "designWidth": 500,
   "designHeight": 880,
   "tokens": {
     "diamondBg": {
-      "tileLight": "#2576CC",
-      "tileDark": "#1C62B5",
-      "topGlow": "#43A3FF",
-      "vignette": "#0A2E61",
-      "tileSize": 44
+      "tileLight": "#2E84DC",
+      "tileDark": "#236FC7",
+      "topGlow": "#52B4FF",
+      "vignette": "#0D3878",
+      "tileSize": 42
     },
     "buttons": {
       "gold": {
-        "top": "#FFE24D",
-        "bot": "#F59806",
-        "lip": "#A35100",
-        "stroke": "#1B1106",
-        "gloss": 0.54,
+        "top": "#FFD42E",
+        "bot": "#F58C00",
+        "lip": "#AD4D00",
+        "stroke": "#1C0F04",
+        "gloss": 0.58,
         "text": "#FFFFFF"
       },
       "blue": {
-        "top": "#52B8FF",
-        "bot": "#1D6EE0",
-        "lip": "#0E3E8C",
-        "stroke": "#0C1729",
-        "gloss": 0.46,
+        "top": "#52C2FF",
+        "bot": "#1A75E8",
+        "lip": "#0D4399",
+        "stroke": "#09172E",
+        "gloss": 0.48,
         "text": "#FFFFFF"
       },
       "green": {
-        "top": "#60E465",
-        "bot": "#229C35",
-        "lip": "#11611E",
-        "stroke": "#0B2110",
-        "gloss": 0.45,
+        "top": "#5BE860",
+        "bot": "#1FA334",
+        "lip": "#0E6B1E",
+        "stroke": "#09210F",
+        "gloss": 0.46,
         "text": "#FFFFFF"
       },
       "red": {
-        "top": "#FF6370",
-        "bot": "#CF2538",
-        "lip": "#85101F",
-        "stroke": "#24070C",
-        "gloss": 0.42,
+        "top": "#FF5463",
+        "bot": "#D61E31",
+        "lip": "#8A0B1A",
+        "stroke": "#240509",
+        "gloss": 0.44,
         "text": "#FFFFFF"
       },
       "steel": {
-        "top": "#566F8F",
-        "bot": "#324359",
-        "lip": "#1C2736",
-        "stroke": "#101621",
-        "gloss": 0.3,
+        "top": "#627996",
+        "bot": "#3E5169",
+        "lip": "#233042",
+        "stroke": "#101722",
+        "gloss": 0.34,
         "text": "#FFFFFF"
       },
       "dark_pill": {
-        "top": "#24344B",
-        "bot": "#162131",
-        "lip": "#0C131E",
-        "stroke": "#090E17",
-        "gloss": 0.18,
+        "top": "#24354E",
+        "bot": "#152031",
+        "lip": "#0B121D",
+        "stroke": "#080D15",
+        "gloss": 0.2,
         "text": "#F8FAFC"
       },
       "recessed": {
-        "top": "#172943",
-        "bot": "#0F1C30",
-        "lip": "#2C4B76",
-        "stroke": "#0A1220",
-        "gloss": 0.08,
+        "top": "#162D4D",
+        "bot": "#0E1F38",
+        "lip": "#2F568B",
+        "stroke": "#091324",
+        "gloss": 0.1,
         "text": "#E2E8F0"
       }
     },
     "trays": {
       "wood": {
-        "top": "#75533B",
-        "bot": "#3C2617",
-        "bevel": "#AB7E5A",
-        "slotWell": "#352115",
-        "nextBg": "#2C1E14",
-        "stroke": "#1F130B",
-        "grainAlpha": 0.14
+        "top": "#825937",
+        "bot": "#462B18",
+        "bevel": "#BA8759",
+        "slotWell": "#331F12",
+        "nextBg": "#2A1A10",
+        "stroke": "#1C1008",
+        "grainAlpha": 0.16
       },
       "royal": {
-        "top": "#2774DF",
-        "bot": "#0D306E",
-        "bevel": "#58AEFF",
-        "slotWell": "#102956",
-        "nextBg": "#113168",
-        "stroke": "#081D45",
+        "top": "#2776E3",
+        "bot": "#0E3476",
+        "bevel": "#60B7FF",
+        "slotWell": "#102A58",
+        "nextBg": "#103069",
+        "stroke": "#071B42",
         "grainAlpha": 0
       },
       "obsidian": {
         "top": "#2D374A",
         "bot": "#121722",
-        "bevel": "#DFB256",
+        "bevel": "#E5B85B",
         "slotWell": "#0E131D",
         "nextBg": "#161D2B",
         "stroke": "#090C12",
@@ -98,28 +98,28 @@
       }
     },
     "navBar": {
-      "top": "#3D4F69",
-      "bot": "#233042",
-      "rim": "#6C86AD",
-      "seam": "#192230",
-      "activeTop": "#64BEFF",
-      "activeBot": "#246CD0",
-      "arrow": "#80EBFF",
-      "height": 80,
+      "top": "#43556D",
+      "bot": "#2D3A4C",
+      "rim": "#738BA8",
+      "seam": "#1D2735",
+      "activeTop": "#6C87A8",
+      "activeBot": "#465D7A",
+      "arrow": "#7AE2FF",
+      "height": 78,
       "activePop": 10,
       "activeRatio": 1.45
     },
     "rarity": {
-      "common": "#CBD5E1",
-      "rare": "#F59E0B",
+      "common": "#E2E8F0",
+      "rare": "#FB923C",
       "epic": "#C026D3",
       "legendary": "#FACC15"
     },
     "elixir": {
-      "fillTop": "#FF7AFC",
-      "fillMid": "#EC3AE8",
-      "fillBot": "#9B11AB",
-      "track": "#271134",
+      "fillTop": "#FF8CFF",
+      "fillMid": "#ED3AE8",
+      "fillBot": "#990FA8",
+      "track": "#251034",
       "goldRim": "#FACC15"
     }
   },
@@ -147,20 +147,20 @@
               "kind": "panel",
               "wType": "fill",
               "hType": "px",
-              "hVal": 54,
+              "hVal": 46,
               "pad": [
-                8,
+                6,
                 12,
-                8,
+                6,
                 12
               ],
               "props": {
-                "topHex": "#1F2E44",
-                "botHex": "#131D2D",
+                "topHex": "#1D2D44",
+                "botHex": "#111C2C",
                 "strokeHex": "#3D7BE0",
                 "strokeW": 1.5,
                 "radius": 0,
-                "gloss": 0.14
+                "gloss": 0.16
               },
               "children": [
                 {
@@ -174,9 +174,9 @@
                       "id": "level_star_badge",
                       "kind": "level_star",
                       "wType": "px",
-                      "wVal": 36,
+                      "wVal": 34,
                       "hType": "px",
-                      "hVal": 36,
+                      "hVal": 34,
                       "props": {
                         "value": "$level"
                       }
@@ -187,13 +187,13 @@
                       "wType": "px",
                       "wVal": 92,
                       "hType": "px",
-                      "hVal": 20,
+                      "hVal": 18,
                       "props": {
                         "ratioBind": "xpRatio",
-                        "fillTopHex": "#60D0FF",
-                        "fillBotHex": "#1E76DA",
-                        "trackHex": "#0C1624",
-                        "strokeHex": "#09101B",
+                        "fillTopHex": "#52D1FF",
+                        "fillBotHex": "#177EE6",
+                        "trackHex": "#0A1422",
+                        "strokeHex": "#070E18",
                         "text": "$xpText"
                       }
                     },
@@ -208,9 +208,9 @@
                       "id": "trophy_pill",
                       "kind": "panel",
                       "wType": "px",
-                      "wVal": 94,
+                      "wVal": 92,
                       "hType": "px",
-                      "hVal": 30,
+                      "hVal": 28,
                       "pad": [
                         3,
                         8,
@@ -218,9 +218,9 @@
                         8
                       ],
                       "props": {
-                        "topHex": "#101A29",
-                        "botHex": "#0A111C",
-                        "strokeHex": "#2C4263",
+                        "topHex": "#0F1A2B",
+                        "botHex": "#09111D",
+                        "strokeHex": "#2F486D",
                         "strokeW": 1.4,
                         "radius": 10
                       },
@@ -236,12 +236,12 @@
                             {
                               "kind": "icon",
                               "wType": "px",
-                              "wVal": 16,
+                              "wVal": 15,
                               "hType": "px",
-                              "hVal": 16,
+                              "hVal": 15,
                               "props": {
                                 "icon": "trophy",
-                                "iconSize": 16,
+                                "iconSize": 15,
                                 "iconColor": "#FACC15"
                               }
                             },
@@ -254,8 +254,8 @@
                                 "text": "$trophiesText",
                                 "fontSize": 13.5,
                                 "colorHex": "#FFE24D",
-                                "strokeHex": "#101010",
-                                "strokeW": 2.2,
+                                "strokeHex": "#0B0F17",
+                                "strokeW": 2.3,
                                 "textAlign": "right",
                                 "bold": true,
                                 "shrinkToFit": true
@@ -271,7 +271,7 @@
                       "wType": "px",
                       "wVal": 68,
                       "hType": "px",
-                      "hVal": 30,
+                      "hVal": 28,
                       "pad": [
                         3,
                         8,
@@ -279,9 +279,9 @@
                         8
                       ],
                       "props": {
-                        "topHex": "#101A29",
-                        "botHex": "#0A111C",
-                        "strokeHex": "#2C4263",
+                        "topHex": "#0F1A2B",
+                        "botHex": "#09111D",
+                        "strokeHex": "#2F486D",
                         "strokeW": 1.4,
                         "radius": 10
                       },
@@ -297,12 +297,12 @@
                             {
                               "kind": "icon",
                               "wType": "px",
-                              "wVal": 16,
+                              "wVal": 15,
                               "hType": "px",
-                              "hVal": 16,
+                              "hVal": 15,
                               "props": {
                                 "icon": "crown_mini",
-                                "iconSize": 16,
+                                "iconSize": 15,
                                 "iconColor": "#FBBF24"
                               }
                             },
@@ -315,8 +315,8 @@
                                 "text": "$crownsTotalText",
                                 "fontSize": 13.5,
                                 "colorHex": "#FFFFFF",
-                                "strokeHex": "#101010",
-                                "strokeW": 2.2,
+                                "strokeHex": "#0B0F17",
+                                "strokeW": 2.3,
                                 "textAlign": "right",
                                 "bold": true,
                                 "shrinkToFit": true
@@ -330,14 +330,14 @@
                       "id": "btn_lobby_settings",
                       "kind": "bevel_btn",
                       "wType": "px",
-                      "wVal": 36,
+                      "wVal": 34,
                       "hType": "px",
-                      "hVal": 34,
+                      "hVal": 32,
                       "action": "open_settings",
                       "props": {
                         "variant": "steel",
                         "icon": "gear",
-                        "iconSize": 18,
+                        "iconSize": 17,
                         "radius": 9,
                         "lipH": 4
                       }
@@ -350,12 +350,12 @@
               "kind": "hbox",
               "wType": "fill",
               "hType": "px",
-              "hVal": 46,
+              "hVal": 40,
               "pad": [
-                4,
-                14,
+                3,
+                12,
                 2,
-                14
+                12
               ],
               "gap": 8,
               "align": "center",
@@ -366,19 +366,20 @@
                   "wType": "flex",
                   "wVal": 1,
                   "hType": "px",
-                  "hVal": 38,
+                  "hVal": 34,
                   "pad": [
-                    4,
+                    3,
                     10,
-                    4,
-                    10
+                    3,
+                    8
                   ],
                   "action": "open_settings",
                   "props": {
-                    "topHex": "#142642",
-                    "botHex": "#0C172B",
-                    "strokeHex": "#2F5B9E",
-                    "strokeW": 1.5,
+                    "topHex": "#14294A",
+                    "botHex": "#0D1C34",
+                    "strokeHex": "#3A6BB5",
+                    "strokeW": 1.4,
+                    "alpha": 0.86,
                     "radius": 10
                   },
                   "children": [
@@ -386,10 +387,22 @@
                       "kind": "hbox",
                       "wType": "fill",
                       "hType": "fill",
-                      "gap": 8,
+                      "gap": 7,
                       "align": "center",
                       "justify": "between",
                       "children": [
+                        {
+                          "kind": "icon",
+                          "wType": "px",
+                          "wVal": 18,
+                          "hType": "px",
+                          "hVal": 18,
+                          "props": {
+                            "icon": "shield",
+                            "iconSize": 18,
+                            "iconColor": "#60A5FA"
+                          }
+                        },
                         {
                           "kind": "text",
                           "wType": "flex",
@@ -397,9 +410,9 @@
                           "hType": "fill",
                           "props": {
                             "text": "$playerName",
-                            "fontSize": 15,
+                            "fontSize": 14.5,
                             "colorHex": "#FFFFFF",
-                            "strokeHex": "#08101C",
+                            "strokeHex": "#070E1A",
                             "strokeW": 2.6,
                             "textAlign": "left",
                             "bold": true,
@@ -409,9 +422,9 @@
                         {
                           "kind": "panel",
                           "wType": "px",
-                          "wVal": 74,
+                          "wVal": 72,
                           "hType": "px",
-                          "hVal": 22,
+                          "hVal": 20,
                           "pad": [
                             1,
                             6,
@@ -419,11 +432,11 @@
                             6
                           ],
                           "props": {
-                            "topHex": "#0D2922",
-                            "botHex": "#091E19",
+                            "topHex": "#0C2820",
+                            "botHex": "#081D17",
                             "strokeHex": "#34D399",
                             "strokeW": 1.2,
-                            "radius": 11
+                            "radius": 10
                           },
                           "children": [
                             {
@@ -432,7 +445,7 @@
                               "hType": "fill",
                               "props": {
                                 "text": "$onlineText",
-                                "fontSize": 10.5,
+                                "fontSize": 10,
                                 "colorHex": "#6EE7B7",
                                 "textAlign": "center",
                                 "bold": true,
@@ -449,15 +462,15 @@
                   "id": "btn_lobby_bgm",
                   "kind": "bevel_btn",
                   "wType": "px",
-                  "wVal": 42,
+                  "wVal": 38,
                   "hType": "px",
-                  "hVal": 38,
+                  "hVal": 34,
                   "action": "toggle_mute",
                   "props": {
                     "variant": "steel",
                     "icon": "$muteIcon",
-                    "iconSize": 18,
-                    "radius": 10,
+                    "iconSize": 17,
+                    "radius": 9,
                     "lipH": 4
                   }
                 },
@@ -465,19 +478,212 @@
                   "id": "btn_replay_splash",
                   "kind": "bevel_btn",
                   "wType": "px",
-                  "wVal": 84,
+                  "wVal": 80,
                   "hType": "px",
-                  "hVal": 38,
+                  "hVal": 34,
                   "action": "replay_splash",
                   "props": {
                     "variant": "steel",
                     "icon": "play",
-                    "iconSize": 13,
+                    "iconSize": 12,
                     "label": "重播开机",
                     "fontSize": 11.5,
-                    "radius": 10,
+                    "radius": 9,
                     "lipH": 4
                   }
+                }
+              ]
+            },
+            {
+              "kind": "hbox",
+              "wType": "fill",
+              "hType": "px",
+              "hVal": 50,
+              "pad": [
+                3,
+                12,
+                2,
+                12
+              ],
+              "gap": 10,
+              "align": "center",
+              "children": [
+                {
+                  "id": "quest_card_record",
+                  "kind": "panel",
+                  "wType": "flex",
+                  "wVal": 1,
+                  "hType": "fill",
+                  "pad": [
+                    4,
+                    10,
+                    5,
+                    10
+                  ],
+                  "action": "switch_tab",
+                  "param": "replays",
+                  "props": {
+                    "slotStyle": "quest_card",
+                    "topHex": "#183766",
+                    "botHex": "#0F2445",
+                    "strokeHex": "#3B78C9",
+                    "strokeW": 1.6,
+                    "lipHex": "#091529",
+                    "lipH": 3,
+                    "radius": 11,
+                    "accentBarHex": "#38BDF8"
+                  },
+                  "children": [
+                    {
+                      "kind": "vbox",
+                      "wType": "fill",
+                      "hType": "fill",
+                      "gap": 3,
+                      "justify": "center",
+                      "children": [
+                        {
+                          "kind": "hbox",
+                          "wType": "fill",
+                          "hType": "px",
+                          "hVal": 15,
+                          "gap": 5,
+                          "align": "center",
+                          "children": [
+                            {
+                              "kind": "icon",
+                              "wType": "px",
+                              "wVal": 14,
+                              "hType": "px",
+                              "hVal": 14,
+                              "props": {
+                                "icon": "trophy",
+                                "iconSize": 14,
+                                "iconColor": "#38BDF8"
+                              }
+                            },
+                            {
+                              "kind": "text",
+                              "wType": "flex",
+                              "wVal": 1,
+                              "hType": "fill",
+                              "props": {
+                                "text": "今日战绩",
+                                "fontSize": 11,
+                                "colorHex": "#DBEAFE",
+                                "strokeHex": "#08101C",
+                                "strokeW": 1.8,
+                                "textAlign": "left",
+                                "bold": true,
+                                "shrinkToFit": true
+                              }
+                            }
+                          ]
+                        },
+                        {
+                          "kind": "progress_bar",
+                          "wType": "fill",
+                          "hType": "px",
+                          "hVal": 16,
+                          "props": {
+                            "ratioBind": "winRateRatio",
+                            "fillTopHex": "#52C4FF",
+                            "fillBotHex": "#1A75E8",
+                            "trackHex": "#0A1526",
+                            "strokeHex": "#070E18",
+                            "text": "$recordSummary"
+                          }
+                        }
+                      ]
+                    }
+                  ]
+                },
+                {
+                  "id": "quest_card_crown_chest",
+                  "kind": "panel",
+                  "wType": "flex",
+                  "wVal": 1,
+                  "hType": "fill",
+                  "pad": [
+                    4,
+                    10,
+                    5,
+                    10
+                  ],
+                  "action": "start_bot",
+                  "props": {
+                    "slotStyle": "quest_card",
+                    "topHex": "#183766",
+                    "botHex": "#0F2445",
+                    "strokeHex": "#3B78C9",
+                    "strokeW": 1.6,
+                    "lipHex": "#091529",
+                    "lipH": 3,
+                    "radius": 11,
+                    "accentBarHex": "#FACC15"
+                  },
+                  "children": [
+                    {
+                      "kind": "vbox",
+                      "wType": "fill",
+                      "hType": "fill",
+                      "gap": 3,
+                      "justify": "center",
+                      "children": [
+                        {
+                          "kind": "hbox",
+                          "wType": "fill",
+                          "hType": "px",
+                          "hVal": 15,
+                          "gap": 5,
+                          "align": "center",
+                          "children": [
+                            {
+                              "kind": "icon",
+                              "wType": "px",
+                              "wVal": 14,
+                              "hType": "px",
+                              "hVal": 14,
+                              "props": {
+                                "icon": "crown_mini",
+                                "iconSize": 14,
+                                "iconColor": "#FACC15"
+                              }
+                            },
+                            {
+                              "kind": "text",
+                              "wType": "flex",
+                              "wVal": 1,
+                              "hType": "fill",
+                              "props": {
+                                "text": "皇冠宝箱",
+                                "fontSize": 11,
+                                "colorHex": "#FEF08A",
+                                "strokeHex": "#08101C",
+                                "strokeW": 1.8,
+                                "textAlign": "left",
+                                "bold": true,
+                                "shrinkToFit": true
+                              }
+                            }
+                          ]
+                        },
+                        {
+                          "kind": "progress_bar",
+                          "wType": "fill",
+                          "hType": "px",
+                          "hVal": 16,
+                          "props": {
+                            "ratioBind": "crownChestRatio",
+                            "fillTopHex": "#FFD42E",
+                            "fillBotHex": "#F59E0B",
+                            "trackHex": "#0A1526",
+                            "strokeHex": "#070E18",
+                            "text": "$crownChestText"
+                          }
+                        }
+                      ]
+                    }
+                  ]
                 }
               ]
             },
@@ -487,9 +693,9 @@
               "hType": "flex",
               "hVal": 1,
               "pad": [
-                8,
+                4,
                 16,
-                8,
+                4,
                 16
               ],
               "align": "center",
@@ -500,92 +706,108 @@
                   "kind": "arena_pedestal",
                   "wType": "pct",
                   "wVal": 86,
-                  "maxW": 392,
+                  "maxW": 388,
                   "hType": "pct",
-                  "hVal": 86,
-                  "maxH": 266,
-                  "minH": 184,
+                  "hVal": 88,
+                  "maxH": 256,
+                  "minH": 172,
                   "props": {
+                    "ribbonStyle": "bottom_classic",
                     "artKey": "arena_campus",
                     "ribbonText": "一阶竞技场",
                     "titleText": "摩登都市校园",
                     "subText": "$recordSummary",
-                    "haloHex": "#4FA8FF"
+                    "haloHex": "#52B4FF"
                   }
                 }
               ]
             },
             {
-              "kind": "hbox",
+              "id": "home_battle_dock",
+              "kind": "panel",
               "wType": "fill",
               "hType": "px",
-              "hVal": 88,
+              "hVal": 92,
               "pad": [
-                4,
-                14,
-                4,
-                14
+                5,
+                12,
+                7,
+                12
               ],
-              "gap": 10,
-              "align": "center",
+              "props": {
+                "dockStyle": "clash_battle_dock",
+                "topHex": "#13284A",
+                "botHex": "#0B1A33",
+                "strokeHex": "#2F5793",
+                "strokeW": 1.6,
+                "innerShadow": true,
+                "radius": 0
+              },
               "children": [
                 {
-                  "id": "btn_home_mini_deck",
-                  "kind": "bevel_btn",
-                  "wType": "px",
-                  "wVal": 82,
-                  "hType": "px",
-                  "hVal": 78,
-                  "action": "switch_tab",
-                  "param": "deck",
-                  "props": {
-                    "variant": "blue",
-                    "icon": "cards",
-                    "iconSize": 22,
-                    "label": "卡组",
-                    "subLabel": "$deckAvgElixirText",
-                    "fontSize": 13.5,
-                    "radius": 13,
-                    "lipH": 5
-                  }
-                },
-                {
-                  "id": "btn_battle_start",
-                  "kind": "bevel_btn",
-                  "wType": "flex",
-                  "wVal": 1,
-                  "hType": "px",
-                  "hVal": 82,
-                  "action": "start_bot",
-                  "props": {
-                    "variant": "gold",
-                    "icon": "swords",
-                    "iconSize": 24,
-                    "label": "对战",
-                    "subLabel": "$battleModeSub",
-                    "fontSize": 25,
-                    "radius": 14,
-                    "lipH": 6
-                  }
-                },
-                {
-                  "id": "btn_home_modes",
-                  "kind": "bevel_btn",
-                  "wType": "px",
-                  "wVal": 82,
-                  "hType": "px",
-                  "hVal": 78,
-                  "action": "open_mode_modal",
-                  "props": {
-                    "variant": "blue",
-                    "icon": "shield",
-                    "iconSize": 22,
-                    "label": "模式",
-                    "subLabel": "联机 / 房号",
-                    "fontSize": 13.5,
-                    "radius": 13,
-                    "lipH": 5
-                  }
+                  "kind": "hbox",
+                  "wType": "fill",
+                  "hType": "fill",
+                  "gap": 10,
+                  "align": "center",
+                  "children": [
+                    {
+                      "id": "btn_home_mini_deck",
+                      "kind": "bevel_btn",
+                      "wType": "px",
+                      "wVal": 82,
+                      "hType": "px",
+                      "hVal": 76,
+                      "action": "switch_tab",
+                      "param": "deck",
+                      "props": {
+                        "variant": "blue",
+                        "icon": "cards",
+                        "iconSize": 22,
+                        "label": "卡组",
+                        "subLabel": "$deckAvgElixirText",
+                        "fontSize": 13.5,
+                        "radius": 13,
+                        "lipH": 5
+                      }
+                    },
+                    {
+                      "id": "btn_battle_start",
+                      "kind": "bevel_btn",
+                      "wType": "flex",
+                      "wVal": 1,
+                      "hType": "px",
+                      "hVal": 80,
+                      "action": "start_bot",
+                      "props": {
+                        "variant": "gold",
+                        "label": "对战",
+                        "subLabel": "$battleModeSub",
+                        "fontSize": 27,
+                        "radius": 14,
+                        "lipH": 6
+                      }
+                    },
+                    {
+                      "id": "btn_home_modes",
+                      "kind": "bevel_btn",
+                      "wType": "px",
+                      "wVal": 82,
+                      "hType": "px",
+                      "hVal": 76,
+                      "action": "open_mode_modal",
+                      "props": {
+                        "variant": "blue",
+                        "icon": "shield",
+                        "iconSize": 22,
+                        "label": "模式",
+                        "subLabel": "联机 / 房号",
+                        "fontSize": 13.5,
+                        "radius": 13,
+                        "lipH": 5
+                      }
+                    }
+                  ]
                 }
               ]
             },
@@ -593,12 +815,12 @@
               "kind": "hbox",
               "wType": "fill",
               "hType": "px",
-              "hVal": 88,
+              "hVal": 90,
               "pad": [
                 6,
-                14,
-                10,
-                14
+                12,
+                12,
+                12
               ],
               "gap": 10,
               "children": [
@@ -616,14 +838,16 @@
                   ],
                   "action": "cycle_bot_difficulty",
                   "props": {
+                    "slotStyle": "chest_bay",
                     "variant": "recessed",
-                    "topHex": "#192B45",
-                    "botHex": "#0F1C30",
-                    "strokeHex": "#355A8F",
-                    "lipHex": "#0A1220",
+                    "topHex": "#183054",
+                    "botHex": "#0F1F38",
+                    "strokeHex": "#356099",
+                    "lipHex": "#0A1322",
                     "lipH": 4,
                     "strokeW": 1.8,
                     "radius": 12,
+                    "innerShadow": true,
                     "accentBarHex": "#F59E0B"
                   },
                   "children": [
@@ -694,14 +918,16 @@
                   ],
                   "action": "quick_match",
                   "props": {
+                    "slotStyle": "chest_bay",
                     "variant": "recessed",
-                    "topHex": "#192B45",
-                    "botHex": "#0F1C30",
-                    "strokeHex": "#355A8F",
-                    "lipHex": "#0A1220",
+                    "topHex": "#183054",
+                    "botHex": "#0F1F38",
+                    "strokeHex": "#356099",
+                    "lipHex": "#0A1322",
                     "lipH": 4,
                     "strokeW": 1.8,
                     "radius": 12,
+                    "innerShadow": true,
                     "accentBarHex": "#38BDF8"
                   },
                   "children": [
@@ -772,14 +998,16 @@
                   ],
                   "action": "open_mode_modal",
                   "props": {
+                    "slotStyle": "chest_bay",
                     "variant": "recessed",
-                    "topHex": "#192B45",
-                    "botHex": "#0F1C30",
-                    "strokeHex": "#355A8F",
-                    "lipHex": "#0A1220",
+                    "topHex": "#183054",
+                    "botHex": "#0F1F38",
+                    "strokeHex": "#356099",
+                    "lipHex": "#0A1322",
                     "lipH": 4,
                     "strokeW": 1.8,
                     "radius": 12,
+                    "innerShadow": true,
                     "accentBarHex": "#34D399"
                   },
                   "children": [
@@ -843,7 +1071,7 @@
               "kind": "nav_bar",
               "wType": "fill",
               "hType": "px",
-              "hVal": 80,
+              "hVal": 78,
               "props": {
                 "activeTabBind": "battle",
                 "tabs": [
@@ -900,20 +1128,20 @@
               "kind": "panel",
               "wType": "fill",
               "hType": "px",
-              "hVal": 54,
+              "hVal": 46,
               "pad": [
-                8,
+                6,
                 12,
-                8,
+                6,
                 12
               ],
               "props": {
-                "topHex": "#1F2E44",
-                "botHex": "#131D2D",
+                "topHex": "#1D2D44",
+                "botHex": "#111C2C",
                 "strokeHex": "#3D7BE0",
                 "strokeW": 1.5,
                 "radius": 0,
-                "gloss": 0.14
+                "gloss": 0.16
               },
               "children": [
                 {
@@ -927,9 +1155,9 @@
                       "id": "level_star_badge",
                       "kind": "level_star",
                       "wType": "px",
-                      "wVal": 36,
+                      "wVal": 34,
                       "hType": "px",
-                      "hVal": 36,
+                      "hVal": 34,
                       "props": {
                         "value": "$level"
                       }
@@ -940,13 +1168,13 @@
                       "wType": "px",
                       "wVal": 92,
                       "hType": "px",
-                      "hVal": 20,
+                      "hVal": 18,
                       "props": {
                         "ratioBind": "xpRatio",
-                        "fillTopHex": "#60D0FF",
-                        "fillBotHex": "#1E76DA",
-                        "trackHex": "#0C1624",
-                        "strokeHex": "#09101B",
+                        "fillTopHex": "#52D1FF",
+                        "fillBotHex": "#177EE6",
+                        "trackHex": "#0A1422",
+                        "strokeHex": "#070E18",
                         "text": "$xpText"
                       }
                     },
@@ -961,9 +1189,9 @@
                       "id": "trophy_pill",
                       "kind": "panel",
                       "wType": "px",
-                      "wVal": 94,
+                      "wVal": 92,
                       "hType": "px",
-                      "hVal": 30,
+                      "hVal": 28,
                       "pad": [
                         3,
                         8,
@@ -971,9 +1199,9 @@
                         8
                       ],
                       "props": {
-                        "topHex": "#101A29",
-                        "botHex": "#0A111C",
-                        "strokeHex": "#2C4263",
+                        "topHex": "#0F1A2B",
+                        "botHex": "#09111D",
+                        "strokeHex": "#2F486D",
                         "strokeW": 1.4,
                         "radius": 10
                       },
@@ -989,12 +1217,12 @@
                             {
                               "kind": "icon",
                               "wType": "px",
-                              "wVal": 16,
+                              "wVal": 15,
                               "hType": "px",
-                              "hVal": 16,
+                              "hVal": 15,
                               "props": {
                                 "icon": "trophy",
-                                "iconSize": 16,
+                                "iconSize": 15,
                                 "iconColor": "#FACC15"
                               }
                             },
@@ -1007,8 +1235,8 @@
                                 "text": "$trophiesText",
                                 "fontSize": 13.5,
                                 "colorHex": "#FFE24D",
-                                "strokeHex": "#101010",
-                                "strokeW": 2.2,
+                                "strokeHex": "#0B0F17",
+                                "strokeW": 2.3,
                                 "textAlign": "right",
                                 "bold": true,
                                 "shrinkToFit": true
@@ -1024,7 +1252,7 @@
                       "wType": "px",
                       "wVal": 68,
                       "hType": "px",
-                      "hVal": 30,
+                      "hVal": 28,
                       "pad": [
                         3,
                         8,
@@ -1032,9 +1260,9 @@
                         8
                       ],
                       "props": {
-                        "topHex": "#101A29",
-                        "botHex": "#0A111C",
-                        "strokeHex": "#2C4263",
+                        "topHex": "#0F1A2B",
+                        "botHex": "#09111D",
+                        "strokeHex": "#2F486D",
                         "strokeW": 1.4,
                         "radius": 10
                       },
@@ -1050,12 +1278,12 @@
                             {
                               "kind": "icon",
                               "wType": "px",
-                              "wVal": 16,
+                              "wVal": 15,
                               "hType": "px",
-                              "hVal": 16,
+                              "hVal": 15,
                               "props": {
                                 "icon": "crown_mini",
-                                "iconSize": 16,
+                                "iconSize": 15,
                                 "iconColor": "#FBBF24"
                               }
                             },
@@ -1068,8 +1296,8 @@
                                 "text": "$crownsTotalText",
                                 "fontSize": 13.5,
                                 "colorHex": "#FFFFFF",
-                                "strokeHex": "#101010",
-                                "strokeW": 2.2,
+                                "strokeHex": "#0B0F17",
+                                "strokeW": 2.3,
                                 "textAlign": "right",
                                 "bold": true,
                                 "shrinkToFit": true
@@ -1083,14 +1311,14 @@
                       "id": "btn_lobby_settings",
                       "kind": "bevel_btn",
                       "wType": "px",
-                      "wVal": 36,
+                      "wVal": 34,
                       "hType": "px",
-                      "hVal": 34,
+                      "hVal": 32,
                       "action": "open_settings",
                       "props": {
                         "variant": "steel",
                         "icon": "gear",
-                        "iconSize": 18,
+                        "iconSize": 17,
                         "radius": 9,
                         "lipH": 4
                       }
@@ -1128,7 +1356,8 @@
                     "strokeHex": "#3B7DE0",
                     "strokeW": 2,
                     "radius": 14,
-                    "innerShadow": true
+                    "innerShadow": true,
+                    "crownPattern": true
                   },
                   "children": [
                     {
@@ -1333,7 +1562,7 @@
               "kind": "nav_bar",
               "wType": "fill",
               "hType": "px",
-              "hVal": 80,
+              "hVal": 78,
               "props": {
                 "activeTabBind": "deck",
                 "tabs": [
@@ -1390,20 +1619,20 @@
               "kind": "panel",
               "wType": "fill",
               "hType": "px",
-              "hVal": 54,
+              "hVal": 46,
               "pad": [
-                8,
+                6,
                 12,
-                8,
+                6,
                 12
               ],
               "props": {
-                "topHex": "#1F2E44",
-                "botHex": "#131D2D",
+                "topHex": "#1D2D44",
+                "botHex": "#111C2C",
                 "strokeHex": "#3D7BE0",
                 "strokeW": 1.5,
                 "radius": 0,
-                "gloss": 0.14
+                "gloss": 0.16
               },
               "children": [
                 {
@@ -1417,9 +1646,9 @@
                       "id": "level_star_badge",
                       "kind": "level_star",
                       "wType": "px",
-                      "wVal": 36,
+                      "wVal": 34,
                       "hType": "px",
-                      "hVal": 36,
+                      "hVal": 34,
                       "props": {
                         "value": "$level"
                       }
@@ -1430,13 +1659,13 @@
                       "wType": "px",
                       "wVal": 92,
                       "hType": "px",
-                      "hVal": 20,
+                      "hVal": 18,
                       "props": {
                         "ratioBind": "xpRatio",
-                        "fillTopHex": "#60D0FF",
-                        "fillBotHex": "#1E76DA",
-                        "trackHex": "#0C1624",
-                        "strokeHex": "#09101B",
+                        "fillTopHex": "#52D1FF",
+                        "fillBotHex": "#177EE6",
+                        "trackHex": "#0A1422",
+                        "strokeHex": "#070E18",
                         "text": "$xpText"
                       }
                     },
@@ -1451,9 +1680,9 @@
                       "id": "trophy_pill",
                       "kind": "panel",
                       "wType": "px",
-                      "wVal": 94,
+                      "wVal": 92,
                       "hType": "px",
-                      "hVal": 30,
+                      "hVal": 28,
                       "pad": [
                         3,
                         8,
@@ -1461,9 +1690,9 @@
                         8
                       ],
                       "props": {
-                        "topHex": "#101A29",
-                        "botHex": "#0A111C",
-                        "strokeHex": "#2C4263",
+                        "topHex": "#0F1A2B",
+                        "botHex": "#09111D",
+                        "strokeHex": "#2F486D",
                         "strokeW": 1.4,
                         "radius": 10
                       },
@@ -1479,12 +1708,12 @@
                             {
                               "kind": "icon",
                               "wType": "px",
-                              "wVal": 16,
+                              "wVal": 15,
                               "hType": "px",
-                              "hVal": 16,
+                              "hVal": 15,
                               "props": {
                                 "icon": "trophy",
-                                "iconSize": 16,
+                                "iconSize": 15,
                                 "iconColor": "#FACC15"
                               }
                             },
@@ -1497,8 +1726,8 @@
                                 "text": "$trophiesText",
                                 "fontSize": 13.5,
                                 "colorHex": "#FFE24D",
-                                "strokeHex": "#101010",
-                                "strokeW": 2.2,
+                                "strokeHex": "#0B0F17",
+                                "strokeW": 2.3,
                                 "textAlign": "right",
                                 "bold": true,
                                 "shrinkToFit": true
@@ -1514,7 +1743,7 @@
                       "wType": "px",
                       "wVal": 68,
                       "hType": "px",
-                      "hVal": 30,
+                      "hVal": 28,
                       "pad": [
                         3,
                         8,
@@ -1522,9 +1751,9 @@
                         8
                       ],
                       "props": {
-                        "topHex": "#101A29",
-                        "botHex": "#0A111C",
-                        "strokeHex": "#2C4263",
+                        "topHex": "#0F1A2B",
+                        "botHex": "#09111D",
+                        "strokeHex": "#2F486D",
                         "strokeW": 1.4,
                         "radius": 10
                       },
@@ -1540,12 +1769,12 @@
                             {
                               "kind": "icon",
                               "wType": "px",
-                              "wVal": 16,
+                              "wVal": 15,
                               "hType": "px",
-                              "hVal": 16,
+                              "hVal": 15,
                               "props": {
                                 "icon": "crown_mini",
-                                "iconSize": 16,
+                                "iconSize": 15,
                                 "iconColor": "#FBBF24"
                               }
                             },
@@ -1558,8 +1787,8 @@
                                 "text": "$crownsTotalText",
                                 "fontSize": 13.5,
                                 "colorHex": "#FFFFFF",
-                                "strokeHex": "#101010",
-                                "strokeW": 2.2,
+                                "strokeHex": "#0B0F17",
+                                "strokeW": 2.3,
                                 "textAlign": "right",
                                 "bold": true,
                                 "shrinkToFit": true
@@ -1573,14 +1802,14 @@
                       "id": "btn_lobby_settings",
                       "kind": "bevel_btn",
                       "wType": "px",
-                      "wVal": 36,
+                      "wVal": 34,
                       "hType": "px",
-                      "hVal": 34,
+                      "hVal": 32,
                       "action": "open_settings",
                       "props": {
                         "variant": "steel",
                         "icon": "gear",
-                        "iconSize": 18,
+                        "iconSize": 17,
                         "radius": 9,
                         "lipH": 4
                       }
@@ -1914,7 +2143,7 @@
               "kind": "nav_bar",
               "wType": "fill",
               "hType": "px",
-              "hVal": 80,
+              "hVal": 78,
               "props": {
                 "activeTabBind": "ency",
                 "tabs": [
@@ -1971,20 +2200,20 @@
               "kind": "panel",
               "wType": "fill",
               "hType": "px",
-              "hVal": 54,
+              "hVal": 46,
               "pad": [
-                8,
+                6,
                 12,
-                8,
+                6,
                 12
               ],
               "props": {
-                "topHex": "#1F2E44",
-                "botHex": "#131D2D",
+                "topHex": "#1D2D44",
+                "botHex": "#111C2C",
                 "strokeHex": "#3D7BE0",
                 "strokeW": 1.5,
                 "radius": 0,
-                "gloss": 0.14
+                "gloss": 0.16
               },
               "children": [
                 {
@@ -1998,9 +2227,9 @@
                       "id": "level_star_badge",
                       "kind": "level_star",
                       "wType": "px",
-                      "wVal": 36,
+                      "wVal": 34,
                       "hType": "px",
-                      "hVal": 36,
+                      "hVal": 34,
                       "props": {
                         "value": "$level"
                       }
@@ -2011,13 +2240,13 @@
                       "wType": "px",
                       "wVal": 92,
                       "hType": "px",
-                      "hVal": 20,
+                      "hVal": 18,
                       "props": {
                         "ratioBind": "xpRatio",
-                        "fillTopHex": "#60D0FF",
-                        "fillBotHex": "#1E76DA",
-                        "trackHex": "#0C1624",
-                        "strokeHex": "#09101B",
+                        "fillTopHex": "#52D1FF",
+                        "fillBotHex": "#177EE6",
+                        "trackHex": "#0A1422",
+                        "strokeHex": "#070E18",
                         "text": "$xpText"
                       }
                     },
@@ -2032,9 +2261,9 @@
                       "id": "trophy_pill",
                       "kind": "panel",
                       "wType": "px",
-                      "wVal": 94,
+                      "wVal": 92,
                       "hType": "px",
-                      "hVal": 30,
+                      "hVal": 28,
                       "pad": [
                         3,
                         8,
@@ -2042,9 +2271,9 @@
                         8
                       ],
                       "props": {
-                        "topHex": "#101A29",
-                        "botHex": "#0A111C",
-                        "strokeHex": "#2C4263",
+                        "topHex": "#0F1A2B",
+                        "botHex": "#09111D",
+                        "strokeHex": "#2F486D",
                         "strokeW": 1.4,
                         "radius": 10
                       },
@@ -2060,12 +2289,12 @@
                             {
                               "kind": "icon",
                               "wType": "px",
-                              "wVal": 16,
+                              "wVal": 15,
                               "hType": "px",
-                              "hVal": 16,
+                              "hVal": 15,
                               "props": {
                                 "icon": "trophy",
-                                "iconSize": 16,
+                                "iconSize": 15,
                                 "iconColor": "#FACC15"
                               }
                             },
@@ -2078,8 +2307,8 @@
                                 "text": "$trophiesText",
                                 "fontSize": 13.5,
                                 "colorHex": "#FFE24D",
-                                "strokeHex": "#101010",
-                                "strokeW": 2.2,
+                                "strokeHex": "#0B0F17",
+                                "strokeW": 2.3,
                                 "textAlign": "right",
                                 "bold": true,
                                 "shrinkToFit": true
@@ -2095,7 +2324,7 @@
                       "wType": "px",
                       "wVal": 68,
                       "hType": "px",
-                      "hVal": 30,
+                      "hVal": 28,
                       "pad": [
                         3,
                         8,
@@ -2103,9 +2332,9 @@
                         8
                       ],
                       "props": {
-                        "topHex": "#101A29",
-                        "botHex": "#0A111C",
-                        "strokeHex": "#2C4263",
+                        "topHex": "#0F1A2B",
+                        "botHex": "#09111D",
+                        "strokeHex": "#2F486D",
                         "strokeW": 1.4,
                         "radius": 10
                       },
@@ -2121,12 +2350,12 @@
                             {
                               "kind": "icon",
                               "wType": "px",
-                              "wVal": 16,
+                              "wVal": 15,
                               "hType": "px",
-                              "hVal": 16,
+                              "hVal": 15,
                               "props": {
                                 "icon": "crown_mini",
-                                "iconSize": 16,
+                                "iconSize": 15,
                                 "iconColor": "#FBBF24"
                               }
                             },
@@ -2139,8 +2368,8 @@
                                 "text": "$crownsTotalText",
                                 "fontSize": 13.5,
                                 "colorHex": "#FFFFFF",
-                                "strokeHex": "#101010",
-                                "strokeW": 2.2,
+                                "strokeHex": "#0B0F17",
+                                "strokeW": 2.3,
                                 "textAlign": "right",
                                 "bold": true,
                                 "shrinkToFit": true
@@ -2154,14 +2383,14 @@
                       "id": "btn_lobby_settings",
                       "kind": "bevel_btn",
                       "wType": "px",
-                      "wVal": 36,
+                      "wVal": 34,
                       "hType": "px",
-                      "hVal": 34,
+                      "hVal": 32,
                       "action": "open_settings",
                       "props": {
                         "variant": "steel",
                         "icon": "gear",
-                        "iconSize": 18,
+                        "iconSize": 17,
                         "radius": 9,
                         "lipH": 4
                       }
@@ -2337,7 +2566,7 @@
               "kind": "nav_bar",
               "wType": "fill",
               "hType": "px",
-              "hVal": 80,
+              "hVal": 78,
               "props": {
                 "activeTabBind": "replays",
                 "tabs": [
@@ -2388,24 +2617,24 @@
           "wType": "fill",
           "hType": "fill",
           "pad": [
-            40,
-            24,
-            34,
-            24
+            32,
+            22,
+            28,
+            22
           ],
-          "gap": 16,
+          "gap": 12,
           "align": "center",
           "justify": "center",
           "children": [
             {
               "kind": "icon",
               "wType": "px",
-              "wVal": 48,
+              "wVal": 46,
               "hType": "px",
-              "hVal": 48,
+              "hVal": 46,
               "props": {
                 "icon": "search",
-                "iconSize": 44,
+                "iconSize": 42,
                 "iconColor": "#FFE24D"
               }
             },
@@ -2430,7 +2659,7 @@
               "wType": "px",
               "wVal": 260,
               "hType": "px",
-              "hVal": 76,
+              "hVal": 74,
               "pad": [
                 8,
                 14,
@@ -2489,13 +2718,14 @@
               "wType": "px",
               "wVal": 310,
               "hType": "px",
-              "hVal": 196,
+              "hVal": 184,
               "props": {
+                "ribbonStyle": "bottom_classic",
                 "artKey": "arena_campus",
                 "ribbonText": "一阶竞技场",
                 "titleText": "摩登都市校园",
                 "subText": "$waitingSub",
-                "haloHex": "#4FA8FF"
+                "haloHex": "#52B4FF"
               }
             },
             {
@@ -3637,11 +3867,11 @@
               ],
               "blocksPointer": true,
               "props": {
-                "topHex": "#0F1826",
-                "botHex": "#090F1A",
+                "topHex": "#0B1320",
+                "botHex": "#070C14",
                 "strokeHex": "#355078",
-                "strokeW": 1.2,
-                "alpha": 0.78,
+                "strokeW": 1,
+                "alpha": 0.56,
                 "radius": 10
               },
               "children": [
@@ -3810,11 +4040,11 @@
               ],
               "blocksPointer": true,
               "props": {
-                "topHex": "#101A29",
-                "botHex": "#0A111B",
+                "topHex": "#0D1624",
+                "botHex": "#080E18",
                 "strokeHex": "#475569",
-                "strokeW": 1.4,
-                "alpha": 0.85,
+                "strokeW": 1.2,
+                "alpha": 0.78,
                 "radius": 10
               },
               "children": [
@@ -4051,7 +4281,7 @@
           "right": 0,
           "bottom": 0,
           "hType": "px",
-          "hVal": 156,
+          "hVal": 158,
           "pad": [
             8,
             10,
@@ -4113,9 +4343,9 @@
                         {
                           "kind": "card_tile",
                           "wType": "px",
-                          "wVal": 58,
+                          "wVal": 54,
                           "hType": "px",
-                          "hVal": 72,
+                          "hVal": 66,
                           "props": {
                             "cardIdBind": "nextCardId",
                             "artKey": "$nextCardArt",
@@ -4153,7 +4383,7 @@
                       "kind": "hbox",
                       "wType": "fill",
                       "hType": "px",
-                      "hVal": 102,
+                      "hVal": 100,
                       "gap": 6,
                       "repeat": "hand",
                       "children": [
@@ -4179,7 +4409,8 @@
                             "dealDelayBind": "itemDeal",
                             "readyFlashBind": "itemFlash",
                             "costPlacement": "bottomCenter",
-                            "liftPx": 10
+                            "rechargeFromBottom": true,
+                            "liftPx": 12
                           }
                         }
                       ]
@@ -4196,10 +4427,11 @@
                           "id": "battle_elixir_orb",
                           "kind": "elixir_drop",
                           "wType": "px",
-                          "wVal": 34,
+                          "wVal": 38,
                           "hType": "px",
-                          "hVal": 34,
+                          "hVal": 38,
                           "props": {
+                            "elixirStyle": "hero_overlap",
                             "value": "$elixirText",
                             "pulseBind": "elixirFullPulse",
                             "goldGlowBind": "doubleElixir",
@@ -4214,11 +4446,12 @@
                           "hType": "px",
                           "hVal": 22,
                           "props": {
+                            "elixirStyle": "hero_overlap",
                             "ratioBind": "elixirRatio",
-                            "fillTopHex": "#FF7AFC",
-                            "fillBotHex": "#9B11AB",
-                            "trackHex": "#271134",
-                            "strokeHex": "#15081F",
+                            "fillTopHex": "#FF8CFF",
+                            "fillBotHex": "#990FA8",
+                            "trackHex": "#251034",
+                            "strokeHex": "#14081D",
                             "ticks": 10,
                             "shimmerBind": "doubleElixir",
                             "goldBorderBind": "doubleElixir",

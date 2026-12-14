@@ -176,11 +176,18 @@ export interface QuadNodeProps {
   goldBorderBind?: string;
   centerTextBind?: string;
 
-  // Arena Pedestal
+  // Arena Pedestal & V2 Clash Royale Styling
   ribbonText?: string;
   titleText?: string;
   subText?: string;
   haloHex?: string;
+  ribbonStyle?: 'top_floating' | 'bottom_classic';
+  slotStyle?: 'chest_bay' | 'quest_card' | 'plain';
+  elixirStyle?: 'hero_overlap' | 'compact';
+  crownPattern?: boolean;
+  dockStyle?: 'clash_battle_dock' | 'none';
+  rechargeFromBottom?: boolean;
+  crestIcon?: string;
 
   // Bottom Navigation Bar
   activeTabBind?: string;

@@ -14,15 +14,15 @@ function makeTopResourceHeader(): QuadNode {
     kind: 'panel',
     wType: 'fill',
     hType: 'px',
-    hVal: 54,
-    pad: [8, 12, 8, 12],
+    hVal: 46,
+    pad: [6, 12, 6, 12],
     props: {
-      topHex: '#1F2E44',
-      botHex: '#131D2D',
+      topHex: '#1D2D44',
+      botHex: '#111C2C',
       strokeHex: '#3D7BE0',
       strokeW: 1.5,
       radius: 0,
-      gloss: 0.14
+      gloss: 0.16
     },
     children: [
       {
@@ -36,9 +36,9 @@ function makeTopResourceHeader(): QuadNode {
             id: 'level_star_badge',
             kind: 'level_star',
             wType: 'px',
-            wVal: 36,
+            wVal: 34,
             hType: 'px',
-            hVal: 36,
+            hVal: 34,
             props: { value: '$level' }
           },
           {
@@ -47,13 +47,13 @@ function makeTopResourceHeader(): QuadNode {
             wType: 'px',
             wVal: 92,
             hType: 'px',
-            hVal: 20,
+            hVal: 18,
             props: {
               ratioBind: 'xpRatio',
-              fillTopHex: '#60D0FF',
-              fillBotHex: '#1E76DA',
-              trackHex: '#0C1624',
-              strokeHex: '#09101B',
+              fillTopHex: '#52D1FF',
+              fillBotHex: '#177EE6',
+              trackHex: '#0A1422',
+              strokeHex: '#070E18',
               text: '$xpText'
             }
           },
@@ -62,14 +62,14 @@ function makeTopResourceHeader(): QuadNode {
             id: 'trophy_pill',
             kind: 'panel',
             wType: 'px',
-            wVal: 94,
+            wVal: 92,
             hType: 'px',
-            hVal: 30,
+            hVal: 28,
             pad: [3, 8, 3, 8],
             props: {
-              topHex: '#101A29',
-              botHex: '#0A111C',
-              strokeHex: '#2C4263',
+              topHex: '#0F1A2B',
+              botHex: '#09111D',
+              strokeHex: '#2F486D',
               strokeW: 1.4,
               radius: 10
             },
@@ -82,7 +82,7 @@ function makeTopResourceHeader(): QuadNode {
                 align: 'center',
                 justify: 'between',
                 children: [
-                  { kind: 'icon', wType: 'px', wVal: 16, hType: 'px', hVal: 16, props: { icon: 'trophy', iconSize: 16, iconColor: '#FACC15' } },
+                  { kind: 'icon', wType: 'px', wVal: 15, hType: 'px', hVal: 15, props: { icon: 'trophy', iconSize: 15, iconColor: '#FACC15' } },
                   {
                     kind: 'text',
                     wType: 'flex',
@@ -92,8 +92,8 @@ function makeTopResourceHeader(): QuadNode {
                       text: '$trophiesText',
                       fontSize: 13.5,
                       colorHex: '#FFE24D',
-                      strokeHex: '#101010',
-                      strokeW: 2.2,
+                      strokeHex: '#0B0F17',
+                      strokeW: 2.3,
                       textAlign: 'right',
                       bold: true,
                       shrinkToFit: true
@@ -109,12 +109,12 @@ function makeTopResourceHeader(): QuadNode {
             wType: 'px',
             wVal: 68,
             hType: 'px',
-            hVal: 30,
+            hVal: 28,
             pad: [3, 8, 3, 8],
             props: {
-              topHex: '#101A29',
-              botHex: '#0A111C',
-              strokeHex: '#2C4263',
+              topHex: '#0F1A2B',
+              botHex: '#09111D',
+              strokeHex: '#2F486D',
               strokeW: 1.4,
               radius: 10
             },
@@ -127,7 +127,7 @@ function makeTopResourceHeader(): QuadNode {
                 align: 'center',
                 justify: 'between',
                 children: [
-                  { kind: 'icon', wType: 'px', wVal: 16, hType: 'px', hVal: 16, props: { icon: 'crown_mini', iconSize: 16, iconColor: '#FBBF24' } },
+                  { kind: 'icon', wType: 'px', wVal: 15, hType: 'px', hVal: 15, props: { icon: 'crown_mini', iconSize: 15, iconColor: '#FBBF24' } },
                   {
                     kind: 'text',
                     wType: 'flex',
@@ -137,8 +137,8 @@ function makeTopResourceHeader(): QuadNode {
                       text: '$crownsTotalText',
                       fontSize: 13.5,
                       colorHex: '#FFFFFF',
-                      strokeHex: '#101010',
-                      strokeW: 2.2,
+                      strokeHex: '#0B0F17',
+                      strokeW: 2.3,
                       textAlign: 'right',
                       bold: true,
                       shrinkToFit: true
@@ -152,14 +152,14 @@ function makeTopResourceHeader(): QuadNode {
             id: 'btn_lobby_settings',
             kind: 'bevel_btn',
             wType: 'px',
-            wVal: 36,
+            wVal: 34,
             hType: 'px',
-            hVal: 34,
+            hVal: 32,
             action: 'open_settings',
             props: {
               variant: 'steel',
               icon: 'gear',
-              iconSize: 18,
+              iconSize: 17,
               radius: 9,
               lipH: 4
             }
@@ -189,8 +189,8 @@ function makeReplaySplashTopRow(): QuadNode {
     kind: 'hbox',
     wType: 'fill',
     hType: 'px',
-    hVal: 46,
-    pad: [4, 14, 2, 14],
+    hVal: 40,
+    pad: [3, 12, 2, 12],
     gap: 8,
     align: 'center',
     children: [
@@ -200,14 +200,15 @@ function makeReplaySplashTopRow(): QuadNode {
         wType: 'flex',
         wVal: 1,
         hType: 'px',
-        hVal: 38,
-        pad: [4, 10, 4, 10],
+        hVal: 34,
+        pad: [3, 10, 3, 8],
         action: 'open_settings',
         props: {
-          topHex: '#142642',
-          botHex: '#0C172B',
-          strokeHex: '#2F5B9E',
-          strokeW: 1.5,
+          topHex: '#14294A',
+          botHex: '#0D1C34',
+          strokeHex: '#3A6BB5',
+          strokeW: 1.4,
+          alpha: 0.86,
           radius: 10
         },
         children: [
@@ -215,10 +216,11 @@ function makeReplaySplashTopRow(): QuadNode {
             kind: 'hbox',
             wType: 'fill',
             hType: 'fill',
-            gap: 8,
+            gap: 7,
             align: 'center',
             justify: 'between',
             children: [
+              { kind: 'icon', wType: 'px', wVal: 18, hType: 'px', hVal: 18, props: { icon: 'shield', iconSize: 18, iconColor: '#60A5FA' } },
               {
                 kind: 'text',
                 wType: 'flex',
@@ -226,9 +228,9 @@ function makeReplaySplashTopRow(): QuadNode {
                 hType: 'fill',
                 props: {
                   text: '$playerName',
-                  fontSize: 15,
+                  fontSize: 14.5,
                   colorHex: '#FFFFFF',
-                  strokeHex: '#08101C',
+                  strokeHex: '#070E1A',
                   strokeW: 2.6,
                   textAlign: 'left',
                   bold: true,
@@ -238,16 +240,16 @@ function makeReplaySplashTopRow(): QuadNode {
               {
                 kind: 'panel',
                 wType: 'px',
-                wVal: 74,
+                wVal: 72,
                 hType: 'px',
-                hVal: 22,
+                hVal: 20,
                 pad: [1, 6, 1, 6],
                 props: {
-                  topHex: '#0D2922',
-                  botHex: '#091E19',
+                  topHex: '#0C2820',
+                  botHex: '#081D17',
                   strokeHex: '#34D399',
                   strokeW: 1.2,
-                  radius: 11
+                  radius: 10
                 },
                 children: [
                   {
@@ -256,7 +258,7 @@ function makeReplaySplashTopRow(): QuadNode {
                     hType: 'fill',
                     props: {
                       text: '$onlineText',
-                      fontSize: 10.5,
+                      fontSize: 10,
                       colorHex: '#6EE7B7',
                       textAlign: 'center',
                       bold: true,
@@ -273,15 +275,15 @@ function makeReplaySplashTopRow(): QuadNode {
         id: 'btn_lobby_bgm',
         kind: 'bevel_btn',
         wType: 'px',
-        wVal: 42,
+        wVal: 38,
         hType: 'px',
-        hVal: 38,
+        hVal: 34,
         action: 'toggle_mute',
         props: {
           variant: 'steel',
           icon: '$muteIcon',
-          iconSize: 18,
-          radius: 10,
+          iconSize: 17,
+          radius: 9,
           lipH: 4
         }
       },
@@ -289,17 +291,17 @@ function makeReplaySplashTopRow(): QuadNode {
         id: 'btn_replay_splash',
         kind: 'bevel_btn',
         wType: 'px',
-        wVal: 84,
+        wVal: 80,
         hType: 'px',
-        hVal: 38,
+        hVal: 34,
         action: 'replay_splash',
         props: {
           variant: 'steel',
           icon: 'play',
-          iconSize: 13,
+          iconSize: 12,
           label: '重播开机',
           fontSize: 11.5,
-          radius: 10,
+          radius: 9,
           lipH: 4
         }
       }
@@ -307,10 +309,139 @@ function makeReplaySplashTopRow(): QuadNode {
   };
 }
 
+function makeTwinProgressStrip(): QuadNode {
+  return {
+    kind: 'hbox',
+    wType: 'fill',
+    hType: 'px',
+    hVal: 50,
+    pad: [3, 12, 2, 12],
+    gap: 10,
+    align: 'center',
+    children: [
+      {
+        id: 'quest_card_record',
+        kind: 'panel',
+        wType: 'flex',
+        wVal: 1,
+        hType: 'fill',
+        pad: [4, 10, 5, 10],
+        action: 'switch_tab',
+        param: 'replays',
+        props: {
+          slotStyle: 'quest_card',
+          topHex: '#183766',
+          botHex: '#0F2445',
+          strokeHex: '#3B78C9',
+          strokeW: 1.6,
+          lipHex: '#091529',
+          lipH: 3,
+          radius: 11,
+          accentBarHex: '#38BDF8'
+        },
+        children: [
+          {
+            kind: 'vbox',
+            wType: 'fill',
+            hType: 'fill',
+            gap: 3,
+            justify: 'center',
+            children: [
+              {
+                kind: 'hbox',
+                wType: 'fill',
+                hType: 'px',
+                hVal: 15,
+                gap: 5,
+                align: 'center',
+                children: [
+                  { kind: 'icon', wType: 'px', wVal: 14, hType: 'px', hVal: 14, props: { icon: 'trophy', iconSize: 14, iconColor: '#38BDF8' } },
+                  { kind: 'text', wType: 'flex', wVal: 1, hType: 'fill', props: { text: '今日战绩', fontSize: 11, colorHex: '#DBEAFE', strokeHex: '#08101C', strokeW: 1.8, textAlign: 'left', bold: true, shrinkToFit: true } }
+                ]
+              },
+              {
+                kind: 'progress_bar',
+                wType: 'fill',
+                hType: 'px',
+                hVal: 16,
+                props: {
+                  ratioBind: 'winRateRatio',
+                  fillTopHex: '#52C4FF',
+                  fillBotHex: '#1A75E8',
+                  trackHex: '#0A1526',
+                  strokeHex: '#070E18',
+                  text: '$recordSummary'
+                }
+              }
+            ]
+          }
+        ]
+      },
+      {
+        id: 'quest_card_crown_chest',
+        kind: 'panel',
+        wType: 'flex',
+        wVal: 1,
+        hType: 'fill',
+        pad: [4, 10, 5, 10],
+        action: 'start_bot',
+        props: {
+          slotStyle: 'quest_card',
+          topHex: '#183766',
+          botHex: '#0F2445',
+          strokeHex: '#3B78C9',
+          strokeW: 1.6,
+          lipHex: '#091529',
+          lipH: 3,
+          radius: 11,
+          accentBarHex: '#FACC15'
+        },
+        children: [
+          {
+            kind: 'vbox',
+            wType: 'fill',
+            hType: 'fill',
+            gap: 3,
+            justify: 'center',
+            children: [
+              {
+                kind: 'hbox',
+                wType: 'fill',
+                hType: 'px',
+                hVal: 15,
+                gap: 5,
+                align: 'center',
+                children: [
+                  { kind: 'icon', wType: 'px', wVal: 14, hType: 'px', hVal: 14, props: { icon: 'crown_mini', iconSize: 14, iconColor: '#FACC15' } },
+                  { kind: 'text', wType: 'flex', wVal: 1, hType: 'fill', props: { text: '皇冠宝箱', fontSize: 11, colorHex: '#FEF08A', strokeHex: '#08101C', strokeW: 1.8, textAlign: 'left', bold: true, shrinkToFit: true } }
+                ]
+              },
+              {
+                kind: 'progress_bar',
+                wType: 'fill',
+                hType: 'px',
+                hVal: 16,
+                props: {
+                  ratioBind: 'crownChestRatio',
+                  fillTopHex: '#FFD42E',
+                  fillBotHex: '#F59E0B',
+                  trackHex: '#0A1526',
+                  strokeHex: '#070E18',
+                  text: '$crownChestText'
+                }
+              }
+            ]
+          }
+        ]
+      }
+    ]
+  };
+}
+
 /**
- * True Clash Royale Battle / Home Screen (calibrated from cr_live_match1.mp4 00:04 & cr_lobby_tabs.mp4 00:00, 00:30):
- * Clean breathing room with royal-blue diamond backdrop -> elevated arena pedestal ->
- * iconic 3-piece [Deck 3.5 | 对战 | 模式] hero bar -> 3-slot recessed quick bar -> flush steel nav bar.
+ * True Clash Royale Battle / Home Screen (calibrated from cr_live_match1.mp4 00:04 & cr_lobby_tabs.mp4):
+ * Compact Top Strip + Player Crest + Twin Progress Cards -> Spacious Diamond Stage + Floating Arena Plinth ->
+ * Recessed Clash Battle Dock ([Deck | 对战 | 模式]) -> 3-Slot Chest Quick Bay -> Brushed Steel Nav Bar.
  */
 const lobbyBattleScreen: QuadNode = {
   id: 'screen_lobby_battle',
@@ -327,13 +458,14 @@ const lobbyBattleScreen: QuadNode = {
       children: [
         makeTopResourceHeader(),
         makeReplaySplashTopRow(),
+        makeTwinProgressStrip(),
         // Spacious middle showcase surrounded by royal blue diamonds
         {
           kind: 'vbox',
           wType: 'fill',
           hType: 'flex',
           hVal: 1,
-          pad: [8, 16, 8, 16],
+          pad: [4, 16, 4, 16],
           align: 'center',
           justify: 'center',
           children: [
@@ -342,98 +474,114 @@ const lobbyBattleScreen: QuadNode = {
               kind: 'arena_pedestal',
               wType: 'pct',
               wVal: 86,
-              maxW: 392,
+              maxW: 388,
               hType: 'pct',
-              hVal: 86,
-              maxH: 266,
-              minH: 184,
+              hVal: 88,
+              maxH: 256,
+              minH: 172,
               props: {
+                ribbonStyle: 'bottom_classic',
                 artKey: 'arena_campus',
                 ribbonText: '一阶竞技场',
                 titleText: '摩登都市校园',
                 subText: '$recordSummary',
-                haloHex: '#4FA8FF'
+                haloHex: '#52B4FF'
               }
             }
           ]
         },
-        // Iconic 3-Piece Clash Royale Battle Bar
+        // Iconic Recessed 3-Piece Clash Royale Battle Dock
         {
-          kind: 'hbox',
+          id: 'home_battle_dock',
+          kind: 'panel',
           wType: 'fill',
           hType: 'px',
-          hVal: 88,
-          pad: [4, 14, 4, 14],
-          gap: 10,
-          align: 'center',
+          hVal: 92,
+          pad: [5, 12, 7, 12],
+          props: {
+            dockStyle: 'clash_battle_dock',
+            topHex: '#13284A',
+            botHex: '#0B1A33',
+            strokeHex: '#2F5793',
+            strokeW: 1.6,
+            innerShadow: true,
+            radius: 0
+          },
           children: [
             {
-              id: 'btn_home_mini_deck',
-              kind: 'bevel_btn',
-              wType: 'px',
-              wVal: 82,
-              hType: 'px',
-              hVal: 78,
-              action: 'switch_tab',
-              param: 'deck',
-              props: {
-                variant: 'blue',
-                icon: 'cards',
-                iconSize: 22,
-                label: '卡组',
-                subLabel: '$deckAvgElixirText',
-                fontSize: 13.5,
-                radius: 13,
-                lipH: 5
-              }
-            },
-            {
-              id: 'btn_battle_start',
-              kind: 'bevel_btn',
-              wType: 'flex',
-              wVal: 1,
-              hType: 'px',
-              hVal: 82,
-              action: 'start_bot',
-              props: {
-                variant: 'gold',
-                icon: 'swords',
-                iconSize: 24,
-                label: '对战',
-                subLabel: '$battleModeSub',
-                fontSize: 25,
-                radius: 14,
-                lipH: 6
-              }
-            },
-            {
-              id: 'btn_home_modes',
-              kind: 'bevel_btn',
-              wType: 'px',
-              wVal: 82,
-              hType: 'px',
-              hVal: 78,
-              action: 'open_mode_modal',
-              props: {
-                variant: 'blue',
-                icon: 'shield',
-                iconSize: 22,
-                label: '模式',
-                subLabel: '联机 / 房号',
-                fontSize: 13.5,
-                radius: 13,
-                lipH: 5
-              }
+              kind: 'hbox',
+              wType: 'fill',
+              hType: 'fill',
+              gap: 10,
+              align: 'center',
+              children: [
+                {
+                  id: 'btn_home_mini_deck',
+                  kind: 'bevel_btn',
+                  wType: 'px',
+                  wVal: 82,
+                  hType: 'px',
+                  hVal: 76,
+                  action: 'switch_tab',
+                  param: 'deck',
+                  props: {
+                    variant: 'blue',
+                    icon: 'cards',
+                    iconSize: 22,
+                    label: '卡组',
+                    subLabel: '$deckAvgElixirText',
+                    fontSize: 13.5,
+                    radius: 13,
+                    lipH: 5
+                  }
+                },
+                {
+                  id: 'btn_battle_start',
+                  kind: 'bevel_btn',
+                  wType: 'flex',
+                  wVal: 1,
+                  hType: 'px',
+                  hVal: 80,
+                  action: 'start_bot',
+                  props: {
+                    variant: 'gold',
+                    label: '对战',
+                    subLabel: '$battleModeSub',
+                    fontSize: 27,
+                    radius: 14,
+                    lipH: 6
+                  }
+                },
+                {
+                  id: 'btn_home_modes',
+                  kind: 'bevel_btn',
+                  wType: 'px',
+                  wVal: 82,
+                  hType: 'px',
+                  hVal: 76,
+                  action: 'open_mode_modal',
+                  props: {
+                    variant: 'blue',
+                    icon: 'shield',
+                    iconSize: 22,
+                    label: '模式',
+                    subLabel: '联机 / 房号',
+                    fontSize: 13.5,
+                    radius: 13,
+                    lipH: 5
+                  }
+                }
+              ]
             }
           ]
         },
-        // 3-Slot Recessed Clash Quick Bar (mirrors Chest Slots at bottom of Clash Royale Home)
+        // 3-Slot Recessed Clash Quick Bay (mirrors Chest Slots at bottom of Clash Royale Home)
         {
           kind: 'hbox',
           wType: 'fill',
           hType: 'px',
-          hVal: 88,
-          pad: [6, 14, 10, 14],
+          hVal: 90,
+          pad: [6, 12, 12, 12],
           gap: 10,
           children: [
             {
@@ -445,14 +593,16 @@ const lobbyBattleScreen: QuadNode = {
               pad: [8, 6, 6, 6],
               action: 'cycle_bot_difficulty',
               props: {
+                slotStyle: 'chest_bay',
                 variant: 'recessed',
-                topHex: '#192B45',
-                botHex: '#0F1C30',
-                strokeHex: '#355A8F',
-                lipHex: '#0A1220',
+                topHex: '#183054',
+                botHex: '#0F1F38',
+                strokeHex: '#356099',
+                lipHex: '#0A1322',
                 lipH: 4,
                 strokeW: 1.8,
                 radius: 12,
+                innerShadow: true,
                 accentBarHex: '#F59E0B'
               },
               children: [
@@ -480,14 +630,16 @@ const lobbyBattleScreen: QuadNode = {
               pad: [8, 6, 6, 6],
               action: 'quick_match',
               props: {
+                slotStyle: 'chest_bay',
                 variant: 'recessed',
-                topHex: '#192B45',
-                botHex: '#0F1C30',
-                strokeHex: '#355A8F',
-                lipHex: '#0A1220',
+                topHex: '#183054',
+                botHex: '#0F1F38',
+                strokeHex: '#356099',
+                lipHex: '#0A1322',
                 lipH: 4,
                 strokeW: 1.8,
                 radius: 12,
+                innerShadow: true,
                 accentBarHex: '#38BDF8'
               },
               children: [
@@ -515,14 +667,16 @@ const lobbyBattleScreen: QuadNode = {
               pad: [8, 6, 6, 6],
               action: 'open_mode_modal',
               props: {
+                slotStyle: 'chest_bay',
                 variant: 'recessed',
-                topHex: '#192B45',
-                botHex: '#0F1C30',
-                strokeHex: '#355A8F',
-                lipHex: '#0A1220',
+                topHex: '#183054',
+                botHex: '#0F1F38',
+                strokeHex: '#356099',
+                lipHex: '#0A1322',
                 lipH: 4,
                 strokeW: 1.8,
                 radius: 12,
+                innerShadow: true,
                 accentBarHex: '#34D399'
               },
               children: [
@@ -586,7 +740,8 @@ const lobbyDeckScreen: QuadNode = {
                 strokeHex: '#3B7DE0',
                 strokeW: 2,
                 radius: 14,
-                innerShadow: true
+                innerShadow: true,
+                crownPattern: true
               },
               children: [
                 {
@@ -1075,12 +1230,12 @@ const waitingScreen: QuadNode = {
       kind: 'vbox',
       wType: 'fill',
       hType: 'fill',
-      pad: [40, 24, 34, 24],
-      gap: 16,
+      pad: [32, 22, 28, 22],
+      gap: 12,
       align: 'center',
       justify: 'center',
       children: [
-        { kind: 'icon', wType: 'px', wVal: 48, hType: 'px', hVal: 48, props: { icon: 'search', iconSize: 44, iconColor: '#FFE24D' } },
+        { kind: 'icon', wType: 'px', wVal: 46, hType: 'px', hVal: 46, props: { icon: 'search', iconSize: 42, iconColor: '#FFE24D' } },
         {
           kind: 'text',
           wType: 'fill',
@@ -1094,7 +1249,7 @@ const waitingScreen: QuadNode = {
           wType: 'px',
           wVal: 260,
           hType: 'px',
-          hVal: 76,
+          hVal: 74,
           pad: [8, 14, 8, 14],
           props: { topHex: '#152A4A', botHex: '#0C1A30', strokeHex: '#FACC15', strokeW: 2.2, radius: 14 },
           children: [
@@ -1117,13 +1272,14 @@ const waitingScreen: QuadNode = {
           wType: 'px',
           wVal: 310,
           hType: 'px',
-          hVal: 196,
+          hVal: 184,
           props: {
+            ribbonStyle: 'bottom_classic',
             artKey: 'arena_campus',
             ribbonText: '一阶竞技场',
             titleText: '摩登都市校园',
             subText: '$waitingSub',
-            haloHex: '#4FA8FF'
+            haloHex: '#52B4FF'
           }
         },
         {
@@ -1640,7 +1796,7 @@ const battleHudScreen: QuadNode = {
           hVal: 36,
           pad: [3, 10, 3, 8],
           blocksPointer: true,
-          props: { topHex: '#0F1826', botHex: '#090F1A', strokeHex: '#355078', strokeW: 1.2, alpha: 0.78, radius: 10 },
+          props: { topHex: '#0B1320', botHex: '#070C14', strokeHex: '#355078', strokeW: 1.0, alpha: 0.56, radius: 10 },
           children: [
             {
               kind: 'hbox',
@@ -1700,7 +1856,7 @@ const battleHudScreen: QuadNode = {
           hVal: 50,
           pad: [4, 8, 4, 8],
           blocksPointer: true,
-          props: { topHex: '#101A29', botHex: '#0A111B', strokeHex: '#475569', strokeW: 1.4, alpha: 0.85, radius: 10 },
+          props: { topHex: '#0D1624', botHex: '#080E18', strokeHex: '#475569', strokeW: 1.2, alpha: 0.78, radius: 10 },
           children: [
             {
               kind: 'vbox',
@@ -1810,7 +1966,7 @@ const battleHudScreen: QuadNode = {
       right: 0,
       bottom: 0,
       hType: 'px',
-      hVal: 156,
+      hVal: 158,
       pad: [8, 10, 8, 10],
       blocksPointer: true,
       props: {
@@ -1845,9 +2001,9 @@ const battleHudScreen: QuadNode = {
                     {
                       kind: 'card_tile',
                       wType: 'px',
-                      wVal: 58,
+                      wVal: 54,
                       hType: 'px',
-                      hVal: 72,
+                      hVal: 66,
                       props: {
                         cardIdBind: 'nextCardId',
                         artKey: '$nextCardArt',
@@ -1874,7 +2030,7 @@ const battleHudScreen: QuadNode = {
                   kind: 'hbox',
                   wType: 'fill',
                   hType: 'px',
-                  hVal: 102,
+                  hVal: 100,
                   gap: 6,
                   repeat: 'hand',
                   children: [
@@ -1900,7 +2056,8 @@ const battleHudScreen: QuadNode = {
                         dealDelayBind: 'itemDeal',
                         readyFlashBind: 'itemFlash',
                         costPlacement: 'bottomCenter',
-                        liftPx: 10
+                        rechargeFromBottom: true,
+                        liftPx: 12
                       }
                     }
                   ]
@@ -1917,10 +2074,11 @@ const battleHudScreen: QuadNode = {
                       id: 'battle_elixir_orb',
                       kind: 'elixir_drop',
                       wType: 'px',
-                      wVal: 34,
+                      wVal: 38,
                       hType: 'px',
-                      hVal: 34,
+                      hVal: 38,
                       props: {
+                        elixirStyle: 'hero_overlap',
                         value: '$elixirText',
                         pulseBind: 'elixirFullPulse',
                         goldGlowBind: 'doubleElixir',
@@ -1935,11 +2093,12 @@ const battleHudScreen: QuadNode = {
                       hType: 'px',
                       hVal: 22,
                       props: {
+                        elixirStyle: 'hero_overlap',
                         ratioBind: 'elixirRatio',
-                        fillTopHex: '#FF7AFC',
-                        fillBotHex: '#9B11AB',
-                        trackHex: '#271134',
-                        strokeHex: '#15081F',
+                        fillTopHex: '#FF8CFF',
+                        fillBotHex: '#990FA8',
+                        trackHex: '#251034',
+                        strokeHex: '#14081D',
                         ticks: 10,
                         shimmerBind: 'doubleElixir',
                         goldBorderBind: 'doubleElixir',
@@ -2326,7 +2485,7 @@ export const QUAD_UI_SCREENS: Record<QuadScreenKey, QuadNode> = {
 
 export function createQuadUiBundle(): QuadUiBundle {
   return {
-    version: 1,
+    version: 2,
     designWidth: 500,
     designHeight: 880,
     tokens: QUAD_UI_TOKENS,

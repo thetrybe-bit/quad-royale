@@ -40,7 +40,7 @@ test('QuadUI compiler output is deterministic and synced on disk across all 3 pl
   const bundleJson = JSON.parse(
     readFileSync(resolve(REPO_ROOT, 'public/ui/quad_ui_bundle.json'), 'utf8')
   ) as QuadUiBundle;
-  assert.equal(bundleJson.version, 1);
+  assert.equal(bundleJson.version, 2);
   assert.equal(bundleJson.designWidth, 500);
   assert.equal(bundleJson.designHeight, 880);
   assert.ok(bundleJson.tokens.trays.wood);

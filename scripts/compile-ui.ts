@@ -385,7 +385,8 @@ function makeMockValidationState(showServerConfig: boolean): QuadUiState {
       playerName: '校园指挥官',
       onlineText: '在线 · 12人',
       muteIcon: 'play',
-      recordSummary: '胜 18 · 负 4 · 42 皇冠',
+      recordSummary: '胜 18 · 负 4 · 胜率 82%',
+      crownChestText: '7 / 10 皇冠',
       deckAvgElixirText: '3.6',
       deckAvgElixir: '3.6',
       deckAvgElixirLabel: '均费 3.6',
@@ -461,6 +462,8 @@ function makeMockValidationState(showServerConfig: boolean): QuadUiState {
     },
     numbers: {
       xpRatio: 0.48,
+      winRateRatio: 0.82,
+      crownChestRatio: 0.7,
       encyCardCost: 3,
       nextCardCost: 4,
       elixirRatio: 0.72,

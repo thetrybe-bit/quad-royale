@@ -6,7 +6,7 @@
 
 namespace quad_ui::gen {
 
-inline constexpr std::uint32_t kBundleVersion = 1;
+inline constexpr std::uint32_t kBundleVersion = 2;
 inline constexpr const char* kBundleRelativePath = "ui/quad_ui_bundle.json";
 inline constexpr float kDesignWidth = 500.0f;
 inline constexpr float kDesignHeight = 880.0f;
@@ -213,27 +213,27 @@ inline constexpr QuadScreenKey parseQuadScreenKey(std::string_view s) noexcept {
 
 namespace tokens {
 
-inline constexpr const char* kDiamondTileLight = "#2576CC";
-inline constexpr const char* kDiamondTileDark = "#1C62B5";
-inline constexpr const char* kDiamondTopGlow = "#43A3FF";
-inline constexpr const char* kDiamondVignette = "#0A2E61";
-inline constexpr float kDiamondTileSize = 44.0f;
+inline constexpr const char* kDiamondTileLight = "#2E84DC";
+inline constexpr const char* kDiamondTileDark = "#236FC7";
+inline constexpr const char* kDiamondTopGlow = "#52B4FF";
+inline constexpr const char* kDiamondVignette = "#0D3878";
+inline constexpr float kDiamondTileSize = 42.0f;
 
-inline constexpr const char* kNavTop = "#3D4F69";
-inline constexpr const char* kNavBot = "#233042";
-inline constexpr const char* kNavRim = "#6C86AD";
-inline constexpr const char* kNavSeam = "#192230";
-inline constexpr const char* kNavActiveTop = "#64BEFF";
-inline constexpr const char* kNavActiveBot = "#246CD0";
-inline constexpr const char* kNavArrow = "#80EBFF";
-inline constexpr float kNavHeight = 80.0f;
+inline constexpr const char* kNavTop = "#43556D";
+inline constexpr const char* kNavBot = "#2D3A4C";
+inline constexpr const char* kNavRim = "#738BA8";
+inline constexpr const char* kNavSeam = "#1D2735";
+inline constexpr const char* kNavActiveTop = "#6C87A8";
+inline constexpr const char* kNavActiveBot = "#465D7A";
+inline constexpr const char* kNavArrow = "#7AE2FF";
+inline constexpr float kNavHeight = 78.0f;
 inline constexpr float kNavActivePop = 10.0f;
 inline constexpr float kNavActiveRatio = 1.45f;
 
-inline constexpr const char* kElixirFillTop = "#FF7AFC";
-inline constexpr const char* kElixirFillMid = "#EC3AE8";
-inline constexpr const char* kElixirFillBot = "#9B11AB";
-inline constexpr const char* kElixirTrack = "#271134";
+inline constexpr const char* kElixirFillTop = "#FF8CFF";
+inline constexpr const char* kElixirFillMid = "#ED3AE8";
+inline constexpr const char* kElixirFillBot = "#990FA8";
+inline constexpr const char* kElixirTrack = "#251034";
 inline constexpr const char* kElixirGoldRim = "#FACC15";
 
 struct ButtonToken {
@@ -256,29 +256,29 @@ struct TrayToken {
 };
 
 inline constexpr ButtonToken buttonToken(std::string_view variant) noexcept {
-  if (variant == "gold") return {"#FFE24D", "#F59806", "#A35100", "#1B1106", 0.54f, "#FFFFFF"};
-  if (variant == "blue") return {"#52B8FF", "#1D6EE0", "#0E3E8C", "#0C1729", 0.46f, "#FFFFFF"};
-  if (variant == "green") return {"#60E465", "#229C35", "#11611E", "#0B2110", 0.45f, "#FFFFFF"};
-  if (variant == "red") return {"#FF6370", "#CF2538", "#85101F", "#24070C", 0.42f, "#FFFFFF"};
-  if (variant == "steel") return {"#566F8F", "#324359", "#1C2736", "#101621", 0.3f, "#FFFFFF"};
-  if (variant == "dark_pill") return {"#24344B", "#162131", "#0C131E", "#090E17", 0.18f, "#F8FAFC"};
-  if (variant == "recessed") return {"#172943", "#0F1C30", "#2C4B76", "#0A1220", 0.08f, "#E2E8F0"};
-  return {"#FFE24D", "#F59806", "#A35100", "#1B1106", 0.54f, "#FFFFFF"};
+  if (variant == "gold") return {"#FFD42E", "#F58C00", "#AD4D00", "#1C0F04", 0.58f, "#FFFFFF"};
+  if (variant == "blue") return {"#52C2FF", "#1A75E8", "#0D4399", "#09172E", 0.48f, "#FFFFFF"};
+  if (variant == "green") return {"#5BE860", "#1FA334", "#0E6B1E", "#09210F", 0.46f, "#FFFFFF"};
+  if (variant == "red") return {"#FF5463", "#D61E31", "#8A0B1A", "#240509", 0.44f, "#FFFFFF"};
+  if (variant == "steel") return {"#627996", "#3E5169", "#233042", "#101722", 0.34f, "#FFFFFF"};
+  if (variant == "dark_pill") return {"#24354E", "#152031", "#0B121D", "#080D15", 0.2f, "#F8FAFC"};
+  if (variant == "recessed") return {"#162D4D", "#0E1F38", "#2F568B", "#091324", 0.1f, "#E2E8F0"};
+  return {"#FFD42E", "#F58C00", "#AD4D00", "#1C0F04", 0.58f, "#FFFFFF"};
 }
 
 inline constexpr TrayToken trayToken(std::string_view theme) noexcept {
-  if (theme == "wood") return {"#75533B", "#3C2617", "#AB7E5A", "#352115", "#2C1E14", "#1F130B", 0.14f};
-  if (theme == "royal") return {"#2774DF", "#0D306E", "#58AEFF", "#102956", "#113168", "#081D45", 0.0f};
-  if (theme == "obsidian") return {"#2D374A", "#121722", "#DFB256", "#0E131D", "#161D2B", "#090C12", 0.0f};
-  return {"#75533B", "#3C2617", "#AB7E5A", "#352115", "#2C1E14", "#1F130B", 0.14f};
+  if (theme == "wood") return {"#825937", "#462B18", "#BA8759", "#331F12", "#2A1A10", "#1C1008", 0.16f};
+  if (theme == "royal") return {"#2776E3", "#0E3476", "#60B7FF", "#102A58", "#103069", "#071B42", 0.0f};
+  if (theme == "obsidian") return {"#2D374A", "#121722", "#E5B85B", "#0E131D", "#161D2B", "#090C12", 0.0f};
+  return {"#825937", "#462B18", "#BA8759", "#331F12", "#2A1A10", "#1C1008", 0.16f};
 }
 
 inline constexpr const char* rarityHex(std::string_view rarity) noexcept {
-  if (rarity == "common") return "#CBD5E1";
-  if (rarity == "rare") return "#F59E0B";
+  if (rarity == "common") return "#E2E8F0";
+  if (rarity == "rare") return "#FB923C";
   if (rarity == "epic") return "#C026D3";
   if (rarity == "legendary") return "#FACC15";
-  return "#CBD5E1";
+  return "#E2E8F0";
 }
 
 }  // namespace tokens

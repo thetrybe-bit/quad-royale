@@ -3,28 +3,24 @@
 #include <shellapi.h>
 
 #include <string>
-#include <vector>
 
-#include "app.hpp"
-#include "assets.hpp"
+#include "backend/assets.hpp"
+#include "backend/client_state.hpp"
+#include "frontend/win32_host.hpp"
 
 namespace {
 
 void writeStdoutLine(const std::string& text) {
+  AttachConsole(ATTACH_PARENT_PROCESS);
   HANDLE hOut = GetStdHandle(STD_OUTPUT_HANDLE);
-  if (hOut == nullptr || hOut == INVALID_HANDLE_VALUE) {
-    if (AttachConsole(ATTACH_PARENT_PROCESS)) {
-      hOut = GetStdHandle(STD_OUTPUT_HANDLE);
-    }
-  }
   if (hOut != nullptr && hOut != INVALID_HANDLE_VALUE) {
     DWORD written = 0;
     WriteFile(hOut, text.data(), static_cast<DWORD>(text.size()), &written, nullptr);
   }
 }
 
-qr::LaunchOptions parseArgs() {
-  qr::LaunchOptions opts;
+qr::backend::LaunchOptions parseArgs() {
+  qr::backend::LaunchOptions opts;
   int argc = 0;
   LPWSTR* argv = CommandLineToArgvW(GetCommandLineW(), &argc);
   if (!argv) return opts;
@@ -70,10 +66,10 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE, PWSTR, int) {
   SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
   CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
 
-  qr::LaunchOptions opts = parseArgs();
-  qr::App app;
+  qr::backend::LaunchOptions opts = parseArgs();
+  qr::frontend::Win32Host host;
   std::string err;
-  if (!app.init(hInstance, opts, &err)) {
+  if (!host.init(hInstance, opts, &err)) {
     std::string msg = "Quad Royale Native Client failed to initialize: " + err + "\n";
     if (opts.smokeTest) {
       writeStdoutLine(msg);
@@ -87,13 +83,13 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE, PWSTR, int) {
   int exitCode = 0;
   if (opts.smokeTest) {
     std::string log;
-    exitCode = app.runSmokeTest(opts, log);
+    exitCode = host.runSmokeTest(opts, log);
     writeStdoutLine(log);
   } else {
-    exitCode = app.run();
+    exitCode = host.run();
   }
 
-  app.shutdown();
+  host.shutdown();
   CoUninitialize();
   return exitCode;
 }

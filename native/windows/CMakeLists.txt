@@ -7,15 +7,19 @@ set(CMAKE_CXX_EXTENSIONS OFF)
 
 add_executable(QuadRoyale WIN32
   src/main.cpp
-  src/app.cpp
-  src/glb_loader.cpp
-  src/network.cpp
-  src/audio.cpp
-  src/renderer3d.cpp
-  src/ui_d2d.cpp
-  src/quad_ui_engine.cpp
-  src/quad_ui_d2d.cpp
+  src/backend/audio.cpp
+  src/backend/network.cpp
+  src/backend/ui_projector.cpp
+  src/backend/client_backend.cpp
+  src/frontend/glb_loader.cpp
+  src/frontend/renderer3d.cpp
+  src/frontend/quad_ui_engine.cpp
+  src/frontend/ui_d2d.cpp
+  src/frontend/quad_ui_d2d.cpp
+  src/frontend/win32_host.cpp
 )
+
+target_include_directories(QuadRoyale PRIVATE src)
 
 target_compile_definitions(QuadRoyale PRIVATE
   UNICODE

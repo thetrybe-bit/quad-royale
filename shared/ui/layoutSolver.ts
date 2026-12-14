@@ -214,6 +214,11 @@ function resolveNodeProps(
     'titleText',
     'subText',
     'haloHex',
+    'ribbonStyle',
+    'slotStyle',
+    'elixirStyle',
+    'dockStyle',
+    'crestIcon',
     'fieldKey',
     'placeholder'
   ];
@@ -247,7 +252,9 @@ function resolveNodeProps(
   const boolFields: Array<keyof NonNullable<QuadNode['props']>> = [
     'innerShadow',
     'bold',
-    'shrinkToFit'
+    'shrinkToFit',
+    'crownPattern',
+    'rechargeFromBottom'
   ];
   for (const key of boolFields) {
     const v = src[key];

@@ -85,53 +85,53 @@ public struct QuadTrayToken: Sendable {
 }
 
 public enum QuadUIGen {
-    public static let bundleVersion: Int = 1
+    public static let bundleVersion: Int = 2
     public static let bundleRelativePath: String = "ui/quad_ui_bundle.json"
     public static let designWidth: Double = 500
     public static let designHeight: Double = 880
 
-    public static let diamondTileLight: String = "#2576CC"
-    public static let diamondTileDark: String = "#1C62B5"
-    public static let diamondTopGlow: String = "#43A3FF"
-    public static let diamondVignette: String = "#0A2E61"
-    public static let diamondTileSize: Double = 44
+    public static let diamondTileLight: String = "#2E84DC"
+    public static let diamondTileDark: String = "#236FC7"
+    public static let diamondTopGlow: String = "#52B4FF"
+    public static let diamondVignette: String = "#0D3878"
+    public static let diamondTileSize: Double = 42
 
-    public static let navTop: String = "#3D4F69"
-    public static let navBot: String = "#233042"
-    public static let navRim: String = "#6C86AD"
-    public static let navSeam: String = "#192230"
-    public static let navActiveTop: String = "#64BEFF"
-    public static let navActiveBot: String = "#246CD0"
-    public static let navArrow: String = "#80EBFF"
-    public static let navHeight: Double = 80
+    public static let navTop: String = "#43556D"
+    public static let navBot: String = "#2D3A4C"
+    public static let navRim: String = "#738BA8"
+    public static let navSeam: String = "#1D2735"
+    public static let navActiveTop: String = "#6C87A8"
+    public static let navActiveBot: String = "#465D7A"
+    public static let navArrow: String = "#7AE2FF"
+    public static let navHeight: Double = 78
     public static let navActivePop: Double = 10
     public static let navActiveRatio: Double = 1.45
 
-    public static let elixirFillTop: String = "#FF7AFC"
-    public static let elixirFillMid: String = "#EC3AE8"
-    public static let elixirFillBot: String = "#9B11AB"
-    public static let elixirTrack: String = "#271134"
+    public static let elixirFillTop: String = "#FF8CFF"
+    public static let elixirFillMid: String = "#ED3AE8"
+    public static let elixirFillBot: String = "#990FA8"
+    public static let elixirTrack: String = "#251034"
     public static let elixirGoldRim: String = "#FACC15"
 
     public static let buttonTokens: [String: QuadButtonToken] = [
-        "gold": QuadButtonToken(top: "#FFE24D", bot: "#F59806", lip: "#A35100", stroke: "#1B1106", gloss: 0.54, text: "#FFFFFF"),
-        "blue": QuadButtonToken(top: "#52B8FF", bot: "#1D6EE0", lip: "#0E3E8C", stroke: "#0C1729", gloss: 0.46, text: "#FFFFFF"),
-        "green": QuadButtonToken(top: "#60E465", bot: "#229C35", lip: "#11611E", stroke: "#0B2110", gloss: 0.45, text: "#FFFFFF"),
-        "red": QuadButtonToken(top: "#FF6370", bot: "#CF2538", lip: "#85101F", stroke: "#24070C", gloss: 0.42, text: "#FFFFFF"),
-        "steel": QuadButtonToken(top: "#566F8F", bot: "#324359", lip: "#1C2736", stroke: "#101621", gloss: 0.3, text: "#FFFFFF"),
-        "dark_pill": QuadButtonToken(top: "#24344B", bot: "#162131", lip: "#0C131E", stroke: "#090E17", gloss: 0.18, text: "#F8FAFC"),
-        "recessed": QuadButtonToken(top: "#172943", bot: "#0F1C30", lip: "#2C4B76", stroke: "#0A1220", gloss: 0.08, text: "#E2E8F0"),
+        "gold": QuadButtonToken(top: "#FFD42E", bot: "#F58C00", lip: "#AD4D00", stroke: "#1C0F04", gloss: 0.58, text: "#FFFFFF"),
+        "blue": QuadButtonToken(top: "#52C2FF", bot: "#1A75E8", lip: "#0D4399", stroke: "#09172E", gloss: 0.48, text: "#FFFFFF"),
+        "green": QuadButtonToken(top: "#5BE860", bot: "#1FA334", lip: "#0E6B1E", stroke: "#09210F", gloss: 0.46, text: "#FFFFFF"),
+        "red": QuadButtonToken(top: "#FF5463", bot: "#D61E31", lip: "#8A0B1A", stroke: "#240509", gloss: 0.44, text: "#FFFFFF"),
+        "steel": QuadButtonToken(top: "#627996", bot: "#3E5169", lip: "#233042", stroke: "#101722", gloss: 0.34, text: "#FFFFFF"),
+        "dark_pill": QuadButtonToken(top: "#24354E", bot: "#152031", lip: "#0B121D", stroke: "#080D15", gloss: 0.2, text: "#F8FAFC"),
+        "recessed": QuadButtonToken(top: "#162D4D", bot: "#0E1F38", lip: "#2F568B", stroke: "#091324", gloss: 0.1, text: "#E2E8F0"),
     ]
 
     public static let trayTokens: [String: QuadTrayToken] = [
-        "wood": QuadTrayToken(top: "#75533B", bot: "#3C2617", bevel: "#AB7E5A", slotWell: "#352115", nextBg: "#2C1E14", stroke: "#1F130B", grainAlpha: 0.14),
-        "royal": QuadTrayToken(top: "#2774DF", bot: "#0D306E", bevel: "#58AEFF", slotWell: "#102956", nextBg: "#113168", stroke: "#081D45", grainAlpha: 0),
-        "obsidian": QuadTrayToken(top: "#2D374A", bot: "#121722", bevel: "#DFB256", slotWell: "#0E131D", nextBg: "#161D2B", stroke: "#090C12", grainAlpha: 0),
+        "wood": QuadTrayToken(top: "#825937", bot: "#462B18", bevel: "#BA8759", slotWell: "#331F12", nextBg: "#2A1A10", stroke: "#1C1008", grainAlpha: 0.16),
+        "royal": QuadTrayToken(top: "#2776E3", bot: "#0E3476", bevel: "#60B7FF", slotWell: "#102A58", nextBg: "#103069", stroke: "#071B42", grainAlpha: 0),
+        "obsidian": QuadTrayToken(top: "#2D374A", bot: "#121722", bevel: "#E5B85B", slotWell: "#0E131D", nextBg: "#161D2B", stroke: "#090C12", grainAlpha: 0),
     ]
 
     public static let rarityColors: [String: String] = [
-        "common": "#CBD5E1",
-        "rare": "#F59E0B",
+        "common": "#E2E8F0",
+        "rare": "#FB923C",
         "epic": "#C026D3",
         "legendary": "#FACC15",
     ]

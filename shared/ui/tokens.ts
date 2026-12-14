@@ -1,101 +1,102 @@
 import type { QuadTokens } from './schema.js';
 
 /**
- * Color & proportion tokens calibrated directly from Clash Royale gameplay & lobby videos:
- * - Royal blue 45-deg diamond lobby background (cr_live_match1.mp4 00:04, cr_lobby_tabs.mp4 00:00)
- * - Supercell chunky 3D bevel extrusion buttons (gold, sky-blue, emerald, crimson, metallic steel)
- * - Flush steel bottom nav bar with 1.45x raised active tab & cyan arrows (cr_lobby_tabs.mp4)
- * - 3 authentic battle trays: Classic Walnut-Oak (default), Modern Royal Blue, Obsidian Gold
+ * V2 Clash Royale visual design tokens calibrated frame-by-frame from real Clash Royale videos
+ * (cr_lobby_tabs.mp4, cr_live_match1.mp4, cr_official_classic.mp4, cr_deck_ui.mp4, cr_modern_ranked.mp4):
+ * - Vibrant royal-blue 45-deg diamond checkerboard backdrop with top sky highlight & crisp vignette
+ * - Supercell sunset-gold Battle button (#FFD42E -> #F58C00, deep #AD4D00 bevel lip)
+ * - Brushed metallic slate-steel bottom nav bar (#43556D -> #2D3A4C, 1.45x + 10px raised active tab, #7AE2FF chevrons)
+ * - 3 authentic battle tray skins: Classic Walnut-Oak (default), Modern Royal Blue, Obsidian Gold
  */
 export const QUAD_UI_TOKENS: QuadTokens = {
   diamondBg: {
-    tileLight: '#2576CC',
-    tileDark: '#1C62B5',
-    topGlow: '#43A3FF',
-    vignette: '#0A2E61',
-    tileSize: 44
+    tileLight: '#2E84DC',
+    tileDark: '#236FC7',
+    topGlow: '#52B4FF',
+    vignette: '#0D3878',
+    tileSize: 42
   },
   buttons: {
     gold: {
-      top: '#FFE24D',
-      bot: '#F59806',
-      lip: '#A35100',
-      stroke: '#1B1106',
-      gloss: 0.54,
+      top: '#FFD42E',
+      bot: '#F58C00',
+      lip: '#AD4D00',
+      stroke: '#1C0F04',
+      gloss: 0.58,
       text: '#FFFFFF'
     },
     blue: {
-      top: '#52B8FF',
-      bot: '#1D6EE0',
-      lip: '#0E3E8C',
-      stroke: '#0C1729',
-      gloss: 0.46,
+      top: '#52C2FF',
+      bot: '#1A75E8',
+      lip: '#0D4399',
+      stroke: '#09172E',
+      gloss: 0.48,
       text: '#FFFFFF'
     },
     green: {
-      top: '#60E465',
-      bot: '#229C35',
-      lip: '#11611E',
-      stroke: '#0B2110',
-      gloss: 0.45,
+      top: '#5BE860',
+      bot: '#1FA334',
+      lip: '#0E6B1E',
+      stroke: '#09210F',
+      gloss: 0.46,
       text: '#FFFFFF'
     },
     red: {
-      top: '#FF6370',
-      bot: '#CF2538',
-      lip: '#85101F',
-      stroke: '#24070C',
-      gloss: 0.42,
+      top: '#FF5463',
+      bot: '#D61E31',
+      lip: '#8A0B1A',
+      stroke: '#240509',
+      gloss: 0.44,
       text: '#FFFFFF'
     },
     steel: {
-      top: '#566F8F',
-      bot: '#324359',
-      lip: '#1C2736',
-      stroke: '#101621',
-      gloss: 0.3,
+      top: '#627996',
+      bot: '#3E5169',
+      lip: '#233042',
+      stroke: '#101722',
+      gloss: 0.34,
       text: '#FFFFFF'
     },
     dark_pill: {
-      top: '#24344B',
-      bot: '#162131',
-      lip: '#0C131E',
-      stroke: '#090E17',
-      gloss: 0.18,
+      top: '#24354E',
+      bot: '#152031',
+      lip: '#0B121D',
+      stroke: '#080D15',
+      gloss: 0.2,
       text: '#F8FAFC'
     },
     recessed: {
-      top: '#172943',
-      bot: '#0F1C30',
-      lip: '#2C4B76',
-      stroke: '#0A1220',
-      gloss: 0.08,
+      top: '#162D4D',
+      bot: '#0E1F38',
+      lip: '#2F568B',
+      stroke: '#091324',
+      gloss: 0.1,
       text: '#E2E8F0'
     }
   },
   trays: {
     wood: {
-      top: '#75533B',
-      bot: '#3C2617',
-      bevel: '#AB7E5A',
-      slotWell: '#352115',
-      nextBg: '#2C1E14',
-      stroke: '#1F130B',
-      grainAlpha: 0.14
+      top: '#825937',
+      bot: '#462B18',
+      bevel: '#BA8759',
+      slotWell: '#331F12',
+      nextBg: '#2A1A10',
+      stroke: '#1C1008',
+      grainAlpha: 0.16
     },
     royal: {
-      top: '#2774DF',
-      bot: '#0D306E',
-      bevel: '#58AEFF',
-      slotWell: '#102956',
-      nextBg: '#113168',
-      stroke: '#081D45',
+      top: '#2776E3',
+      bot: '#0E3476',
+      bevel: '#60B7FF',
+      slotWell: '#102A58',
+      nextBg: '#103069',
+      stroke: '#071B42',
       grainAlpha: 0.0
     },
     obsidian: {
       top: '#2D374A',
       bot: '#121722',
-      bevel: '#DFB256',
+      bevel: '#E5B85B',
       slotWell: '#0E131D',
       nextBg: '#161D2B',
       stroke: '#090C12',
@@ -103,28 +104,28 @@ export const QUAD_UI_TOKENS: QuadTokens = {
     }
   },
   navBar: {
-    top: '#3D4F69',
-    bot: '#233042',
-    rim: '#6C86AD',
-    seam: '#192230',
-    activeTop: '#64BEFF',
-    activeBot: '#246CD0',
-    arrow: '#80EBFF',
-    height: 80,
+    top: '#43556D',
+    bot: '#2D3A4C',
+    rim: '#738BA8',
+    seam: '#1D2735',
+    activeTop: '#6C87A8',
+    activeBot: '#465D7A',
+    arrow: '#7AE2FF',
+    height: 78,
     activePop: 10,
     activeRatio: 1.45
   },
   rarity: {
-    common: '#CBD5E1',
-    rare: '#F59E0B',
+    common: '#E2E8F0',
+    rare: '#FB923C',
     epic: '#C026D3',
     legendary: '#FACC15'
   },
   elixir: {
-    fillTop: '#FF7AFC',
-    fillMid: '#EC3AE8',
-    fillBot: '#9B11AB',
-    track: '#271134',
+    fillTop: '#FF8CFF',
+    fillMid: '#ED3AE8',
+    fillBot: '#990FA8',
+    track: '#251034',
     goldRim: '#FACC15'
   }
 };
