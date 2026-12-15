@@ -358,6 +358,13 @@ export class QuadUiCanvasRenderer {
         this.drawOp(orbOp, layer.screen, state, timeSec, opts?.dragSlot ?? null);
       }
       this.drawScrollIndicators(layer.layout, state);
+      if (
+        layer.screen === 'result_overlay' &&
+        (state.flags?.myCrownBurst0 ||
+          Number(state.numbers?.myCrowns ?? 0) > Number(state.numbers?.enemyCrowns ?? 0))
+      ) {
+        this.drawVictoryConfetti(timeSec);
+      }
     }
 
     if (opts?.dragCard && opts.dragDesignPos) {
@@ -458,7 +465,7 @@ export class QuadUiCanvasRenderer {
           this.drawProgressBar(drawRect, op.resolved, timeSec);
           break;
         case 'arena_pedestal':
-          this.drawArenaPedestal(drawRect, op.resolved, timeSec);
+          this.drawArenaPedestal(drawRect, op.resolved, timeSec, state);
           break;
         case 'nav_bar':
           this.drawNavBar(drawRect, op.resolved, op.tabs ?? [], timeSec, state);
@@ -1536,6 +1543,28 @@ export class QuadUiCanvasRenderer {
     const baseTop = h * 0.14;
     const baseBot = h * 0.46;
 
+    // 3D contact shadow beneath crown band
+    ctx.beginPath();
+    ctx.ellipse(0, baseBot + 2.5, w * 0.44, h * 0.12, 0, 0, Math.PI * 2);
+    ctx.fillStyle = 'rgba(0, 0, 0, 0.36)';
+    ctx.fill();
+
+    // Recessed concave dark-gold interior rim behind spikes (creates thick hollow vessel depth)
+    ctx.beginPath();
+    ctx.ellipse(0, midY * 0.55 + baseTop * 0.45, w * 0.37, h * 0.24, 0, Math.PI, Math.PI * 2);
+    ctx.lineTo(w * 0.37, baseTop);
+    ctx.lineTo(-w * 0.37, baseTop);
+    ctx.closePath();
+    const innerGrad = ctx.createLinearGradient(0, topY * 0.5, 0, baseTop);
+    innerGrad.addColorStop(0, '#4E2402');
+    innerGrad.addColorStop(1, '#854608');
+    ctx.fillStyle = innerGrad;
+    ctx.fill();
+    ctx.strokeStyle = '#3B1900';
+    ctx.lineWidth = 1.4;
+    ctx.stroke();
+
+    // Front 3D sculpted prongs with cylindrical horizontal+vertical specular gold sheen
     ctx.beginPath();
     ctx.moveTo(-w * 0.42, baseTop);
     ctx.lineTo(-w * 0.48, topY + h * 0.18);
@@ -1546,52 +1575,115 @@ export class QuadUiCanvasRenderer {
     ctx.lineTo(w * 0.42, baseTop);
     ctx.closePath();
 
-    const goldGrad = ctx.createLinearGradient(0, topY, 0, baseTop);
-    goldGrad.addColorStop(0, '#FFF1A8');
-    goldGrad.addColorStop(0.55, '#FFD23F');
-    goldGrad.addColorStop(1, '#E08B08');
+    const goldGrad = ctx.createLinearGradient(-w * 0.46, topY, w * 0.46, baseTop);
+    goldGrad.addColorStop(0, '#D47F04');
+    goldGrad.addColorStop(0.28, '#FFE770');
+    goldGrad.addColorStop(0.5, '#FFF8BA');
+    goldGrad.addColorStop(0.75, '#FFC125');
+    goldGrad.addColorStop(1, '#9E5302');
     ctx.fillStyle = goldGrad;
     ctx.fill();
-    ctx.strokeStyle = '#5E2B00';
+    ctx.strokeStyle = '#4A2000';
     ctx.lineWidth = 2.2;
     ctx.lineJoin = 'round';
     ctx.stroke();
 
-    const bandColorTop = teamBand === 'red' ? '#FF5E78' : teamBand === 'blue' ? '#38BDF8' : '#FACC15';
-    const bandColorBot = teamBand === 'red' ? '#BE123C' : teamBand === 'blue' ? '#1D4ED8' : '#C27803';
-    roundedRectPath(ctx, -w * 0.44, baseTop, w * 0.88, baseBot - baseTop, 3.5);
-    const bandGrad = ctx.createLinearGradient(0, baseTop, 0, baseBot);
-    bandGrad.addColorStop(0, bandColorTop);
-    bandGrad.addColorStop(1, bandColorBot);
+    // Inner bright metallic specular highlight along center prong
+    ctx.beginPath();
+    ctx.moveTo(-w * 0.11, midY * 0.45);
+    ctx.lineTo(0, topY + 2.5);
+    ctx.lineTo(w * 0.11, midY * 0.45);
+    ctx.lineTo(0, baseTop - 1.5);
+    ctx.closePath();
+    ctx.fillStyle = 'rgba(255, 255, 230, 0.42)';
+    ctx.fill();
+
+    // Curved 3D extruded team collar base band
+    const bandColorLeft = teamBand === 'red' ? '#9F1239' : teamBand === 'blue' ? '#1E3A8A' : '#A16207';
+    const bandColorMid = teamBand === 'red' ? '#FF5E78' : teamBand === 'blue' ? '#60A5FA' : '#FDE047';
+    const bandColorRight = teamBand === 'red' ? '#881337' : teamBand === 'blue' ? '#172554' : '#854D0E';
+    roundedRectPath(ctx, -w * 0.44, baseTop, w * 0.88, baseBot - baseTop, 4);
+    const bandGrad = ctx.createLinearGradient(-w * 0.44, 0, w * 0.44, 0);
+    bandGrad.addColorStop(0, bandColorLeft);
+    bandGrad.addColorStop(0.45, bandColorMid);
+    bandGrad.addColorStop(1, bandColorRight);
     ctx.fillStyle = bandGrad;
     ctx.fill();
-    ctx.strokeStyle = teamBand === 'red' ? '#5E0B1A' : teamBand === 'blue' ? '#082F49' : '#5E2B00';
+    ctx.strokeStyle = teamBand === 'red' ? '#4C0519' : teamBand === 'blue' ? '#082F49' : '#4A2000';
     ctx.lineWidth = 2;
     ctx.stroke();
 
-    ctx.beginPath();
-    ctx.moveTo(0, baseTop + 2);
-    ctx.lineTo(4.5, (baseTop + baseBot) * 0.5);
-    ctx.lineTo(0, baseBot - 2);
-    ctx.lineTo(-4.5, (baseTop + baseBot) * 0.5);
-    ctx.closePath();
-    ctx.fillStyle = teamBand === 'red' ? '#FFC2CE' : '#FFE866';
+    // Rim gleam & bezel diamond jewel with facet sparkle
+    roundedRectPath(ctx, -w * 0.39, baseTop + 1.5, w * 0.78, Math.max(2, (baseBot - baseTop) * 0.28), 2);
+    ctx.fillStyle = 'rgba(255, 255, 255, 0.34)';
     ctx.fill();
 
+    ctx.beginPath();
+    ctx.moveTo(0, baseTop + 2);
+    ctx.lineTo(5, (baseTop + baseBot) * 0.5);
+    ctx.lineTo(0, baseBot - 2);
+    ctx.lineTo(-5, (baseTop + baseBot) * 0.5);
+    ctx.closePath();
+    ctx.fillStyle = teamBand === 'red' ? '#FDA4AF' : '#FEF08A';
+    ctx.fill();
+    ctx.strokeStyle = '#5E2B00';
+    ctx.lineWidth = 1.1;
+    ctx.stroke();
+
+    ctx.beginPath();
+    ctx.arc(-1.1, (baseTop + baseBot) * 0.5 - 1.1, 1.35, 0, Math.PI * 2);
+    ctx.fillStyle = '#FFFFFF';
+    ctx.fill();
+
+    // Sculpted shaded 3D golden orb tips
     for (const [tx, ty] of [
       [-w * 0.48, topY + h * 0.18],
       [0, topY],
       [w * 0.48, topY + h * 0.18]
     ]) {
+      const orbR = 3.4;
+      const orbG = ctx.createRadialGradient(tx - 1.1, ty - 1.1, 0.4, tx, ty, orbR);
+      orbG.addColorStop(0, '#FFFFFF');
+      orbG.addColorStop(0.55, '#FFE875');
+      orbG.addColorStop(1, '#B86902');
       ctx.beginPath();
-      ctx.arc(tx, ty, 3, 0, Math.PI * 2);
-      ctx.fillStyle = '#FFF5C2';
+      ctx.arc(tx, ty, orbR, 0, Math.PI * 2);
+      ctx.fillStyle = orbG;
       ctx.fill();
-      ctx.strokeStyle = '#5E2B00';
-      ctx.lineWidth = 1.4;
+      ctx.strokeStyle = '#4A2000';
+      ctx.lineWidth = 1.3;
       ctx.stroke();
     }
 
+    ctx.restore();
+  }
+
+  private drawVictoryConfetti(timeSec: number): void {
+    const ctx = this.ctx;
+    const dw = this.bundle.designWidth;
+    const dh = this.bundle.designHeight;
+    const colors = ['#FFD23F', '#38BDF8', '#FF5E78', '#34D399', '#A855F7', '#FDE047'];
+    ctx.save();
+    for (let i = 0; i < 28; i++) {
+      const seed = i * 1.6180339;
+      const spd = 48 + (i % 5) * 14;
+      const swayFreq = 1.8 + (i % 4) * 0.55;
+      const xBase = ((seed * 317.3) % (dw - 32)) + 16;
+      const y = ((seed * 193.7 + timeSec * spd) % (dh + 40)) - 20;
+      const x = xBase + Math.sin(timeSec * swayFreq + seed) * 18;
+      const rot = timeSec * (2.2 + (i % 3)) + seed;
+      const flip = Math.cos(timeSec * (3.1 + (i % 4)) + seed);
+      const pw = 6 + (i % 3) * 2.5;
+      const ph = 3.5 + (i % 2) * 2;
+      ctx.save();
+      ctx.translate(x, y);
+      ctx.rotate(rot);
+      ctx.scale(1, Math.max(0.28, Math.abs(flip)));
+      ctx.globalAlpha = 0.88;
+      ctx.fillStyle = colors[i % colors.length];
+      ctx.fillRect(-pw * 0.5, -ph * 0.5, pw, ph);
+      ctx.restore();
+    }
     ctx.restore();
   }
 
@@ -1738,34 +1830,83 @@ export class QuadUiCanvasRenderer {
   private drawVelvetCushion(r: QuadRect, resolved: Record<string, string | number | boolean>): void {
     const ctx = this.ctx;
     const isRed = strProp(resolved, 'team', 'blue') === 'red';
-    const top = isRed ? '#DC2658' : '#2570D8';
-    const bot = isRed ? '#7F0E2E' : '#10347A';
-    const rim = isRed ? '#FF87A8' : '#7BC5FF';
-    const shadow = isRed ? '#4A0419' : '#081D4D';
+    const hi = isRed ? '#FB4D7A' : '#4C98FA';
+    const mid = isRed ? '#CE1B4B' : '#1E5EC2';
+    const bot = isRed ? '#740928' : '#0E2D6D';
+    const rim = isRed ? '#FF9EB8' : '#8AD0FF';
+    const shadow = isRed ? '#420316' : '#07183F';
+
+    const cx = r.x + r.w * 0.5;
+    const cy = r.y + r.h * 0.52;
+    const traceBulbousPillow = (dy: number): void => {
+      const top = r.y + dy;
+      const btm = r.y + r.h + dy;
+      const left = r.x;
+      const right = r.x + r.w;
+      const cr = 10;
+      ctx.beginPath();
+      ctx.moveTo(left + cr, top + 2);
+      ctx.quadraticCurveTo(cx, top - 4.5, right - cr, top + 2);
+      ctx.quadraticCurveTo(right + 3.5, cy + dy, right - cr, btm - 2);
+      ctx.quadraticCurveTo(cx, btm + 4, left + cr, btm - 2);
+      ctx.quadraticCurveTo(left - 3.5, cy + dy, left + cr, top + 2);
+      ctx.closePath();
+    };
 
     ctx.save();
-    roundedRectPath(ctx, r.x, r.y + 4, r.w, Math.max(8, r.h - 2), 11);
+    // Deep extruded 3D velvet pillow under-wall
+    traceBulbousPillow(4.5);
     ctx.fillStyle = shadow;
     ctx.fill();
-
-    roundedRectPath(ctx, r.x, r.y + 2, r.w, Math.max(8, r.h - 4), 11);
-    const grad = ctx.createLinearGradient(0, r.y + 2, 0, r.y + r.h);
-    grad.addColorStop(0, top);
-    grad.addColorStop(1, bot);
-    ctx.fillStyle = grad;
-    ctx.fill();
-    ctx.strokeStyle = rim;
+    ctx.strokeStyle = '#050B18';
     ctx.lineWidth = 1.8;
     ctx.stroke();
 
-    roundedRectPath(ctx, r.x + 5, r.y + 8, Math.max(0, r.w - 10), Math.max(4, r.h - 12), 8);
-    ctx.strokeStyle = isRed ? 'rgba(255, 220, 232, 0.35)' : 'rgba(218, 244, 255, 0.35)';
-    ctx.lineWidth = 1;
+    // Main puffed pillow dome body with radial plush velvet sheen
+    traceBulbousPillow(0);
+    const velGrad = ctx.createRadialGradient(cx, r.y + r.h * 0.34, 4, cx, cy, r.w * 0.62);
+    velGrad.addColorStop(0, hi);
+    velGrad.addColorStop(0.55, mid);
+    velGrad.addColorStop(1, bot);
+    ctx.fillStyle = velGrad;
+    ctx.fill();
+    ctx.strokeStyle = rim;
+    ctx.lineWidth = 1.7;
     ctx.stroke();
 
+    // Inner quilted stitch border + X tufting creases converging on center dimple
+    ctx.save();
+    traceBulbousPillow(0);
+    ctx.clip();
+
+    ctx.strokeStyle = isRed ? 'rgba(255, 224, 234, 0.34)' : 'rgba(218, 244, 255, 0.34)';
+    ctx.lineWidth = 1.05;
+    ctx.setLineDash([3, 2.5]);
     ctx.beginPath();
-    ctx.ellipse(r.x + r.w * 0.5, r.y + r.h * 0.55, 5.5, 2.8, 0, 0, Math.PI * 2);
-    ctx.fillStyle = 'rgba(0, 0, 0, 0.34)';
+    ctx.moveTo(r.x + 12, r.y + 8);
+    ctx.lineTo(cx, cy + 2);
+    ctx.lineTo(r.x + r.w - 12, r.y + 8);
+    ctx.moveTo(r.x + 14, r.y + r.h - 7);
+    ctx.lineTo(cx, cy + 2);
+    ctx.lineTo(r.x + r.w - 14, r.y + r.h - 7);
+    ctx.stroke();
+    ctx.setLineDash([]);
+
+    // Top-crown silk highlight crescent
+    ctx.beginPath();
+    ctx.ellipse(cx, r.y + r.h * 0.25, r.w * 0.34, r.h * 0.16, 0, 0, Math.PI * 2);
+    ctx.fillStyle = 'rgba(255, 255, 255, 0.2)';
+    ctx.fill();
+    ctx.restore();
+
+    // Plucked center button-tuft dimple + velvet button shadow
+    ctx.beginPath();
+    ctx.ellipse(cx, cy + 2, 7.2, 3.6, 0, 0, Math.PI * 2);
+    ctx.fillStyle = 'rgba(0, 0, 0, 0.42)';
+    ctx.fill();
+    ctx.beginPath();
+    ctx.ellipse(cx, cy + 1.5, 4.2, 2.0, 0, 0, Math.PI * 2);
+    ctx.fillStyle = isRed ? '#FB7185' : '#60A5FA';
     ctx.fill();
     ctx.restore();
   }
@@ -1880,9 +2021,11 @@ export class QuadUiCanvasRenderer {
   private drawArenaPedestal(
     r: QuadRect,
     resolved: Record<string, string | number | boolean>,
-    timeSec: number
+    timeSec: number,
+    state: QuadUiState
   ): void {
     const ctx = this.ctx;
+    const hide2dArenaBox = Boolean(state.flags?.lobby3dActive);
     const artKey = strProp(resolved, 'artKey', 'arena_campus');
     const ribbonText = strProp(resolved, 'ribbonText', '一阶竞技场');
     const titleText = strProp(resolved, 'titleText', '摩登都市校园');
@@ -1890,132 +2033,148 @@ export class QuadUiCanvasRenderer {
     const haloHex = strProp(resolved, 'haloHex', '#52B4FF');
     const ribbonStyle = strProp(resolved, 'ribbonStyle', 'bottom_classic');
 
-    const img = this.getArtImage(artKey);
+    const img = hide2dArenaBox ? null : this.getArtImage(artKey);
     const subReserve = subText ? 20 : 4;
     const islandH = Math.max(88, r.h - 30 - subReserve);
     const cx = r.x + r.w * 0.5;
-    const hoverDy = Math.sin(timeSec * 1.8) * 2.2;
+    const hoverDy = Math.sin(timeSec * 1.8) * (hide2dArenaBox ? 0 : 2.2);
 
     ctx.save();
 
-    // Sunlit atmospheric halo behind suspended island
-    const halo = ctx.createRadialGradient(
-      cx,
-      r.y + islandH * 0.45,
-      r.w * 0.14,
-      cx,
-      r.y + islandH * 0.48,
-      r.w * 0.66
-    );
-    halo.addColorStop(0, hexToRgba(haloHex, 0.56));
-    halo.addColorStop(0.55, hexToRgba(haloHex, 0.2));
-    halo.addColorStop(1, 'rgba(0,0,0,0)');
-    ctx.fillStyle = halo;
-    ctx.fillRect(r.x - 28, r.y - 20, r.w + 56, islandH + 56);
-
-    // Floating cast shadow beneath plinth
-    ctx.beginPath();
-    ctx.ellipse(cx, r.y + islandH + 22, r.w * 0.44, 11, 0, 0, Math.PI * 2);
-    ctx.fillStyle = 'rgba(5, 14, 36, 0.52)';
-    ctx.fill();
-
-    // Sculpted stone & gold-inlaid beveled base plinth (supports arena edge without enclosing central art!)
-    const plinthTopY = r.y + islandH - 14 + hoverDy;
-    const plinthBotY = r.y + islandH + 12 + hoverDy;
-    const plinthTopW = r.w * 0.84;
-    const plinthBotW = r.w * 0.92;
-
-    ctx.beginPath();
-    ctx.moveTo(cx - plinthTopW * 0.5, plinthTopY);
-    ctx.lineTo(cx + plinthTopW * 0.5, plinthTopY);
-    ctx.lineTo(cx + plinthBotW * 0.5, plinthBotY);
-    ctx.lineTo(cx + plinthBotW * 0.44, plinthBotY + 9);
-    ctx.lineTo(cx - plinthBotW * 0.44, plinthBotY + 9);
-    ctx.lineTo(cx - plinthBotW * 0.5, plinthBotY);
-    ctx.closePath();
-
-    const plinthGrad = ctx.createLinearGradient(0, plinthTopY, 0, plinthBotY + 9);
-    plinthGrad.addColorStop(0, '#5A79A6');
-    plinthGrad.addColorStop(0.45, '#344C73');
-    plinthGrad.addColorStop(1, '#1A2945');
-    ctx.fillStyle = plinthGrad;
-    ctx.fill();
-    ctx.strokeStyle = '#E6B94D';
-    ctx.lineWidth = 1.6;
-    ctx.stroke();
-
-    // Gold chiseled accent trim along plinth shelf
-    ctx.beginPath();
-    ctx.moveTo(cx - plinthBotW * 0.46, plinthBotY);
-    ctx.lineTo(cx + plinthBotW * 0.46, plinthBotY);
-    ctx.strokeStyle = 'rgba(255, 232, 130, 0.72)';
-    ctx.lineWidth = 1.5;
-    ctx.stroke();
-
-    // Chamfered octo-bevel floating island art (zero heavy black box!)
-    const cut = 22;
-    const ix = r.x + 8;
-    const iw = Math.max(40, r.w - 16);
-    const iy = r.y + hoverDy;
-    const ih = islandH;
-
-    const traceOctagonIsland = (pad = 0): void => {
-      const px = ix - pad;
-      const py = iy - pad;
-      const pw = iw + pad * 2;
-      const ph = ih + pad * 2;
-      const c = cut + pad * 0.4;
+    if (hide2dArenaBox) {
+      // Live 3D WebGL arena is visible right behind: draw ONLY a soft floor spotlight & slim curved gold rim under the 3D island!
+      const shelfY = r.y + islandH + 4;
+      const spot = ctx.createRadialGradient(cx, shelfY, 18, cx, shelfY, r.w * 0.56);
+      spot.addColorStop(0, hexToRgba(haloHex, 0.28));
+      spot.addColorStop(0.65, hexToRgba(haloHex, 0.08));
+      spot.addColorStop(1, 'rgba(0,0,0,0)');
+      ctx.fillStyle = spot;
       ctx.beginPath();
-      ctx.moveTo(px + c, py);
-      ctx.lineTo(px + pw - c, py);
-      ctx.lineTo(px + pw, py + c * 0.72);
-      ctx.lineTo(px + pw, py + ph - c * 0.65);
-      ctx.lineTo(px + pw - c * 0.85, py + ph);
-      ctx.lineTo(px + c * 0.85, py + ph);
-      ctx.lineTo(px, py + ph - c * 0.65);
-      ctx.lineTo(px, py + c * 0.72);
-      ctx.closePath();
-    };
+      ctx.ellipse(cx, shelfY, r.w * 0.54, 24, 0, 0, Math.PI * 2);
+      ctx.fill();
 
-    ctx.save();
-    traceOctagonIsland(0);
-    ctx.clip();
-
-    if (img) {
-      const nw = img.naturalWidth;
-      const nh = img.naturalHeight;
-      const scale = Math.max(iw / nw, ih / nh);
-      const dw = nw * scale;
-      const dh = nh * scale;
-      ctx.drawImage(img, ix + (iw - dw) * 0.5, iy + (ih - dh) * 0.38, dw, dh);
+      ctx.beginPath();
+      ctx.ellipse(cx, shelfY + 6, r.w * 0.38, 7, 0, 0.12, Math.PI - 0.12);
+      ctx.strokeStyle = 'rgba(255, 226, 128, 0.65)';
+      ctx.lineWidth = 2.0;
+      ctx.stroke();
     } else {
-      const fGrad = ctx.createLinearGradient(0, iy, 0, iy + ih);
-      fGrad.addColorStop(0, '#3D8AF0');
-      fGrad.addColorStop(1, '#184488');
-      ctx.fillStyle = fGrad;
-      ctx.fillRect(ix, iy, iw, ih);
+      // 2D fallback (used only if WebGL context is unavailable or failed)
+      const halo = ctx.createRadialGradient(
+        cx,
+        r.y + islandH * 0.45,
+        r.w * 0.14,
+        cx,
+        r.y + islandH * 0.48,
+        r.w * 0.66
+      );
+      halo.addColorStop(0, hexToRgba(haloHex, 0.56));
+      halo.addColorStop(0.55, hexToRgba(haloHex, 0.2));
+      halo.addColorStop(1, 'rgba(0,0,0,0)');
+      ctx.fillStyle = halo;
+      ctx.fillRect(r.x - 28, r.y - 20, r.w + 56, islandH + 56);
+
+      ctx.beginPath();
+      ctx.ellipse(cx, r.y + islandH + 22, r.w * 0.44, 11, 0, 0, Math.PI * 2);
+      ctx.fillStyle = 'rgba(5, 14, 36, 0.52)';
+      ctx.fill();
+
+      const plinthTopY = r.y + islandH - 14 + hoverDy;
+      const plinthBotY = r.y + islandH + 12 + hoverDy;
+      const plinthTopW = r.w * 0.84;
+      const plinthBotW = r.w * 0.92;
+
+      ctx.beginPath();
+      ctx.moveTo(cx - plinthTopW * 0.5, plinthTopY);
+      ctx.lineTo(cx + plinthTopW * 0.5, plinthTopY);
+      ctx.lineTo(cx + plinthBotW * 0.5, plinthBotY);
+      ctx.lineTo(cx + plinthBotW * 0.44, plinthBotY + 9);
+      ctx.lineTo(cx - plinthBotW * 0.44, plinthBotY + 9);
+      ctx.lineTo(cx - plinthBotW * 0.5, plinthBotY);
+      ctx.closePath();
+
+      const plinthGrad = ctx.createLinearGradient(0, plinthTopY, 0, plinthBotY + 9);
+      plinthGrad.addColorStop(0, '#5A79A6');
+      plinthGrad.addColorStop(0.45, '#344C73');
+      plinthGrad.addColorStop(1, '#1A2945');
+      ctx.fillStyle = plinthGrad;
+      ctx.fill();
+      ctx.strokeStyle = '#E6B94D';
+      ctx.lineWidth = 1.6;
+      ctx.stroke();
+
+      ctx.beginPath();
+      ctx.moveTo(cx - plinthBotW * 0.46, plinthBotY);
+      ctx.lineTo(cx + plinthBotW * 0.46, plinthBotY);
+      ctx.strokeStyle = 'rgba(255, 232, 130, 0.72)';
+      ctx.lineWidth = 1.5;
+      ctx.stroke();
+
+      const cut = 22;
+      const ix = r.x + 8;
+      const iw = Math.max(40, r.w - 16);
+      const iy = r.y + hoverDy;
+      const ih = islandH;
+
+      const traceOctagonIsland = (pad = 0): void => {
+        const px = ix - pad;
+        const py = iy - pad;
+        const pw = iw + pad * 2;
+        const ph = ih + pad * 2;
+        const c = cut + pad * 0.4;
+        ctx.beginPath();
+        ctx.moveTo(px + c, py);
+        ctx.lineTo(px + pw - c, py);
+        ctx.lineTo(px + pw, py + c * 0.72);
+        ctx.lineTo(px + pw, py + ph - c * 0.65);
+        ctx.lineTo(px + pw - c * 0.85, py + ph);
+        ctx.lineTo(px + c * 0.85, py + ph);
+        ctx.lineTo(px, py + ph - c * 0.65);
+        ctx.lineTo(px, py + c * 0.72);
+        ctx.closePath();
+      };
+
+      ctx.save();
+      traceOctagonIsland(0);
+      ctx.clip();
+
+      if (img) {
+        const nw = img.naturalWidth;
+        const nh = img.naturalHeight;
+        const scale = Math.max(iw / nw, ih / nh);
+        const dw = nw * scale;
+        const dh = nh * scale;
+        ctx.drawImage(img, ix + (iw - dw) * 0.5, iy + (ih - dh) * 0.38, dw, dh);
+      } else {
+        const fGrad = ctx.createLinearGradient(0, iy, 0, iy + ih);
+        fGrad.addColorStop(0, '#3D8AF0');
+        fGrad.addColorStop(1, '#184488');
+        ctx.fillStyle = fGrad;
+        ctx.fillRect(ix, iy, iw, ih);
+      }
+
+      const shineAlpha = 0.18 + 0.06 * Math.sin(timeSec * 2.1);
+      const topLight = ctx.createLinearGradient(0, iy, 0, iy + 28);
+      topLight.addColorStop(0, `rgba(210, 240, 255, ${shineAlpha})`);
+      topLight.addColorStop(1, 'rgba(210, 240, 255, 0)');
+      ctx.fillStyle = topLight;
+      ctx.fillRect(ix, iy, iw, 28);
+
+      const baseMerge = ctx.createLinearGradient(0, iy + ih * 0.72, 0, iy + ih);
+      baseMerge.addColorStop(0, 'rgba(20, 38, 72, 0)');
+      baseMerge.addColorStop(1, 'rgba(18, 34, 66, 0.55)');
+      ctx.fillStyle = baseMerge;
+      ctx.fillRect(ix, iy + ih * 0.72, iw, ih * 0.28);
+      ctx.restore();
+
+      traceOctagonIsland(0);
+      ctx.strokeStyle = 'rgba(255, 232, 138, 0.85)';
+      ctx.lineWidth = 1.8;
+      ctx.stroke();
     }
 
-    // Subtle sunlit top highlight & gentle bottom edge blend into stone plinth
-    const shineAlpha = 0.18 + 0.06 * Math.sin(timeSec * 2.1);
-    const topLight = ctx.createLinearGradient(0, iy, 0, iy + 28);
-    topLight.addColorStop(0, `rgba(210, 240, 255, ${shineAlpha})`);
-    topLight.addColorStop(1, 'rgba(210, 240, 255, 0)');
-    ctx.fillStyle = topLight;
-    ctx.fillRect(ix, iy, iw, 28);
-
-    const baseMerge = ctx.createLinearGradient(0, iy + ih * 0.72, 0, iy + ih);
-    baseMerge.addColorStop(0, 'rgba(20, 38, 72, 0)');
-    baseMerge.addColorStop(1, 'rgba(18, 34, 66, 0.55)');
-    ctx.fillStyle = baseMerge;
-    ctx.fillRect(ix, iy + ih * 0.72, iw, ih * 0.28);
-    ctx.restore();
-
-    // Fine luminous golden hairline chamfer rim (no bulky black frame!)
-    traceOctagonIsland(0);
-    ctx.strokeStyle = 'rgba(255, 232, 138, 0.85)';
-    ctx.lineWidth = 1.8;
-    ctx.stroke();
+    const iy = r.y + hoverDy;
+    const ih = islandH;
 
     // Ribbon plaque anchored at bottom pedestal (`bottom_classic`) or top (`top_floating`)
     const ribW = Math.min(r.w - 14, 272);
@@ -2340,8 +2499,11 @@ export class QuadUiCanvasRenderer {
       ctx.stroke();
     }
 
-    roundedRectPath(ctx, rx, ry + 3, rw, rh, radius);
-    ctx.fillStyle = '#091224';
+    roundedRectPath(ctx, rx, ry + 4.5, rw, rh, radius);
+    ctx.fillStyle = '#070F1F';
+    ctx.fill();
+    roundedRectPath(ctx, rx, ry + 2.5, rw, rh, radius);
+    ctx.fillStyle = disabled ? '#1E293B' : rarityHex;
     ctx.fill();
 
     roundedRectPath(ctx, rx, ry, rw, rh, radius);
@@ -2454,11 +2616,24 @@ export class QuadUiCanvasRenderer {
       ctx.fillRect(rx, ry, rw, rh);
     }
 
+    // Subtle inset card well shadow + diagonal top-left specular glass sheen
+    const sheenGrad = ctx.createLinearGradient(rx, ry, rx + rw * 0.65, ry + artH * 0.65);
+    sheenGrad.addColorStop(0, 'rgba(255, 255, 255, 0.24)');
+    sheenGrad.addColorStop(0.45, 'rgba(255, 255, 255, 0.04)');
+    sheenGrad.addColorStop(1, 'rgba(0, 0, 0, 0)');
+    ctx.fillStyle = sheenGrad;
+    ctx.fillRect(rx, ry, rw, artH);
+
     ctx.restore();
+
+    roundedRectPath(ctx, rx + 1.2, ry + 1.2, rw - 2.4, rh - 2.4, Math.max(4, radius - 1));
+    ctx.strokeStyle = 'rgba(4, 9, 20, 0.55)';
+    ctx.lineWidth = 1.5;
+    ctx.stroke();
 
     roundedRectPath(ctx, rx, ry, rw, rh, radius);
     ctx.strokeStyle = selected ? '#FFE24D' : rarityHex;
-    ctx.lineWidth = selected ? 2.8 : 2.3;
+    ctx.lineWidth = selected ? 2.9 : 2.5;
     ctx.stroke();
 
     if (hotkey) {

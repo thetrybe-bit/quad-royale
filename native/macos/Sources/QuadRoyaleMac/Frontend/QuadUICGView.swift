@@ -1390,63 +1390,183 @@ final class QuadUICGView: NSView, NSTextFieldDelegate {
         if starburst && earned {
             let cx = drawR.midX
             let cy = drawR.midY
-            let rayCount = 10
-            let rot = CGFloat(animTime * 0.7)
-            ctx.setFillColor(NSColor(hex: 0xFEF08A, alpha: 0.42).cgColor)
+            let rayCount = 12
+            let rot = CGFloat(animTime * 0.65)
+            drawRadialGlow(
+                ctx: ctx,
+                center: CGPoint(x: cx, y: cy),
+                radius: max(drawR.width, drawR.height) * 0.88,
+                innerColor: NSColor(hex: 0xFEF08A, alpha: 0.48),
+                outerColor: NSColor(hex: 0xF59E0B, alpha: 0.0)
+            )
+            ctx.setFillColor(NSColor(hex: 0xFEF08A, alpha: 0.38).cgColor)
             for i in 0..<rayCount {
                 let a = rot + CGFloat(i) * (.pi * 2 / CGFloat(rayCount))
                 let ray = CGMutablePath()
                 ray.move(to: CGPoint(x: cx, y: cy))
-                ray.addLine(to: CGPoint(x: cx + cos(a - 0.14) * drawR.width * 0.82, y: cy + sin(a - 0.14) * drawR.height * 0.82))
-                ray.addLine(to: CGPoint(x: cx + cos(a + 0.14) * drawR.width * 0.82, y: cy + sin(a + 0.14) * drawR.height * 0.82))
+                ray.addLine(to: CGPoint(x: cx + cos(a - 0.13) * drawR.width * 0.90, y: cy + sin(a - 0.13) * drawR.height * 0.90))
+                ray.addLine(to: CGPoint(x: cx + cos(a + 0.13) * drawR.width * 0.90, y: cy + sin(a + 0.13) * drawR.height * 0.90))
                 ray.closeSubpath()
                 ctx.addPath(ray)
                 ctx.fillPath()
             }
         }
 
-        let path = CGMutablePath()
-        let x0 = drawR.minX + drawR.width * 0.08
-        let x1 = drawR.maxX - drawR.width * 0.08
-        let yBase = drawR.maxY - drawR.height * 0.14
-        let yBandTop = yBase - drawR.height * 0.20
-        let yValley = drawR.minY + drawR.height * 0.44
-        let ySideTip = drawR.minY + drawR.height * 0.20
-        let yMidTip = drawR.minY + drawR.height * 0.10
+        let w = drawR.width
+        let h = drawR.height
+        let x0 = drawR.minX + w * 0.08
+        let x1 = drawR.maxX - w * 0.08
+        let baseLeftX = x0 + w * 0.07
+        let baseRightX = x1 - w * 0.07
+        let yBase = drawR.maxY - h * 0.12
+        let yBandTop = yBase - h * 0.21
+        let yValley = drawR.minY + h * 0.45
+        let ySideTip = drawR.minY + h * 0.22
+        let yMidTip = drawR.minY + h * 0.10
 
-        path.move(to: CGPoint(x: x0 + drawR.width * 0.06, y: yBase))
-        path.addLine(to: CGPoint(x: x0, y: ySideTip))
-        path.addLine(to: CGPoint(x: drawR.minX + drawR.width * 0.34, y: yValley))
-        path.addLine(to: CGPoint(x: drawR.midX, y: yMidTip))
-        path.addLine(to: CGPoint(x: drawR.maxX - drawR.width * 0.34, y: yValley))
-        path.addLine(to: CGPoint(x: x1, y: ySideTip))
-        path.addLine(to: CGPoint(x: x1 - drawR.width * 0.06, y: yBase))
-        path.closeSubpath()
-
-        let topColor = earned ? NSColor(hex: 0xFEF08A) : NSColor(hex: 0x475569, alpha: 0.65)
-        let botColor = earned ? NSColor(hex: 0xD97706) : NSColor(hex: 0x1E293B, alpha: 0.65)
-        drawVerticalGradient(ctx: ctx, rect: drawR, topColor: topColor, botColor: botColor, clipPath: path)
-
-        let bandColor: NSColor
-        if !earned {
-            bandColor = NSColor(hex: 0x334155, alpha: 0.7)
-        } else if teamBand == "red" {
-            bandColor = NSColor(hex: 0xEF4444)
-        } else {
-            bandColor = NSColor(hex: 0x3B82F6)
-        }
-
+        // Drop shadow under 3D crown
         ctx.saveGState()
-        ctx.addPath(path)
-        ctx.clip()
-        ctx.setFillColor(bandColor.cgColor)
-        ctx.fill(CGRect(x: drawR.minX, y: yBandTop, width: drawR.width, height: yBase - yBandTop))
+        ctx.setShadow(offset: CGSize(width: 0, height: 3.0), blur: 4.5, color: NSColor(white: 0, alpha: 0.55).cgColor)
+
+        // 1. Inner dark concave cavity visible inside the cylindrical crown bowl behind the front prongs
+        let innerBack = CGMutablePath()
+        innerBack.move(to: CGPoint(x: drawR.minX + w * 0.14, y: ySideTip + h * 0.05))
+        innerBack.addQuadCurve(
+            to: CGPoint(x: drawR.maxX - w * 0.14, y: ySideTip + h * 0.05),
+            control: CGPoint(x: drawR.midX, y: yValley - h * 0.16)
+        )
+        innerBack.addLine(to: CGPoint(x: baseRightX - w * 0.02, y: yBandTop))
+        innerBack.addLine(to: CGPoint(x: baseLeftX + w * 0.02, y: yBandTop))
+        innerBack.closeSubpath()
+        let cavityTop = earned ? NSColor(hex: 0x78350F) : NSColor(hex: 0x1E293B, alpha: 0.72)
+        let cavityBot = earned ? NSColor(hex: 0x451A03) : NSColor(hex: 0x0F172A, alpha: 0.72)
+        drawVerticalGradient(ctx: ctx, rect: drawR, topColor: cavityTop, botColor: cavityBot, clipPath: innerBack)
         ctx.restoreGState()
 
-        ctx.addPath(path)
-        ctx.setStrokeColor(NSColor(hex: 0x0B1220).cgColor)
-        ctx.setLineWidth(earned ? 2.0 : 1.4)
+        // 2. Sculpted outer front golden crown silhouette with curved cylindrical base
+        let frontPath = CGMutablePath()
+        frontPath.move(to: CGPoint(x: baseLeftX, y: yBase))
+        frontPath.addQuadCurve(
+            to: CGPoint(x: x0, y: ySideTip),
+            control: CGPoint(x: x0 + w * 0.01, y: yBase - h * 0.30)
+        )
+        frontPath.addLine(to: CGPoint(x: drawR.minX + w * 0.33, y: yValley))
+        frontPath.addLine(to: CGPoint(x: drawR.midX, y: yMidTip))
+        frontPath.addLine(to: CGPoint(x: drawR.maxX - w * 0.33, y: yValley))
+        frontPath.addQuadCurve(
+            to: CGPoint(x: baseRightX, y: yBase),
+            control: CGPoint(x: x1 - w * 0.01, y: yBase - h * 0.30)
+        )
+        frontPath.addQuadCurve(
+            to: CGPoint(x: baseLeftX, y: yBase),
+            control: CGPoint(x: drawR.midX, y: yBase + h * 0.05)
+        )
+        frontPath.closeSubpath()
+
+        let topGold = earned ? NSColor(hex: 0xFEF9C3) : NSColor(hex: 0x64748B, alpha: 0.70)
+        let botGold = earned ? NSColor(hex: 0xD97706) : NSColor(hex: 0x1E293B, alpha: 0.70)
+        drawVerticalGradient(ctx: ctx, rect: drawR, topColor: topGold, botColor: botGold, clipPath: frontPath)
+
+        // Horizontal cylindrical metallic sheen across curved gold face
+        ctx.saveGState()
+        ctx.addPath(frontPath)
+        ctx.clip()
+        let space = CGColorSpaceCreateDeviceRGB()
+        let cylColors: [CGColor] = earned
+            ? [
+                NSColor(hex: 0x92400E, alpha: 0.50).cgColor,
+                NSColor(hex: 0xFEF9C3, alpha: 0.56).cgColor,
+                NSColor(hex: 0xFACC15, alpha: 0.14).cgColor,
+                NSColor(hex: 0x78350F, alpha: 0.55).cgColor
+            ]
+            : [
+                NSColor(hex: 0x0F172A, alpha: 0.35).cgColor,
+                NSColor(hex: 0x94A3B8, alpha: 0.25).cgColor,
+                NSColor(hex: 0x0F172A, alpha: 0.40).cgColor
+            ]
+        let cylLocs: [CGFloat] = earned ? [0.0, 0.30, 0.60, 1.0] : [0.0, 0.34, 1.0]
+        if let cylGrad = CGGradient(colorsSpace: space, colors: cylColors as CFArray, locations: cylLocs) {
+            ctx.drawLinearGradient(
+                cylGrad,
+                start: CGPoint(x: drawR.minX + w * 0.10, y: drawR.midY),
+                end: CGPoint(x: drawR.maxX - w * 0.10, y: drawR.midY),
+                options: [.drawsBeforeStartLocation, .drawsAfterEndLocation]
+            )
+        }
+
+        // 3. Curved cylindrical enamel team band + top/bottom gold rim molding
+        let bandTopC: NSColor
+        let bandBotC: NSColor
+        if !earned {
+            bandTopC = NSColor(hex: 0x475569, alpha: 0.72)
+            bandBotC = NSColor(hex: 0x1E293B, alpha: 0.72)
+        } else if teamBand == "red" {
+            bandTopC = NSColor(hex: 0xF87171)
+            bandBotC = NSColor(hex: 0x991B1B)
+        } else {
+            bandTopC = NSColor(hex: 0x60A5FA)
+            bandBotC = NSColor(hex: 0x1E3A8A)
+        }
+        let bandRect = CGRect(x: drawR.minX, y: yBandTop, width: w, height: yBase - yBandTop + h * 0.06)
+        drawVerticalGradient(ctx: ctx, rect: bandRect, topColor: bandTopC, botColor: bandBotC)
+
+        // Gold rim lines framing team band
+        ctx.setStrokeColor((earned ? NSColor(hex: 0xFDE047) : NSColor(hex: 0x64748B)).cgColor)
+        ctx.setLineWidth(1.5)
+        ctx.move(to: CGPoint(x: drawR.minX + w * 0.10, y: yBandTop))
+        ctx.addQuadCurve(to: CGPoint(x: drawR.maxX - w * 0.10, y: yBandTop), control: CGPoint(x: drawR.midX, y: yBandTop + h * 0.04))
         ctx.strokePath()
+        ctx.restoreGState()
+
+        // Outer crisp dark ink outline
+        ctx.addPath(frontPath)
+        ctx.setStrokeColor(NSColor(hex: 0x0B1220).cgColor)
+        ctx.setLineWidth(earned ? 2.1 : 1.5)
+        ctx.strokePath()
+
+        // 4. Sculpted golden ball finials capping the 3 crown prongs
+        let prongTips: [(CGPoint, CGFloat)] = [
+            (CGPoint(x: x0, y: ySideTip), max(2.4, w * 0.052)),
+            (CGPoint(x: drawR.midX, y: yMidTip), max(2.9, w * 0.062)),
+            (CGPoint(x: x1, y: ySideTip), max(2.4, w * 0.052))
+        ]
+        for (pt, pr) in prongTips {
+            let ballR = CGRect(x: pt.x - pr, y: pt.y - pr, width: pr * 2, height: pr * 2)
+            ctx.setFillColor((earned ? NSColor(hex: 0xFACC15) : NSColor(hex: 0x475569)).cgColor)
+            ctx.fillEllipse(in: ballR)
+            if earned {
+                ctx.setFillColor(NSColor(hex: 0xFEF9C3, alpha: 0.85).cgColor)
+                ctx.fillEllipse(in: CGRect(x: pt.x - pr * 0.55, y: pt.y - pr * 0.58, width: pr * 0.72, height: pr * 0.72))
+            }
+            ctx.setStrokeColor(NSColor(hex: 0x0B1220).cgColor)
+            ctx.setLineWidth(1.4)
+            ctx.strokeEllipse(in: ballR)
+        }
+
+        // 5. Bezel-set faceted center jewel on the front rim band
+        let gemCx = drawR.midX
+        let gemCy = (yBandTop + yBase) * 0.51
+        let gw = max(4.2, w * 0.105)
+        let gh = max(4.8, h * 0.13)
+        let bezelR = CGRect(x: gemCx - gw * 1.15, y: gemCy - gh * 1.15, width: gw * 2.3, height: gh * 2.3)
+        ctx.setFillColor((earned ? NSColor(hex: 0x92400E) : NSColor(hex: 0x1E293B)).cgColor)
+        ctx.fillEllipse(in: bezelR)
+        ctx.setStrokeColor((earned ? NSColor(hex: 0xFEF08A) : NSColor(hex: 0x475569)).cgColor)
+        ctx.setLineWidth(1.2)
+        ctx.strokeEllipse(in: bezelR)
+
+        let gemPath = CGMutablePath()
+        gemPath.move(to: CGPoint(x: gemCx, y: gemCy - gh))
+        gemPath.addLine(to: CGPoint(x: gemCx + gw, y: gemCy))
+        gemPath.addLine(to: CGPoint(x: gemCx, y: gemCy + gh))
+        gemPath.addLine(to: CGPoint(x: gemCx - gw, y: gemCy))
+        gemPath.closeSubpath()
+        let gemTop = earned ? (teamBand == "red" ? NSColor(hex: 0x38BDF8) : NSColor(hex: 0x34D399)) : NSColor(hex: 0x64748B)
+        let gemBot = earned ? (teamBand == "red" ? NSColor(hex: 0x0284C7) : NSColor(hex: 0x059669)) : NSColor(hex: 0x334155)
+        drawVerticalGradient(ctx: ctx, rect: bezelR, topColor: gemTop, botColor: gemBot, clipPath: gemPath)
+        ctx.setFillColor(NSColor(white: 1.0, alpha: earned ? 0.85 : 0.25).cgColor)
+        ctx.fillEllipse(in: CGRect(x: gemCx - gw * 0.35, y: gemCy - gh * 0.55, width: gw * 0.45, height: gh * 0.42))
+
         ctx.restoreGState()
     }
 
@@ -1528,32 +1648,116 @@ final class QuadUICGView: NSView, NSTextFieldDelegate {
 
     private func drawVelvetCushion(op: QuadDrawOp, rect: CGRect, ctx: CGContext) {
         let isRed = (op.props.str("team") == "red")
-        let topC = isRed ? NSColor(hex: 0xE11D48) : NSColor(hex: 0x2563EB)
+        let hiC = isRed ? NSColor(hex: 0xFB7185) : NSColor(hex: 0x60A5FA)
+        let midC = isRed ? NSColor(hex: 0xE11D48) : NSColor(hex: 0x2563EB)
         let botC = isRed ? NSColor(hex: 0x881337) : NSColor(hex: 0x1E3A8A)
-        let path = safeRoundedRectPath(rect: rect, radius: 12)
+        let lipTopC = isRed ? NSColor(hex: 0x6B0F2B) : NSColor(hex: 0x172554)
+        let lipBotC = isRed ? NSColor(hex: 0x3B0715) : NSColor(hex: 0x0A1229)
+
+        let bow = min(rect.width, rect.height) * 0.035
+        func makePuffedPath(for r: CGRect, radius: CGFloat) -> CGPath {
+            let p = CGMutablePath()
+            let rad = min(radius, min(r.width, r.height) * 0.45)
+            p.move(to: CGPoint(x: r.minX + rad, y: r.minY))
+            p.addQuadCurve(to: CGPoint(x: r.maxX - rad, y: r.minY), control: CGPoint(x: r.midX, y: r.minY - bow))
+            p.addQuadCurve(to: CGPoint(x: r.maxX, y: r.minY + rad), control: CGPoint(x: r.maxX, y: r.minY))
+            p.addQuadCurve(to: CGPoint(x: r.maxX, y: r.maxY - rad), control: CGPoint(x: r.maxX + bow, y: r.midY))
+            p.addQuadCurve(to: CGPoint(x: r.maxX - rad, y: r.maxY), control: CGPoint(x: r.maxX, y: r.maxY))
+            p.addQuadCurve(to: CGPoint(x: r.minX + rad, y: r.maxY), control: CGPoint(x: r.midX, y: r.maxY + bow))
+            p.addQuadCurve(to: CGPoint(x: r.minX, y: r.maxY - rad), control: CGPoint(x: r.minX, y: r.maxY))
+            p.addQuadCurve(to: CGPoint(x: r.minX, y: r.minY + rad), control: CGPoint(x: r.minX - bow, y: r.midY))
+            p.addQuadCurve(to: CGPoint(x: r.minX + rad, y: r.minY), control: CGPoint(x: r.minX, y: r.minY))
+            p.closeSubpath()
+            return p
+        }
+
+        let topRect = CGRect(x: rect.minX, y: rect.minY, width: rect.width, height: max(12, rect.height - 5.5))
+        let lipRect = topRect.offsetBy(dx: 0, dy: 5.5)
+        let topPath = makePuffedPath(for: topRect, radius: 14)
+        let lipPath = makePuffedPath(for: lipRect, radius: 14)
 
         ctx.saveGState()
-        drawVerticalGradient(ctx: ctx, rect: rect, topColor: topC, botColor: botC, clipPath: path)
-        ctx.addPath(path)
-        ctx.clip()
 
-        ctx.setStrokeColor(NSColor(white: 1.0, alpha: 0.14).cgColor)
-        ctx.setLineWidth(1.0)
-        let step: CGFloat = 14
-        var x = rect.minX - rect.height
-        while x < rect.maxX + rect.height {
-            ctx.move(to: CGPoint(x: x, y: rect.minY))
-            ctx.addLine(to: CGPoint(x: x + rect.height, y: rect.maxY))
-            ctx.move(to: CGPoint(x: x + rect.height, y: rect.minY))
-            ctx.addLine(to: CGPoint(x: x, y: rect.maxY))
-            x += step
-        }
-        ctx.strokePath()
-
-        ctx.addPath(safeRoundedRectPath(rect: rect.insetBy(dx: 1, dy: 1), radius: 11))
-        ctx.setStrokeColor(NSColor(hex: 0xFACC15, alpha: 0.85).cgColor)
+        // 1. Thick 3D bottom sidewall + drop shadow
+        ctx.saveGState()
+        ctx.setShadow(offset: CGSize(width: 0, height: 4.5), blur: 7.0, color: NSColor(white: 0, alpha: 0.62).cgColor)
+        drawVerticalGradient(ctx: ctx, rect: lipRect, topColor: lipTopC, botColor: lipBotC, clipPath: lipPath)
+        ctx.restoreGState()
+        ctx.addPath(lipPath)
+        ctx.setStrokeColor(NSColor(hex: 0x0B0F1A).cgColor)
         ctx.setLineWidth(1.8)
         ctx.strokePath()
+
+        // 2. Plush puffed velvet cushion face with dome highlight
+        drawVerticalGradient(ctx: ctx, rect: topRect, topColor: midC, botColor: botC, clipPath: topPath)
+        ctx.saveGState()
+        ctx.addPath(topPath)
+        ctx.clip()
+
+        drawRadialGlow(
+            ctx: ctx,
+            center: CGPoint(x: topRect.midX, y: topRect.minY + topRect.height * 0.34),
+            radius: max(topRect.width, topRect.height) * 0.56,
+            innerColor: hiC.withAlphaComponent(0.42),
+            outerColor: .clear
+        )
+
+        // Quilted diagonal stitch creases (dark crease + adjacent silk highlight)
+        let step: CGFloat = 18.0
+        var sx = topRect.minX - topRect.height
+        while sx < topRect.maxX + topRect.height {
+            ctx.setStrokeColor(NSColor(hex: 0x050814, alpha: 0.34).cgColor)
+            ctx.setLineWidth(1.8)
+            ctx.move(to: CGPoint(x: sx, y: topRect.minY - 6))
+            ctx.addLine(to: CGPoint(x: sx + topRect.height + 12, y: topRect.maxY + 6))
+            ctx.move(to: CGPoint(x: sx + topRect.height + 12, y: topRect.minY - 6))
+            ctx.addLine(to: CGPoint(x: sx, y: topRect.maxY + 6))
+            ctx.strokePath()
+
+            ctx.setStrokeColor(NSColor(white: 1.0, alpha: 0.16).cgColor)
+            ctx.setLineWidth(1.0)
+            ctx.move(to: CGPoint(x: sx + 1.4, y: topRect.minY - 6))
+            ctx.addLine(to: CGPoint(x: sx + topRect.height + 13.4, y: topRect.maxY + 6))
+            ctx.move(to: CGPoint(x: sx + topRect.height + 13.4, y: topRect.minY - 6))
+            ctx.addLine(to: CGPoint(x: sx + 1.4, y: topRect.maxY + 6))
+            ctx.strokePath()
+            sx += step
+        }
+
+        // Quilted satin button dimples anchored across cushion belly
+        let dimpleXs: [CGFloat] = [0.22, 0.50, 0.78]
+        let dimpleYs: [CGFloat] = topRect.height > 62 ? [0.34, 0.68] : [0.50]
+        for ny in dimpleYs {
+            for nx in dimpleXs {
+                let dx = topRect.minX + topRect.width * nx
+                let dy = topRect.minY + topRect.height * ny
+                drawRadialGlow(
+                    ctx: ctx,
+                    center: CGPoint(x: dx, y: dy),
+                    radius: 6.5,
+                    innerColor: NSColor(hex: 0x050814, alpha: 0.52),
+                    outerColor: .clear
+                )
+                let btnR = CGRect(x: dx - 2.3, y: dy - 2.3, width: 4.6, height: 4.6)
+                ctx.setFillColor(NSColor(hex: 0xFACC15, alpha: 0.82).cgColor)
+                ctx.fillEllipse(in: btnR)
+                ctx.setFillColor(NSColor(white: 1.0, alpha: 0.78).cgColor)
+                ctx.fillEllipse(in: CGRect(x: dx - 1.1, y: dy - 1.2, width: 1.8, height: 1.6))
+            }
+        }
+        ctx.restoreGState()
+
+        // 3. Twisted gold piping border & upper gleam
+        ctx.addPath(topPath)
+        ctx.setStrokeColor(NSColor(hex: 0x0B0F1A).cgColor)
+        ctx.setLineWidth(3.2)
+        ctx.strokePath()
+
+        ctx.addPath(topPath)
+        ctx.setStrokeColor(NSColor(hex: 0xFACC15, alpha: 0.94).cgColor)
+        ctx.setLineWidth(1.9)
+        ctx.strokePath()
+
         ctx.restoreGState()
     }
 
@@ -1643,8 +1847,84 @@ final class QuadUICGView: NSView, NSTextFieldDelegate {
         let ribbonText = p.str("ribbonText") ?? ""
         let titleText = p.str("titleText") ?? ""
         let subText = p.str("subText") ?? ""
+        let lobby3dActive = (uiState.flags["lobby3dActive"] ?? false)
 
         ctx.saveGState()
+
+        if lobby3dActive {
+            // Live 3D floating diorama renders behind this view in ArenaSceneView:
+            // Skip opaque 2D octagonal box & arena_campus bitmap, leaving center transparent.
+            let imgH = min(rect.height * 0.64, rect.width * 0.56)
+            let imgW = min(rect.width * 0.86, imgH * 1.50)
+            let islandR = CGRect(x: rect.midX - imgW * 0.5, y: rect.minY + 6, width: imgW, height: imgH)
+
+            // Soft pedestal floor spotlight ellipse under the floating 3D island
+            ctx.saveGState()
+            let spotCenterY = islandR.maxY - 6.0
+            ctx.translateBy(x: rect.midX, y: spotCenterY)
+            ctx.scaleBy(x: 1.0, y: 0.28)
+            drawRadialGlow(
+                ctx: ctx,
+                center: .zero,
+                radius: imgW * 0.56,
+                innerColor: haloColor.withAlphaComponent(0.38),
+                outerColor: .clear
+            )
+            drawRadialGlow(
+                ctx: ctx,
+                center: CGPoint(x: 0, y: 12.0),
+                radius: imgW * 0.42,
+                innerColor: NSColor(hex: 0x040B1A, alpha: 0.45),
+                outerColor: .clear
+            )
+            ctx.restoreGState()
+
+            // Beveled stone & gold base accent shelf
+            let plinthR = CGRect(x: islandR.minX - 6, y: islandR.maxY - 11, width: islandR.width + 12, height: 18)
+            let plinthPath = CGMutablePath()
+            plinthPath.move(to: CGPoint(x: plinthR.minX + 12, y: plinthR.minY))
+            plinthPath.addLine(to: CGPoint(x: plinthR.maxX - 12, y: plinthR.minY))
+            plinthPath.addLine(to: CGPoint(x: plinthR.maxX, y: plinthR.maxY - 5))
+            plinthPath.addLine(to: CGPoint(x: plinthR.maxX - 14, y: plinthR.maxY))
+            plinthPath.addLine(to: CGPoint(x: plinthR.minX + 14, y: plinthR.maxY))
+            plinthPath.addLine(to: CGPoint(x: plinthR.minX, y: plinthR.maxY - 5))
+            plinthPath.closeSubpath()
+            drawVerticalGradient(ctx: ctx, rect: plinthR, topColor: NSColor(hex: 0x475569, alpha: 0.88), botColor: NSColor(hex: 0x0F172A, alpha: 0.92), clipPath: plinthPath)
+            ctx.addPath(plinthPath)
+            ctx.setStrokeColor(NSColor(hex: 0xF59E0B, alpha: 0.90).cgColor)
+            ctx.setLineWidth(1.6)
+            ctx.strokePath()
+
+            // Classic gold-orange ribbon + title + subtitle
+            if !ribbonText.isEmpty {
+                let ribR = CGRect(x: rect.midX - 90, y: islandR.maxY - 4, width: 180, height: 25)
+                let ribP = safeRoundedRectPath(rect: ribR, radius: 9)
+                drawVerticalGradient(ctx: ctx, rect: ribR, topColor: NSColor(hex: 0xFFD42E), botColor: NSColor(hex: 0xF58C00), clipPath: ribP)
+                ctx.addPath(ribP)
+                ctx.setStrokeColor(NSColor(hex: 0x1C0F04).cgColor)
+                ctx.setLineWidth(1.8)
+                ctx.strokePath()
+                ctx.move(to: CGPoint(x: ribR.minX + 10, y: ribR.minY + 1.5))
+                ctx.addLine(to: CGPoint(x: ribR.maxX - 10, y: ribR.minY + 1.5))
+                ctx.setStrokeColor(NSColor(hex: 0xFEF9C3, alpha: 0.72).cgColor)
+                ctx.setLineWidth(1.0)
+                ctx.strokePath()
+                drawStyledText(ribbonText, in: ribR, fontSize: 12.2, bold: true, color: .white, shadowDy: 1.2, strokeW: 2.0, align: .center, shrinkToFit: true)
+            }
+
+            let titleY = islandR.maxY + 24
+            if !titleText.isEmpty {
+                let tr = CGRect(x: rect.minX + 8, y: titleY, width: rect.width - 16, height: 22)
+                drawStyledText(titleText, in: tr, fontSize: 17.5, bold: true, color: .white, shadowDy: 1.6, strokeW: 2.5, align: .center, shrinkToFit: true)
+            }
+            if !subText.isEmpty {
+                let sr = CGRect(x: rect.minX + 8, y: titleY + 21, width: rect.width - 16, height: 16)
+                drawStyledText(subText, in: sr, fontSize: 11.5, bold: false, color: NSColor(hex: 0xE2E8F0), shadowDy: 1.0, strokeW: 1.2, align: .center, shrinkToFit: true)
+            }
+            ctx.restoreGState()
+            return
+        }
+
         drawRadialGlow(
             ctx: ctx,
             center: CGPoint(x: rect.midX, y: rect.midY - 8),
@@ -1872,15 +2152,43 @@ final class QuadUICGView: NSView, NSTextFieldDelegate {
 
         let drawRect = rect.offsetBy(dx: -cycleSlide * 24.0, dy: -lift + dealFrac * 18.0)
         let radius: CGFloat = 9.0
+        let lipH: CGFloat = 4.5
 
         let rimHexStr = bundle.tokens.rarity[rarity] ?? bundle.tokens.rarity["common"] ?? "#CBD5E1"
         let rimColor: NSColor
+        let rimTopHighlight: NSColor
+        let rimBottomShade: NSColor
+        let lipFaceColor: NSColor
         if selected {
             rimColor = NSColor(hex: 0xFEF08A)
+            rimTopHighlight = NSColor(hex: 0xFEF9C3)
+            rimBottomShade = NSColor(hex: 0xD97706)
+            lipFaceColor = NSColor(hex: 0x92400E)
         } else if disabled {
             rimColor = NSColor(hex: 0x64748B)
+            rimTopHighlight = NSColor(hex: 0x94A3B8)
+            rimBottomShade = NSColor(hex: 0x334155)
+            lipFaceColor = NSColor(hex: 0x1E293B)
         } else {
             rimColor = color(rimHexStr, fallback: 0xCBD5E1)
+            switch rarity {
+            case "legendary":
+                rimTopHighlight = NSColor(hex: 0x67E8F9)
+                rimBottomShade = NSColor(hex: 0xA855F7)
+                lipFaceColor = NSColor(hex: 0x4C1D95)
+            case "epic":
+                rimTopHighlight = NSColor(hex: 0xF0ABFC)
+                rimBottomShade = NSColor(hex: 0x7E22CE)
+                lipFaceColor = NSColor(hex: 0x4A044E)
+            case "rare":
+                rimTopHighlight = NSColor(hex: 0xFDBA74)
+                rimBottomShade = NSColor(hex: 0xC2410C)
+                lipFaceColor = NSColor(hex: 0x7C2D12)
+            default:
+                rimTopHighlight = NSColor(hex: 0xF1F5F9)
+                rimBottomShade = NSColor(hex: 0x64748B)
+                lipFaceColor = NSColor(hex: 0x334155)
+            }
         }
 
         ctx.saveGState()
@@ -1888,26 +2196,48 @@ final class QuadUICGView: NSView, NSTextFieldDelegate {
             ctx.setAlpha(max(0.14, 1.0 - dealFrac * 0.86))
         }
         if selected {
-            drawRadialGlow(ctx: ctx, center: CGPoint(x: drawRect.midX, y: drawRect.midY), radius: max(drawRect.width, drawRect.height) * 0.72, innerColor: NSColor(hex: 0xFACC15, alpha: 0.45), outerColor: .clear)
+            drawRadialGlow(ctx: ctx, center: CGPoint(x: drawRect.midX, y: drawRect.midY), radius: max(drawRect.width, drawRect.height) * 0.74, innerColor: NSColor(hex: 0xFACC15, alpha: 0.48), outerColor: .clear)
         }
 
+        // Deeper 4.5px 3D bottom lip base
+        let lipRect = CGRect(x: drawRect.minX, y: drawRect.minY + 1.0, width: drawRect.width, height: drawRect.height + lipH)
+        let lipPath = safeRoundedRectPath(rect: lipRect, radius: radius)
+        ctx.saveGState()
+        ctx.setShadow(offset: CGSize(width: 0, height: 2.5), blur: 4.0, color: NSColor(white: 0, alpha: 0.48).cgColor)
+        ctx.addPath(lipPath)
+        ctx.setFillColor(lipFaceColor.cgColor)
+        ctx.fillPath()
+        ctx.restoreGState()
+        ctx.addPath(lipPath)
+        ctx.setStrokeColor(NSColor(hex: 0x050811).cgColor)
+        ctx.setLineWidth(1.3)
+        ctx.strokePath()
+
+        // Rich metallic rarity outer frame card body
         let outerP = safeRoundedRectPath(rect: drawRect, radius: radius)
-        ctx.addPath(outerP)
-        ctx.setFillColor(NSColor(hex: 0x0F172A).cgColor)
+        drawVerticalGradient(ctx: ctx, rect: drawRect, topColor: rimTopHighlight, botColor: rimBottomShade, clipPath: outerP)
+
+        // Inset bevel shadow well around portrait cavity
+        let wellInset: CGFloat = 2.4
+        let wellRect = drawRect.insetBy(dx: wellInset, dy: wellInset)
+        let wellP = safeRoundedRectPath(rect: wellRect, radius: max(3, radius - wellInset))
+        ctx.addPath(wellP)
+        ctx.setFillColor(NSColor(hex: 0x050811).cgColor)
         ctx.fillPath()
 
-        let artInset: CGFloat = 3.0
+        let artInset: CGFloat = 3.4
         let artRect = drawRect.insetBy(dx: artInset, dy: artInset)
+        let artRadius = max(3, radius - artInset)
         let rechargeFromBottom = p.bool("rechargeFromBottom") ?? false
         let cardColorCG = cgImage(forArtKey: artKey, fallbackTitle: label)
         if let cg = cardColorCG {
             let drawImg = disabled ? grayCGImage(forArtKey: artKey, source: cg) : cg
-            drawFlippedCGImage(drawImg, in: artRect, context: ctx, clipRadius: max(3, radius - 2), alpha: disabled ? 0.72 : 1.0)
+            drawFlippedCGImage(drawImg, in: artRect, context: ctx, clipRadius: artRadius, alpha: disabled ? 0.72 : 1.0)
         }
 
         // Unaffordable rising elixir recharge reveal (V2 bottom-to-top color clip + 2px #FF9BFF hairline)
         if disabled && curtainRatio > 0.005 {
-            let artP = safeRoundedRectPath(rect: artRect, radius: max(3, radius - 2))
+            let artP = safeRoundedRectPath(rect: artRect, radius: artRadius)
             ctx.saveGState()
             ctx.addPath(artP)
             ctx.clip()
@@ -1920,7 +2250,7 @@ final class QuadUICGView: NSView, NSTextFieldDelegate {
                 ctx.fill(CGRect(x: artRect.minX, y: artRect.minY, width: artRect.width, height: max(0, waterlineY - artRect.minY)))
                 ctx.saveGState()
                 ctx.clip(to: fillR)
-                drawFlippedCGImage(cg, in: artRect, context: ctx, clipRadius: max(3, radius - 2), alpha: 1.0)
+                drawFlippedCGImage(cg, in: artRect, context: ctx, clipRadius: artRadius, alpha: 1.0)
                 ctx.setFillColor(NSColor(hex: 0xEC3AE8, alpha: 0.14).cgColor)
                 ctx.fill(fillR)
                 ctx.restoreGState()
@@ -1933,10 +2263,43 @@ final class QuadUICGView: NSView, NSTextFieldDelegate {
             ctx.restoreGState()
         }
 
+        // Top inset bevel well cast shadow + diagonal glass shine sweep
+        let artClip = safeRoundedRectPath(rect: artRect, radius: artRadius)
+        ctx.saveGState()
+        ctx.addPath(artClip)
+        ctx.clip()
+        drawVerticalGradient(
+            ctx: ctx,
+            rect: CGRect(x: artRect.minX, y: artRect.minY, width: artRect.width, height: 6.5),
+            topColor: NSColor(white: 0.0, alpha: 0.38),
+            botColor: .clear
+        )
+        if !disabled {
+            let sweep1 = CGMutablePath()
+            sweep1.move(to: CGPoint(x: artRect.minX - 6, y: artRect.minY + artRect.height * 0.28))
+            sweep1.addLine(to: CGPoint(x: artRect.minX + artRect.width * 0.38, y: artRect.minY - 4))
+            sweep1.addLine(to: CGPoint(x: artRect.minX + artRect.width * 0.62, y: artRect.minY - 4))
+            sweep1.addLine(to: CGPoint(x: artRect.minX - 6, y: artRect.minY + artRect.height * 0.56))
+            sweep1.closeSubpath()
+            ctx.addPath(sweep1)
+            ctx.setFillColor(NSColor(white: 1.0, alpha: 0.14).cgColor)
+            ctx.fillPath()
+
+            let sweep2 = CGMutablePath()
+            sweep2.move(to: CGPoint(x: artRect.minX + artRect.width * 0.66, y: artRect.minY - 4))
+            sweep2.addLine(to: CGPoint(x: artRect.minX + artRect.width * 0.74, y: artRect.minY - 4))
+            sweep2.addLine(to: CGPoint(x: artRect.minX - 6, y: artRect.minY + artRect.height * 0.70))
+            sweep2.addLine(to: CGPoint(x: artRect.minX - 6, y: artRect.minY + artRect.height * 0.62))
+            sweep2.closeSubpath()
+            ctx.addPath(sweep2)
+            ctx.setFillColor(NSColor(white: 1.0, alpha: 0.09).cgColor)
+            ctx.fillPath()
+        }
+        ctx.restoreGState()
+
         // Ready flash sheen
         if readyFlash > 0.01 {
-            let flashP = safeRoundedRectPath(rect: artRect, radius: max(3, radius - 2))
-            ctx.addPath(flashP)
+            ctx.addPath(artClip)
             ctx.setFillColor(NSColor(hex: 0xFEF9C3, alpha: readyFlash * 0.48).cgColor)
             ctx.fillPath()
         }
@@ -1955,10 +2318,14 @@ final class QuadUICGView: NSView, NSTextFieldDelegate {
             }
         }
 
-        // Outer border
-        ctx.addPath(safeRoundedRectPath(rect: drawRect.insetBy(dx: 1.1, dy: 1.1), radius: max(2, radius - 1.1)))
+        // Crisp outer metallic rarity rim contour + upper specular edge highlight
+        ctx.addPath(safeRoundedRectPath(rect: drawRect.insetBy(dx: 0.8, dy: 0.8), radius: max(2, radius - 0.8)))
         ctx.setStrokeColor(rimColor.cgColor)
-        ctx.setLineWidth(selected ? 2.6 : 2.1)
+        ctx.setLineWidth(selected ? 2.2 : 1.6)
+        ctx.strokePath()
+        ctx.addPath(outerP)
+        ctx.setStrokeColor(NSColor(hex: 0x050811, alpha: 0.85).cgColor)
+        ctx.setLineWidth(1.1)
         ctx.strokePath()
 
         // Cost droplet
@@ -2243,24 +2610,44 @@ final class QuadUICGView: NSView, NSTextFieldDelegate {
         ctx.restoreGState()
     }
 
-    // MARK: - Result Overlay Falling Confetti Backdrop
+    // MARK: - Result Overlay Falling Confetti Ribbons
 
     private func drawResultConfettiBackdrop(ctx: CGContext) {
-        let isVictory = (uiState.strings["resultTitle"]?.contains("胜") == true) || (uiState.strings["resultTitle"]?.uppercased().contains("VICTORY") == true)
+        let hasVictoryCrown = (uiState.flags["myCrownBurst0"] == true)
+            || (uiState.flags["myCrownBurst1"] == true)
+            || (uiState.flags["myCrownBurst2"] == true)
+        let titleUpper = (uiState.strings["resultTitle"] ?? "").uppercased()
+        let isVictory = hasVictoryCrown || titleUpper.contains("胜") || titleUpper.contains("VICTORY")
         guard isVictory else { return }
         ctx.saveGState()
         ctx.clip(to: bounds)
         let w = bounds.width
         let h = bounds.height
-        for seed in confettiSeeds {
-            let cy = CGFloat((animTime * seed.speed + seed.phase).truncatingRemainder(dividingBy: 1.0)) * (h + 40) - 20
-            let cx = CGFloat(seed.xRatio) * w + CGFloat(sin(animTime * 2.4 + seed.phase)) * CGFloat(seed.swayAmp)
-            let s = CGFloat(seed.size)
+        for (idx, seed) in confettiSeeds.enumerated() {
+            let cy = CGFloat((animTime * seed.speed + seed.phase).truncatingRemainder(dividingBy: 1.0)) * (h + 44) - 22
+            let cx = CGFloat(seed.xRatio) * w + CGFloat(sin(animTime * 2.5 + seed.phase)) * CGFloat(seed.swayAmp)
+            let rw = CGFloat(seed.size * 1.45)
+            let flutter = CGFloat(cos(animTime * 4.8 + seed.phase * 1.9 + Double(idx) * 0.4))
+            let rh = max(1.3, CGFloat(seed.size * 0.62) * abs(flutter))
+            let rot = CGFloat(animTime * 2.9 + seed.phase + sin(animTime * 3.4 + seed.phase) * 0.6)
+
             ctx.saveGState()
             ctx.translateBy(x: cx, y: cy)
-            ctx.rotate(by: CGFloat(animTime * 3.1 + seed.phase))
-            ctx.setFillColor(color(seed.hex, alpha: 0.9).cgColor)
-            ctx.fill(CGRect(x: -s * 0.5, y: -s * 0.28, width: s, height: s * 0.56))
+            ctx.rotate(by: rot)
+            let ribbonPath = CGMutablePath()
+            ribbonPath.move(to: CGPoint(x: -rw * 0.55, y: -rh * 0.5))
+            ribbonPath.addQuadCurve(to: CGPoint(x: rw * 0.55, y: -rh * 0.4), control: CGPoint(x: 0, y: -rh * 0.95 * (flutter >= 0 ? 1 : -1)))
+            ribbonPath.addLine(to: CGPoint(x: rw * 0.45, y: rh * 0.5))
+            ribbonPath.addQuadCurve(to: CGPoint(x: -rw * 0.65, y: rh * 0.4), control: CGPoint(x: 0, y: rh * 0.05 * (flutter >= 0 ? 1 : -1)))
+            ribbonPath.closeSubpath()
+            ctx.addPath(ribbonPath)
+            ctx.setFillColor(color(seed.hex, alpha: 0.92).cgColor)
+            ctx.fillPath()
+            if abs(flutter) < 0.42 {
+                ctx.addPath(ribbonPath)
+                ctx.setFillColor(NSColor(white: 1.0, alpha: 0.45).cgColor)
+                ctx.fillPath()
+            }
             ctx.restoreGState()
         }
         ctx.restoreGState()

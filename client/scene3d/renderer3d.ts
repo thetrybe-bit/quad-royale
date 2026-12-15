@@ -3,6 +3,7 @@ import { CARD_DEFS } from '../../shared/cards.js';
 import {
   ARENA_HEIGHT,
   ARENA_WIDTH,
+  getTowerTemplates,
   isValidDeployPosition
 } from '../../shared/constants.js';
 import type {
@@ -40,7 +41,8 @@ import {
 } from './palette.js';
 import {
   disposeProceduralTextureCaches,
-  getContactShadowTexture
+  getContactShadowTexture,
+  getLobbyStudioBackdropTexture
 } from './proceduralTextures.js';
 import { disposeVoxelBatchCache } from './voxelBatch.js';
 import { TOWER_VISUAL_SCALE, VoxelTowerRig } from './voxelTowers.js';
@@ -68,6 +70,8 @@ const MAX_FLYING_CROWNS = 4;
 const FLYING_CROWN_DURATION = 1.48;
 const MAX_DEPLOY_FLOATS = 12;
 const DEPLOY_FLOAT_DURATION = 0.95;
+const MAX_PUFFS = 72;
+const MAX_LIGHTNING_ARCS = 16;
 
 function parseHexColor(color: string | undefined, fallback: number): number {
   if (!color || color[0] !== '#') return fallback;
@@ -242,10 +246,41 @@ interface VfxEffect3D {
 interface ProjectileEntry {
   group: THREE.Group;
   empRig?: LoadedJointRig;
+  boltLine?: THREE.Line;
+  boltGeo?: THREE.BufferGeometry;
+  boltMat?: THREE.LineBasicMaterial;
+  extraGeos?: THREE.BufferGeometry[];
+  extraMats?: THREE.Material[];
+  trailTimer?: number;
   disposed?: boolean;
   visX: number;
   visY: number;
+  prevX: number;
+  prevY: number;
   visProgress: number;
+}
+
+interface ElixirPuff3D {
+  active: boolean;
+  x: number;
+  y: number;
+  z: number;
+  vx: number;
+  vy: number;
+  vz: number;
+  age: number;
+  maxAge: number;
+  baseRadius: number;
+  colorHex: number;
+}
+
+interface LightningArc3D {
+  line: THREE.Line;
+  geo: THREE.BufferGeometry;
+  mat: THREE.LineBasicMaterial;
+  active: boolean;
+  age: number;
+  maxAge: number;
 }
 
 interface LocalCallout {
@@ -390,6 +425,11 @@ export class ArenaRenderer3D {
   private tmpNdc = new THREE.Vector2();
   private tmpHit = new THREE.Vector3();
   private tmpPos = new THREE.Vector3();
+  private tmpCamDir = new THREE.Vector3();
+  private tmpCamRight = new THREE.Vector3();
+  private tmpCamUp = new THREE.Vector3();
+  private tmpCamTarget = new THREE.Vector3();
+  private readonly worldUpVec = new THREE.Vector3(0, 1, 0);
   private tmpDummy = new THREE.Object3D();
   private tmpColor = new THREE.Color();
   private tmpHudPt = { sx: 0, sy: 0 };
@@ -418,8 +458,28 @@ export class ArenaRenderer3D {
   private previewPinMesh: THREE.Mesh;
   private previewPinGeo: THREE.BoxGeometry;
   private previewPinMat: THREE.MeshStandardMaterial;
+  private previewHoloHolder = new THREE.Group();
+  private previewHoloRig: LoadedJointRig | null = null;
+  private previewHoloCardId: CardId | null = null;
+  private previewHoloValidMat: THREE.MeshStandardMaterial;
+  private previewHoloInvalidMat: THREE.MeshStandardMaterial;
+  private previewSpellDomeMesh: THREE.Mesh;
+  private previewSpellDomeMat: THREE.MeshBasicMaterial;
+  private previewSpellInnerRing: THREE.Mesh;
   private ownedOverlayGeos: THREE.BufferGeometry[] = [];
   private ownedOverlayMats: THREE.Material[] = [];
+
+  // Lobby 3D Floating Diorama & VFX Pools
+  private lobbyShowcase = false;
+  private lobbyShowcaseTime = 0;
+  private lobbyBackdropTex: THREE.CanvasTexture;
+  private battleBgColor = new THREE.Color(0x8ec5e8);
+  private battleFog = new THREE.Fog(0xcde4f5, 76, 152);
+  private puffGeo: THREE.SphereGeometry;
+  private puffMat: THREE.MeshBasicMaterial;
+  private puffInstanced: THREE.InstancedMesh;
+  private puffPool: ElixirPuff3D[] = [];
+  private lightningPool: LightningArc3D[] = [];
 
   // Orbit Camera state for 3D Map Preview
   private previewOrbit = false;
@@ -607,11 +667,61 @@ export class ArenaRenderer3D {
     glCanvas.addEventListener('webglcontextlost', this.onContextLost, false);
     glCanvas.addEventListener('webglcontextrestored', this.onContextRestored, false);
 
+    this.lobbyBackdropTex = getLobbyStudioBackdropTexture();
     this.scene = new THREE.Scene();
-    this.scene.background = new THREE.Color(0x8ec5e8);
-    this.scene.fog = new THREE.Fog(0xcde4f5, 68, 128);
+    this.scene.background = this.battleBgColor;
+    this.scene.fog = this.battleFog;
 
-    this.camera = new THREE.PerspectiveCamera(25, 9 / 16, 0.5, 220);
+    this.camera = new THREE.PerspectiveCamera(33, 9 / 16, 0.5, 360);
+
+    // Pooled translucent magenta Elixir death puffs & 3D lightning arcs
+    this.puffGeo = new THREE.SphereGeometry(0.45, 12, 10);
+    this.puffMat = new THREE.MeshBasicMaterial({
+      color: 0xffffff,
+      transparent: true,
+      opacity: 0.78,
+      depthWrite: false
+    });
+    this.puffInstanced = new THREE.InstancedMesh(this.puffGeo, this.puffMat, MAX_PUFFS);
+    this.puffInstanced.castShadow = false;
+    this.puffInstanced.receiveShadow = false;
+    this.puffInstanced.frustumCulled = false;
+    this.puffInstanced.count = 0;
+    this.tmpColor.setHex(0xe879f9);
+    for (let i = 0; i < MAX_PUFFS; i++) {
+      this.puffInstanced.setColorAt(i, this.tmpColor);
+      this.puffPool.push({
+        active: false,
+        x: 0,
+        y: 0,
+        z: 0,
+        vx: 0,
+        vy: 0,
+        vz: 0,
+        age: 0,
+        maxAge: 0.55,
+        baseRadius: 0.5,
+        colorHex: 0xe879f9
+      });
+    }
+    this.scene.add(this.puffInstanced);
+
+    for (let i = 0; i < MAX_LIGHTNING_ARCS; i++) {
+      const pts = new Float32Array(7 * 3);
+      const geo = new THREE.BufferGeometry();
+      geo.setAttribute('position', new THREE.BufferAttribute(pts, 3));
+      const mat = new THREE.LineBasicMaterial({
+        color: 0x67e8f9,
+        transparent: true,
+        opacity: 0.95,
+        depthWrite: false
+      });
+      const line = new THREE.Line(geo, mat);
+      line.frustumCulled = false;
+      line.visible = false;
+      this.scene.add(line);
+      this.lightningPool.push({ line, geo, mat, active: false, age: 0, maxAge: 0.24 });
+    }
 
     this.vfxRingGeo = new THREE.RingGeometry(0.76, 1.0, 40);
     this.vfxRingGeo.rotateX(-Math.PI / 2);
@@ -990,14 +1100,77 @@ export class ArenaRenderer3D {
     this.previewPinMesh.receiveShadow = false;
     this.previewPinMesh.position.y = 0.45;
 
-    this.ownedOverlayGeos.push(previewTileGeo, previewRingGeo, previewDotGeo, this.previewPinGeo);
-    this.ownedOverlayMats.push(previewTileMat, previewRingMat, previewDotMat, this.previewPinMat);
+    this.previewHoloValidMat = new THREE.MeshStandardMaterial({
+      color: 0x0ea5e9,
+      emissive: 0x38bdf8,
+      emissiveIntensity: 0.92,
+      roughness: 0.32,
+      metalness: 0.12,
+      transparent: true,
+      opacity: 0.86,
+      depthWrite: true
+    });
+    this.previewHoloInvalidMat = new THREE.MeshStandardMaterial({
+      color: 0xef4444,
+      emissive: 0xdc2626,
+      emissiveIntensity: 0.92,
+      roughness: 0.32,
+      metalness: 0.12,
+      transparent: true,
+      opacity: 0.86,
+      depthWrite: true
+    });
+
+    const spellDomeGeo = new THREE.SphereGeometry(1, 24, 14, 0, Math.PI * 2, 0, Math.PI * 0.52);
+    this.previewSpellDomeMat = new THREE.MeshBasicMaterial({
+      color: 0x67e8f9,
+      transparent: true,
+      opacity: 0.2,
+      side: THREE.DoubleSide,
+      depthWrite: false
+    });
+    this.previewSpellDomeMesh = new THREE.Mesh(spellDomeGeo, this.previewSpellDomeMat);
+    this.previewSpellDomeMesh.visible = false;
+
+    const spellInnerGeo = new THREE.RingGeometry(0.42, 0.5, 32);
+    spellInnerGeo.rotateX(-Math.PI / 2);
+    const spellInnerMat = new THREE.MeshBasicMaterial({
+      color: 0xffffff,
+      transparent: true,
+      opacity: 0.55,
+      side: THREE.DoubleSide,
+      depthWrite: false
+    });
+    this.previewSpellInnerRing = new THREE.Mesh(spellInnerGeo, spellInnerMat);
+    this.previewSpellInnerRing.visible = false;
+
+    this.ownedOverlayGeos.push(
+      previewTileGeo,
+      previewRingGeo,
+      previewDotGeo,
+      this.previewPinGeo,
+      spellDomeGeo,
+      spellInnerGeo
+    );
+    this.ownedOverlayMats.push(
+      previewTileMat,
+      previewRingMat,
+      previewDotMat,
+      this.previewPinMat,
+      this.previewHoloValidMat,
+      this.previewHoloInvalidMat,
+      this.previewSpellDomeMat,
+      spellInnerMat
+    );
 
     this.previewGroup.add(
       this.previewTile,
       this.previewRing,
       this.previewSolidDot,
-      this.previewPinMesh
+      this.previewPinMesh,
+      this.previewHoloHolder,
+      this.previewSpellDomeMesh,
+      this.previewSpellInnerRing
     );
     this.previewGroup.visible = false;
     this.scene.add(this.previewGroup);
@@ -1108,22 +1281,22 @@ export class ArenaRenderer3D {
   }
 
   private setupLights(): void {
-    const hemi = new THREE.HemisphereLight(0xfff5dc, 0x264136, 0.62);
+    const hemi = new THREE.HemisphereLight(0xfff5dc, 0x264136, 0.68);
     this.scene.add(hemi);
 
-    const sun = new THREE.DirectionalLight(0xffecc9, 1.85);
-    sun.position.set(18, 28, 15);
+    const sun = new THREE.DirectionalLight(0xffe7ba, 2.05);
+    sun.position.set(22, 26, 14);
     const shadowRes = this.graphicsSettings.shadowQuality === 'medium' ? 1024 : 2048;
     sun.castShadow = this.graphicsSettings.shadowQuality !== 'off';
     sun.shadow.mapSize.set(shadowRes, shadowRes);
     sun.shadow.radius = this.graphicsSettings.preset === 'ultra' ? 2.4 : 2.0;
     sun.shadow.camera.near = 4;
-    sun.shadow.camera.far = 90;
-    // Covers full diagonal projection of 18x32 arena corners (+-18.05) & perimeter trees (+-18.33)
-    sun.shadow.camera.left = -19.5;
-    sun.shadow.camera.right = 19.5;
-    sun.shadow.camera.top = 16.5;
-    sun.shadow.camera.bottom = -16.5;
+    sun.shadow.camera.far = 96;
+    // Covers full diagonal projection of 18x32 arena corners & stadium stands
+    sun.shadow.camera.left = -21;
+    sun.shadow.camera.right = 21;
+    sun.shadow.camera.top = 21;
+    sun.shadow.camera.bottom = -21;
     sun.shadow.bias = -0.0003;
     sun.shadow.normalBias = 0.02;
     this.sunLight = sun;
@@ -1264,6 +1437,126 @@ export class ArenaRenderer3D {
     this.matchSwoopTimer = MATCH_SWOOP_DURATION;
   }
 
+  public isContextLost(): boolean {
+    return this.contextLost;
+  }
+
+  public setLobbyShowcase(enabled: boolean): void {
+    if (this.lobbyShowcase === enabled) return;
+    this.resetMatchState();
+    this.lobbyShowcase = enabled;
+    this.campusMap.setShowcaseMode(enabled);
+    if (enabled) {
+      this.matchSwoopTimer = 0;
+      this.scene.background = this.lobbyBackdropTex;
+      this.scene.fog = null;
+    } else {
+      this.scene.background = this.battleBgColor;
+      this.scene.fog = this.battleFog;
+    }
+    this.updateCamera(0);
+  }
+
+  private buildShowcaseSnapshot(timeSec: number): GameStateSnapshot {
+    const towers: TowerSnapshot[] = [];
+    for (const side of [0, 1] as const) {
+      for (const tpl of getTowerTemplates(side)) {
+        towers.push({
+          id: `showcase_t_${side}_${tpl.role}`,
+          owner: side,
+          role: tpl.role,
+          name: tpl.name,
+          x: tpl.x,
+          y: tpl.y,
+          hp: tpl.maxHp,
+          maxHp: tpl.maxHp,
+          radius: tpl.radius,
+          range: tpl.range,
+          awake: false,
+          destroyed: false,
+          attackAnim: 0
+        });
+      }
+    }
+    const dogAng = timeSec * 0.55;
+    const droneAng = timeSec * 0.42;
+    const dogX = 9 + Math.sin(dogAng) * 3.1;
+    const dogY = 20.4 + Math.cos(dogAng * 2) * 0.85;
+    const dogFacing = Math.atan2(Math.sin(dogAng * 2) * -1.7, Math.cos(dogAng) * 3.1);
+    const droneX = 9 - Math.cos(droneAng) * 3.8;
+    const droneY = 14.5 + Math.sin(droneAng) * 1.4;
+    const droneFacing = Math.atan2(Math.cos(droneAng) * 1.4, Math.sin(droneAng) * 3.8);
+
+    return {
+      tick: Math.floor(timeSec * 20),
+      timeRemaining: 180,
+      elapsed: timeSec,
+      phase: 'playing',
+      doubleElixir: false,
+      mySide: 0,
+      elixir: 5,
+      maxElixir: 10,
+      hand: ['wild_dog', 'pe_juggernaut', 'club_drone', 'emp_pulse'],
+      nextCard: 'archery_senior',
+      crowns: [0, 0],
+      winner: null,
+      towers,
+      units: [
+        {
+          id: 'showcase_dog',
+          owner: 0,
+          kind: 'wild_dog',
+          name: '校犬',
+          layer: 'ground',
+          x: dogX,
+          y: dogY,
+          hp: 260,
+          maxHp: 260,
+          radius: 0.48,
+          facing: dogFacing,
+          charging: false,
+          chargeProgress: 0,
+          attackAnim: 0,
+          bitePhase: timeSec * 6,
+          dancePhase: 0,
+          slowTimer: 0,
+          stunTimer: 0,
+          deployTimer: 0,
+          maxDeployTime: 1,
+          summonTimer: 0,
+          tags: []
+        },
+        {
+          id: 'showcase_drone',
+          owner: 0,
+          kind: 'club_drone',
+          name: '无人机',
+          layer: 'air',
+          x: droneX,
+          y: droneY,
+          hp: 340,
+          maxHp: 340,
+          radius: 0.56,
+          facing: droneFacing,
+          charging: false,
+          chargeProgress: 0,
+          attackAnim: 0,
+          bitePhase: 0,
+          dancePhase: 0,
+          slowTimer: 0,
+          stunTimer: 0,
+          deployTimer: 0,
+          maxDeployTime: 1,
+          summonTimer: 0,
+          tags: []
+        }
+      ],
+      traps: [],
+      projectiles: [],
+      vfx: []
+    };
+  }
+
   public setPreviewOrbit(enabled: boolean): void {
     this.previewOrbit = enabled;
     if (enabled) {
@@ -1329,6 +1622,22 @@ export class ArenaRenderer3D {
       cr.active = false;
       cr.group.visible = false;
     }
+    for (const pf of this.puffPool) {
+      pf.active = false;
+    }
+    this.puffInstanced.count = 0;
+    for (const lt of this.lightningPool) {
+      lt.active = false;
+      lt.line.visible = false;
+    }
+    if (this.previewHoloRig) {
+      this.previewHoloHolder.remove(this.previewHoloRig.root);
+      disposeLoadedJointRig(this.previewHoloRig);
+      this.previewHoloRig = null;
+      this.previewHoloCardId = null;
+    }
+    this.previewSpellDomeMesh.visible = false;
+    this.previewSpellInnerRing.visible = false;
 
     this.unitAoInstanced.count = 0;
     this.unitTeamRingInstanced.count = 0;
@@ -1430,6 +1739,26 @@ export class ArenaRenderer3D {
     this.crownGoldMat.dispose();
     this.crownBrightMat.dispose();
 
+    this.scene.remove(this.puffInstanced);
+    this.puffInstanced.dispose();
+    this.puffGeo.dispose();
+    this.puffMat.dispose();
+    this.puffPool.length = 0;
+
+    for (const lt of this.lightningPool) {
+      this.scene.remove(lt.line);
+      lt.geo.dispose();
+      lt.mat.dispose();
+    }
+    this.lightningPool.length = 0;
+
+    if (this.previewHoloRig) {
+      this.previewHoloHolder.remove(this.previewHoloRig.root);
+      disposeLoadedJointRig(this.previewHoloRig);
+      this.previewHoloRig = null;
+      this.previewHoloCardId = null;
+    }
+
     this.scene.remove(this.maskGroup);
     this.scene.remove(this.deployGridGroup);
     this.scene.remove(this.previewGroup);
@@ -1452,6 +1781,22 @@ export class ArenaRenderer3D {
     this.scene.remove(entry.group);
     disposeLoadedJointRig(entry.empRig);
     entry.empRig = undefined;
+    if (entry.boltGeo) {
+      entry.boltGeo.dispose();
+      entry.boltGeo = undefined;
+    }
+    if (entry.boltMat) {
+      entry.boltMat.dispose();
+      entry.boltMat = undefined;
+    }
+    if (entry.extraGeos) {
+      for (const g of entry.extraGeos) g.dispose();
+      entry.extraGeos.length = 0;
+    }
+    if (entry.extraMats) {
+      for (const m of entry.extraMats) m.dispose();
+      entry.extraMats.length = 0;
+    }
   }
 
   public triggerShake(intensity: number, duration = 0.25): void {
@@ -1520,8 +1865,16 @@ export class ArenaRenderer3D {
     return { wx: 9, wy: this.mySide === 0 ? 22 : 10 };
   }
 
+  private setCameraFov(nextFov: number): void {
+    if (Math.abs(this.camera.fov - nextFov) > 0.05) {
+      this.camera.fov = nextFov;
+      this.camera.updateProjectionMatrix();
+    }
+  }
+
   private updateCamera(dt: number): void {
     if (this.previewOrbit) {
+      this.setCameraFov(33);
       const aspectFactor =
         this.camera.aspect < 0.7 ? 0.7 / Math.max(0.32, this.camera.aspect) : 1;
       const effDist = this.orbitDist * aspectFactor;
@@ -1531,23 +1884,49 @@ export class ArenaRenderer3D {
       const z = this.orbitTarget.z + Math.cos(this.orbitYaw) * horiz;
       this.camera.position.set(x, y, z);
       this.camera.lookAt(this.orbitTarget);
+    } else if (this.lobbyShowcase) {
+      this.setCameraFov(32);
+      this.lobbyShowcaseTime += dt;
+      const aspect = Math.max(0.35, this.camera.aspect);
+      const tanHalfY = Math.tan((32 * Math.PI) / 360);
+      const tanHalfX = tanHalfY * aspect;
+      const yaw = 0.48 + Math.sin(this.lobbyShowcaseTime * 0.32) * 0.14;
+      const pitch = 0.56;
+      const cp = Math.cos(pitch);
+      const sp = Math.sin(pitch);
+
+      this.tmpCamDir.set(Math.sin(yaw) * cp, sp, Math.cos(yaw) * cp).normalize();
+      // fwd = -dir; camRight = normalize(cross(fwd, worldUp)); camUp = cross(camRight, fwd)
+      this.tmpPos.copy(this.tmpCamDir).negate();
+      this.tmpCamRight.crossVectors(this.tmpPos, this.worldUpVec).normalize();
+      this.tmpCamUp.crossVectors(this.tmpCamRight, this.tmpPos);
+
+      const distW = 21.4 / (0.91 * tanHalfX);
+      const distH = 14.8 / (0.39 * tanHalfY);
+      const dist = Math.max(distW, distH);
+      const verticalBias = aspect < 0.85 ? 0.235 : 0.05;
+
+      this.tmpCamTarget.copy(this.tmpCamUp).multiplyScalar(-verticalBias * dist * tanHalfY);
+      this.camera.position.copy(this.tmpCamTarget).addScaledVector(this.tmpCamDir, dist);
+      this.camera.lookAt(this.tmpCamTarget);
     } else {
+      this.setCameraFov(33);
       const sign = this.mySide === 0 ? 1 : -1;
       // Pull camera cleanly on narrow/portrait aspect ratios so both bottom deployable corners stay in frame
       const aspectFactor =
         this.camera.aspect < 0.7 ? 0.7 / Math.max(0.28, this.camera.aspect) : 1;
-      let camY = 52.0 * aspectFactor;
-      let camZ = 38.8 * sign * aspectFactor;
-      let lookZ = 0.45 * sign;
+      let camY = 38.6 * aspectFactor;
+      let camZ = 36.2 * sign * aspectFactor;
+      let lookZ = 1.45 * sign;
 
       if (this.matchSwoopTimer > 0) {
         this.matchSwoopTimer = Math.max(0, this.matchSwoopTimer - dt);
         const progress = 1 - this.matchSwoopTimer / MATCH_SWOOP_DURATION;
         // easeOutCubic pull-down from elevated overview into combat portrait framing
         const remain = (1 - progress) * (1 - progress) * (1 - progress);
-        camY += 13.5 * aspectFactor * remain;
-        camZ += 8.2 * sign * aspectFactor * remain;
-        lookZ -= 2.4 * sign * remain;
+        camY += 10.5 * aspectFactor * remain;
+        camZ += 6.4 * sign * aspectFactor * remain;
+        lookZ -= 2.2 * sign * remain;
       }
 
       this.camera.position.set(0, camY, camZ);
@@ -1592,15 +1971,26 @@ export class ArenaRenderer3D {
 
     this.campusMap.update(timeSec);
 
-    if (snap) {
-      this.mySide = snap.mySide;
-      this.syncTowers(snap, dt, timeSec);
-      this.syncUnits(snap, dt, timeSec);
-      this.syncTraps(snap);
-      this.syncProjectiles(snap, dt, timeSec);
-      this.processVfxParticles(snap);
-      this.updateDeployMask(snap, selectedCard ?? preview?.cardId ?? null, timeSec);
-      this.updateDeployPreview3D(snap, preview, timeSec);
+    const activeSnap =
+      snap ?? (this.lobbyShowcase ? this.buildShowcaseSnapshot(timeSec) : null);
+
+    if (activeSnap) {
+      this.mySide = activeSnap.mySide;
+      this.syncTowers(activeSnap, dt, timeSec);
+      this.syncUnits(activeSnap, dt, timeSec);
+      this.syncTraps(activeSnap);
+      this.syncProjectiles(activeSnap, dt, timeSec);
+      this.processVfxParticles(activeSnap);
+      if (!this.lobbyShowcase) {
+        this.updateDeployMask(activeSnap, selectedCard ?? preview?.cardId ?? null, timeSec);
+        this.updateDeployPreview3D(activeSnap, preview, timeSec);
+      } else {
+        this.maskGroup.visible = false;
+        this.deployGridGroup.visible = false;
+        this.previewGroup.visible = false;
+        this.spellTargetRingInstanced.count = 0;
+        this.spellLockTargets.length = 0;
+      }
     } else {
       this.maskGroup.visible = false;
       this.deployGridGroup.visible = false;
@@ -1612,6 +2002,8 @@ export class ArenaRenderer3D {
     this.updateDyingUnits(dt);
     this.updateUnitOverlayInstances(timeSec);
     this.updateParticles(dt);
+    this.updateElixirPuffs(dt);
+    this.updateLightningArcs(dt);
     this.updateVfxEffects(dt);
     this.updateBlastFlashes(dt);
     this.updateFlyingCrowns(dt);
@@ -1626,7 +2018,7 @@ export class ArenaRenderer3D {
         this.contextLost = true;
       }
     }
-    this.drawHudOverlay(snap, preview, timeSec);
+    this.drawHudOverlay(activeSnap, this.lobbyShowcase ? null : preview, timeSec);
   }
 
   private triggerTowerCollapsePresentation(
@@ -1812,6 +2204,15 @@ export class ArenaRenderer3D {
           0.46,
           rig.isBuilding ? 10.0 : 4.5
         );
+        if (!this.lobbyShowcase) {
+          this.spawnElixirPuffs(
+            this.tmpPos.x,
+            this.tmpPos.y,
+            this.tmpPos.z,
+            rig.isBuilding ? 0xcbd5e1 : 0xf472b6,
+            rig.isBuilding ? 3 : 5
+          );
+        }
 
         if (this.dyingUnits.length >= MAX_DYING_UNITS) {
           const evicted = this.dyingUnits.shift()!;
@@ -1860,8 +2261,10 @@ export class ArenaRenderer3D {
       const scaleFactor = isDying ? rig.deathScale : rig.shadowScale;
 
       if (aoCount < MAX_UNIT_INSTANCES) {
-        const aoR = rig.radius * 1.35 * scaleFactor;
-        dummy.position.set(wx, gy + (rig.isAir ? 0.014 : 0.012), wz);
+        const aoR = rig.radius * (rig.isAir ? 1.55 : 1.35) * scaleFactor;
+        const aoOffX = rig.isAir ? -0.58 : 0;
+        const aoOffZ = rig.isAir ? -0.38 : 0;
+        dummy.position.set(wx + aoOffX, gy + (rig.isAir ? 0.015 : 0.012), wz + aoOffZ);
         dummy.rotation.set(0, 0, 0);
         dummy.scale.set(aoR, 1, aoR);
         dummy.updateMatrix();
@@ -1986,6 +2389,8 @@ export class ArenaRenderer3D {
           );
         }
       } else {
+        entry.prevX = entry.visX;
+        entry.prevY = entry.visY;
         const jump = Math.hypot(p.x - entry.visX, p.y - entry.visY);
         if (jump > 5.0) {
           entry.visX = p.x;
@@ -2004,7 +2409,9 @@ export class ArenaRenderer3D {
           ? Math.sin(prog * Math.PI) * 5.2 + 1.2
           : p.style === 'tower_shot'
             ? 2.58 - prog * (2.58 - 0.95)
-            : 1.05 + Math.sin(prog * Math.PI) * 0.8;
+            : p.style === 'arrow'
+              ? 1.15 + Math.sin(prog * Math.PI) * 1.45
+              : 1.05 + Math.sin(prog * Math.PI) * 0.8;
       entry.group.position.set(entry.visX - 9, arc, entry.visY - 16);
 
       if (entry.empRig) {
@@ -2017,9 +2424,49 @@ export class ArenaRenderer3D {
           entry.empRig.ringB.rotation.x = -timeSec * 4.0;
           entry.empRig.ringB.rotation.y = -timeSec * 3.0;
         }
+      } else if (p.style === 'arrow') {
+        const dx = p.targetX - entry.visX;
+        const dz = p.targetY - entry.visY;
+        const slope = Math.cos(prog * Math.PI) * 1.15;
+        this.tmpPos.set(entry.visX - 9 + dx, arc + slope, entry.visY - 16 + dz);
+        entry.group.lookAt(this.tmpPos);
+      } else if (p.style === 'emp_bolt') {
+        entry.group.rotation.set(0, 0, 0);
+        if (entry.boltGeo) {
+          const tgtY = getTerrainHeight(p.targetX, p.targetY) + 0.85;
+          const endX = (p.targetX - 9) - entry.group.position.x;
+          const endY = tgtY - entry.group.position.y;
+          const endZ = (p.targetY - 16) - entry.group.position.z;
+          const attr = entry.boltGeo.attributes.position as THREE.BufferAttribute;
+          for (let k = 0; k < 7; k++) {
+            const frac = k / 6;
+            const env = k === 0 || k === 6 ? 0 : Math.sin(frac * Math.PI);
+            const jx = (Math.sin(timeSec * 48 + k * 7.3) * 0.24) * env;
+            const jy = (Math.cos(timeSec * 41 + k * 5.1) * 0.28) * env;
+            const jz = (Math.sin(timeSec * 53 + k * 3.7) * 0.24) * env;
+            attr.setXYZ(k, endX * frac + jx, endY * frac + jy, endZ * frac + jz);
+          }
+          attr.needsUpdate = true;
+        }
+      } else if (p.style === 'tower_shot') {
+        entry.group.rotation.y = timeSec * 7;
+        entry.trailTimer = (entry.trailTimer ?? 0) - dt;
+        if (entry.trailTimer <= 0 && !this.lobbyShowcase) {
+          entry.trailTimer = 0.045;
+          this.tmpPos.copy(entry.group.position);
+          this.spawnParticleBurst(
+            this.tmpPos,
+            1,
+            p.owner === snap.mySide ? 0xfde047 : 0xfb7185,
+            0.1,
+            0.75,
+            0.22,
+            1.2
+          );
+        }
       } else {
-        entry.group.rotation.y = timeSec * 12;
-        entry.group.rotation.x = timeSec * 8;
+        entry.group.rotation.y = timeSec * 11;
+        entry.group.rotation.x = timeSec * 7;
       }
     }
     for (const [id, entry] of this.projMeshes.entries()) {
@@ -2032,10 +2479,17 @@ export class ArenaRenderer3D {
 
   private createProjectileGroup(p: ProjectileSnapshot, isMine: boolean): ProjectileEntry {
     const g = new THREE.Group();
+    const extraGeos: THREE.BufferGeometry[] = [];
+    const extraMats: THREE.Material[] = [];
     const entry: ProjectileEntry = {
       group: g,
+      extraGeos,
+      extraMats,
+      trailTimer: 0,
       visX: p.x,
       visY: p.y,
+      prevX: p.x,
+      prevY: p.y,
       visProgress: p.progress
     };
     if (p.style === 'emp_pulse') {
@@ -2062,24 +2516,95 @@ export class ArenaRenderer3D {
         });
       }
     } else if (p.style === 'soccer') {
-      const ball = makeBox(0.36, 0.36, 0.36, 0xffffff);
-      const patch = makeBox(0.38, 0.14, 0.14, PALETTE.charcoal);
+      const ballGeo = new THREE.IcosahedronGeometry(0.24, 1);
+      const ballMat = new THREE.MeshStandardMaterial({
+        color: 0xf8fafc,
+        roughness: 0.45,
+        metalness: 0.08
+      });
+      const patchGeo = new THREE.TorusGeometry(0.22, 0.038, 6, 12);
+      const patchMat = new THREE.MeshStandardMaterial({
+        color: PALETTE.charcoal,
+        roughness: 0.6
+      });
+      extraGeos.push(ballGeo, patchGeo);
+      extraMats.push(ballMat, patchMat);
+      const ball = new THREE.Mesh(ballGeo, ballMat);
+      const patch = new THREE.Mesh(patchGeo, patchMat);
       g.add(ball, patch);
     } else if (p.style === 'emp_bolt') {
-      const bolt = makeBox(0.34, 0.34, 0.34, isMine ? PALETTE.cyanGlow : PALETTE.redLight, {
-        emissive: isMine ? PALETTE.cyanGlow : PALETTE.redMain,
-        emissiveIntensity: 1.0
+      const coreGeo = new THREE.SphereGeometry(0.18, 10, 8);
+      const coreMat = new THREE.MeshBasicMaterial({
+        color: isMine ? 0x67e8f9 : 0xfda4af
       });
-      g.add(bolt);
+      extraGeos.push(coreGeo);
+      extraMats.push(coreMat);
+      g.add(new THREE.Mesh(coreGeo, coreMat));
+
+      const pts = new Float32Array(7 * 3);
+      const boltGeo = new THREE.BufferGeometry();
+      boltGeo.setAttribute('position', new THREE.BufferAttribute(pts, 3));
+      const boltMat = new THREE.LineBasicMaterial({
+        color: isMine ? 0xa5f3fc : 0xfca5a5,
+        transparent: true,
+        opacity: 0.96,
+        depthWrite: false
+      });
+      const boltLine = new THREE.Line(boltGeo, boltMat);
+      boltLine.frustumCulled = false;
+      g.add(boltLine);
+      entry.boltGeo = boltGeo;
+      entry.boltMat = boltMat;
+      entry.boltLine = boltLine;
     } else if (p.style === 'tower_shot') {
-      const shot = makeBox(0.34, 0.34, 0.34, PALETTE.gold, {
-        emissive: PALETTE.gold,
-        emissiveIntensity: 1.1
+      const coreGeo = new THREE.SphereGeometry(0.22, 10, 8);
+      const haloGeo = new THREE.SphereGeometry(0.35, 10, 8);
+      const coreMat = new THREE.MeshBasicMaterial({
+        color: isMine ? 0xfef08a : 0xfda4af
       });
-      g.add(shot);
+      const haloMat = new THREE.MeshBasicMaterial({
+        color: isMine ? PALETTE.gold : PALETTE.redMain,
+        transparent: true,
+        opacity: 0.44,
+        depthWrite: false
+      });
+      extraGeos.push(coreGeo, haloGeo);
+      extraMats.push(coreMat, haloMat);
+      g.add(new THREE.Mesh(coreGeo, coreMat), new THREE.Mesh(haloGeo, haloMat));
     } else {
-      const arrow = makeBox(0.16, 0.16, 0.48, 0xf8fafc);
-      g.add(arrow);
+      // Sleek 3D path-oriented arrow: shaft + pointed tip + crossed fletching
+      const shaftGeo = new THREE.CylinderGeometry(0.032, 0.032, 0.62, 6);
+      shaftGeo.rotateX(Math.PI / 2);
+      const shaftMat = new THREE.MeshStandardMaterial({
+        color: 0xe2e8f0,
+        roughness: 0.45,
+        metalness: 0.25
+      });
+      const headGeo = new THREE.ConeGeometry(0.088, 0.22, 6);
+      headGeo.rotateX(Math.PI / 2);
+      const headMat = new THREE.MeshStandardMaterial({
+        color: isMine ? 0x38bdf8 : 0xf43f5e,
+        emissive: isMine ? 0x0ea5e9 : 0xe11d48,
+        emissiveIntensity: 0.55,
+        roughness: 0.3,
+        metalness: 0.4
+      });
+      const vaneGeo = new THREE.BoxGeometry(0.18, 0.022, 0.16);
+      const vaneMat = new THREE.MeshBasicMaterial({
+        color: isMine ? 0xbae6fd : 0xfecdd3
+      });
+      extraGeos.push(shaftGeo, headGeo, vaneGeo);
+      extraMats.push(shaftMat, headMat, vaneMat);
+
+      const shaft = new THREE.Mesh(shaftGeo, shaftMat);
+      const head = new THREE.Mesh(headGeo, headMat);
+      head.position.z = 0.38;
+      const vaneA = new THREE.Mesh(vaneGeo, vaneMat);
+      vaneA.position.z = -0.26;
+      const vaneB = new THREE.Mesh(vaneGeo, vaneMat);
+      vaneB.position.z = -0.26;
+      vaneB.rotation.z = Math.PI / 2;
+      g.add(shaft, head, vaneA, vaneB);
     }
     return entry;
   }
@@ -2590,9 +3115,26 @@ export class ArenaRenderer3D {
         const empColor = parseHexColor(v.color, PALETTE.purpleEmp);
         this.triggerShake(4, 0.22);
         this.spawnParticleBurst(this.tmpPos, 14, PALETTE.cyanGlow, 0.24, 5.2, 0.55, 2.0);
-        // Dramatic dual expanding 3D EMP shockwave rings matching exact blast radius
+        this.spawnBlastFlash(v.x, v.y, groundY + 0.65, 0xa5f3fc, 0.45, radius * 0.72, 0.24, 0.72);
+        // Dramatic dual expanding 3D EMP shockwave rings + 6 jagged 3D lightning arcs
         this.spawnVfxEffect('ring', v.x, v.y, groundY + 0.12, empColor, 0.45, radius, 0.48, 0.92);
         this.spawnVfxEffect('ring', v.x, v.y, groundY + 0.16, PALETTE.cyanGlow, 0.25, radius * 0.88, 0.36, 0.85);
+        const cx3 = v.x - 9;
+        const cz3 = v.y - 16;
+        for (let b = 0; b < 6; b++) {
+          const ang = (b / 6) * Math.PI * 2 + Math.random() * 0.45;
+          const dist = radius * (0.72 + Math.random() * 0.28);
+          this.spawnLightningArc(
+            cx3,
+            groundY + 1.1,
+            cz3,
+            cx3 + Math.cos(ang) * dist,
+            groundY + 0.25 + Math.random() * 0.55,
+            cz3 + Math.sin(ang) * dist,
+            b % 2 === 0 ? 0xa5f3fc : 0xe879f9,
+            0.28
+          );
+        }
       } else if (v.kind === 'spike_pop') {
         this.triggerShake(2.5, 0.14);
         this.spawnParticleBurst(this.tmpPos, 10, PALETTE.chrome, 0.18, 3.8, 0.45);
@@ -2661,6 +3203,139 @@ export class ArenaRenderer3D {
       if (this.particleInstanced.instanceColor) {
         this.particleInstanced.instanceColor.needsUpdate = true;
       }
+    }
+  }
+
+  private spawnElixirPuffs(
+    x: number,
+    y: number,
+    z: number,
+    colorHex: number,
+    count: number
+  ): void {
+    for (let k = 0; k < count; k++) {
+      let slot: ElixirPuff3D | null = null;
+      let oldest: ElixirPuff3D | null = null;
+      for (let i = 0; i < MAX_PUFFS; i++) {
+        const p = this.puffPool[i];
+        if (!p.active) {
+          slot = p;
+          break;
+        }
+        if (!oldest || p.age / p.maxAge > oldest.age / oldest.maxAge) oldest = p;
+      }
+      const target = slot ?? oldest;
+      if (!target) return;
+      const ang = (k / Math.max(1, count)) * Math.PI * 2 + Math.random() * 0.5;
+      const spd = 0.65 + Math.random() * 0.85;
+      target.active = true;
+      target.x = x + Math.cos(ang) * 0.24;
+      target.y = y + 0.25 + Math.random() * 0.3;
+      target.z = z + Math.sin(ang) * 0.24;
+      target.vx = Math.cos(ang) * spd;
+      target.vy = 1.6 + Math.random() * 1.1;
+      target.vz = Math.sin(ang) * spd;
+      target.age = 0;
+      target.maxAge = 0.48 + Math.random() * 0.2;
+      target.baseRadius = 0.48 + Math.random() * 0.28;
+      target.colorHex = k % 2 === 0 ? colorHex : 0xffa6ff;
+    }
+  }
+
+  private updateElixirPuffs(dt: number): void {
+    const dummy = this.tmpDummy;
+    const col = this.tmpColor;
+    let writeIdx = 0;
+    for (let i = 0; i < MAX_PUFFS; i++) {
+      const p = this.puffPool[i];
+      if (!p.active) continue;
+      p.age += dt;
+      if (p.age >= p.maxAge) {
+        p.active = false;
+        continue;
+      }
+      const prog = p.age / p.maxAge;
+      p.x += p.vx * dt;
+      p.y += p.vy * dt;
+      p.z += p.vz * dt;
+      p.vy *= 0.94;
+      // Cartoon Elixir pop: swell quickly to 1.45x then pinch smoothly to zero
+      const scaleCurve =
+        prog < 0.35
+          ? 0.55 + (prog / 0.35) * 0.9
+          : 1.45 * Math.max(0.04, 1 - (prog - 0.35) / 0.65);
+      dummy.position.set(p.x, p.y, p.z);
+      dummy.rotation.set(0, 0, 0);
+      dummy.scale.setScalar(p.baseRadius * scaleCurve);
+      dummy.updateMatrix();
+      this.puffInstanced.setMatrixAt(writeIdx, dummy.matrix);
+      col.setHex(p.colorHex);
+      this.puffInstanced.setColorAt(writeIdx, col);
+      writeIdx++;
+    }
+    this.puffInstanced.count = writeIdx;
+    if (writeIdx > 0) {
+      this.puffInstanced.instanceMatrix.needsUpdate = true;
+      if (this.puffInstanced.instanceColor) {
+        this.puffInstanced.instanceColor.needsUpdate = true;
+      }
+    }
+  }
+
+  private spawnLightningArc(
+    x0: number,
+    y0: number,
+    z0: number,
+    x1: number,
+    y1: number,
+    z1: number,
+    colorHex: number,
+    duration = 0.25
+  ): void {
+    let slot: LightningArc3D | null = null;
+    let oldest: LightningArc3D | null = null;
+    for (let i = 0; i < MAX_LIGHTNING_ARCS; i++) {
+      const lt = this.lightningPool[i];
+      if (!lt.active) {
+        slot = lt;
+        break;
+      }
+      if (!oldest || lt.age > oldest.age) oldest = lt;
+    }
+    const target = slot ?? oldest;
+    if (!target) return;
+    target.active = true;
+    target.age = 0;
+    target.maxAge = duration;
+    target.mat.color.setHex(colorHex);
+    target.mat.opacity = 0.96;
+    target.line.visible = true;
+
+    const attr = target.geo.attributes.position as THREE.BufferAttribute;
+    for (let k = 0; k < 7; k++) {
+      const f = k / 6;
+      const env = k === 0 || k === 6 ? 0 : Math.sin(f * Math.PI);
+      attr.setXYZ(
+        k,
+        x0 + (x1 - x0) * f + (Math.random() - 0.5) * 0.72 * env,
+        y0 + (y1 - y0) * f + (Math.random() - 0.5) * 0.64 * env,
+        z0 + (z1 - z0) * f + (Math.random() - 0.5) * 0.72 * env
+      );
+    }
+    attr.needsUpdate = true;
+  }
+
+  private updateLightningArcs(dt: number): void {
+    for (let i = 0; i < MAX_LIGHTNING_ARCS; i++) {
+      const lt = this.lightningPool[i];
+      if (!lt.active) continue;
+      lt.age += dt;
+      if (lt.age >= lt.maxAge) {
+        lt.active = false;
+        lt.line.visible = false;
+        continue;
+      }
+      lt.mat.opacity = Math.max(0, 1 - lt.age / lt.maxAge);
     }
   }
 
@@ -2733,12 +3408,18 @@ export class ArenaRenderer3D {
     this.spellLockTargets.length = 0;
     if (!preview) {
       this.previewGroup.visible = false;
+      this.previewHoloHolder.visible = false;
+      this.previewSpellDomeMesh.visible = false;
+      this.previewSpellInnerRing.visible = false;
       this.spellTargetRingInstanced.count = 0;
       return;
     }
     const card = CARD_DEFS[preview.cardId];
     if (!card) {
       this.previewGroup.visible = false;
+      this.previewHoloHolder.visible = false;
+      this.previewSpellDomeMesh.visible = false;
+      this.previewSpellInnerRing.visible = false;
       this.spellTargetRingInstanced.count = 0;
       return;
     }
@@ -2779,10 +3460,70 @@ export class ArenaRenderer3D {
       check.ok ? 0xffffff : 0xff453a
     );
 
-    this.previewPinMesh.position.set(pos.x, groundY + 0.4 + Math.sin(timeSec * 8) * 0.1, pos.z);
-    this.previewPinMesh.rotation.y = timeSec * 3.5;
-    this.previewPinMat.color.setHex(check.ok ? 0xffffff : 0xff453a);
-    this.previewPinMat.emissive.setHex(check.ok ? 0x5ac8fa : 0xff453a);
+    if (card.spell) {
+      this.previewHoloHolder.visible = false;
+      this.previewPinMesh.visible = false;
+      const pulse = 1 + Math.sin(timeSec * 5.2) * 0.03;
+      this.previewSpellDomeMesh.visible = true;
+      this.previewSpellDomeMesh.position.set(pos.x, groundY + 0.06, pos.z);
+      this.previewSpellDomeMesh.scale.set(r * pulse, r * 0.72 * pulse, r * pulse);
+      this.previewSpellDomeMat.color.setHex(check.ok ? 0x67e8f9 : 0xff453a);
+      this.previewSpellDomeMat.opacity = check.ok ? 0.22 : 0.28;
+
+      this.previewSpellInnerRing.visible = true;
+      this.previewSpellInnerRing.position.set(pos.x, groundY + 0.08, pos.z);
+      this.previewSpellInnerRing.scale.setScalar(r * (0.9 + Math.sin(timeSec * 6.5) * 0.08));
+    } else {
+      this.previewSpellDomeMesh.visible = false;
+      this.previewSpellInnerRing.visible = false;
+      const modelKey = card.unit?.kind ?? card.id;
+      if (this.previewHoloCardId !== preview.cardId) {
+        if (this.previewHoloRig) {
+          this.previewHoloHolder.remove(this.previewHoloRig.root);
+          disposeLoadedJointRig(this.previewHoloRig);
+          this.previewHoloRig = null;
+        }
+        const tpl = getCachedModelSync(modelKey);
+        if (tpl) {
+          this.previewHoloCardId = preview.cardId;
+          const rig = instantiateCustomModel(tpl, modelKey, true);
+          for (const mesh of rig.meshes) {
+            mesh.castShadow = false;
+            mesh.receiveShadow = false;
+          }
+          this.previewHoloHolder.add(rig.root);
+          this.previewHoloRig = rig;
+        } else {
+          this.previewHoloCardId = null;
+          void tryLoadCustomModel(modelKey);
+        }
+      }
+
+      if (this.previewHoloRig) {
+        const holoMat = check.ok ? this.previewHoloValidMat : this.previewHoloInvalidMat;
+        for (const mesh of this.previewHoloRig.meshes) {
+          mesh.material = holoMat;
+        }
+        const hoverElev = card.unit?.layer === 'air' ? 2.15 : 0.18;
+        this.previewHoloHolder.visible = true;
+        this.previewHoloHolder.scale.setScalar(1.14);
+        this.previewHoloHolder.position.set(
+          pos.x,
+          groundY + hoverElev + Math.sin(timeSec * 4.5) * 0.08,
+          pos.z
+        );
+        this.previewHoloHolder.rotation.y =
+          (snap.mySide === 0 ? Math.PI : 0) + Math.sin(timeSec * 2.2) * 0.14;
+        this.previewPinMesh.visible = false;
+      } else {
+        this.previewHoloHolder.visible = false;
+        this.previewPinMesh.visible = true;
+        this.previewPinMesh.position.set(pos.x, groundY + 0.4 + Math.sin(timeSec * 8) * 0.1, pos.z);
+        this.previewPinMesh.rotation.y = timeSec * 3.5;
+        this.previewPinMat.color.setHex(check.ok ? 0xffffff : 0xff453a);
+        this.previewPinMat.emissive.setHex(check.ok ? 0x5ac8fa : 0xff453a);
+      }
+    }
 
     // Spell target lock-on highlights matching exact server blast radius formulas
     let lockCount = 0;
@@ -2919,7 +3660,7 @@ export class ArenaRenderer3D {
   ): void {
     const ctx = this.hudCtx;
     ctx.clearRect(0, 0, this.width, this.height);
-    if (!snap) return;
+    if (!snap || this.lobbyShowcase) return;
 
     for (const tower of snap.towers) {
       const rig = this.towerRigs.get(tower.id);
@@ -2954,15 +3695,8 @@ export class ArenaRenderer3D {
       );
 
       if (isKing && !tower.awake) {
-        const zY = sy + 2 + Math.sin(timeSec * 3) * 2;
-        this.drawGlassPill(ctx, sx + 40, zY, 'Zzz', {
-          fontSize: 8.5,
-          height: 13,
-          padX: 5,
-          bg: 'rgba(12, 16, 24, 0.72)',
-          border: 'rgba(147, 197, 253, 0.28)',
-          textColor: '#bfdbfe'
-        });
+        const zY = sy - 10 + Math.sin(timeSec * 3) * 2.5;
+        this.drawFramelessTag(ctx, sx + 34, zY, 'Zzz', '#bfdbfe', '#071326', 10);
       }
     }
 
@@ -2992,19 +3726,24 @@ export class ArenaRenderer3D {
       const sx = this.tmpHudPt.sx;
       const sy = this.tmpHudPt.sy;
       const isMine = u.owner === snap.mySide;
+      const isBuilding =
+        u.kind === 'campus_tesla' || u.kind === 'buyi_kennel';
+      const showUnitHp = u.hp < u.maxHp || u.deployTimer > 0 || isBuilding;
 
-      this.drawHpBar(
-        ctx,
-        sx,
-        sy,
-        28,
-        4,
-        u.hp,
-        rig ? rig.drainHp : u.hp,
-        u.maxHp,
-        isMine,
-        false
-      );
+      if (showUnitHp) {
+        this.drawHpBar(
+          ctx,
+          sx,
+          sy,
+          28,
+          4,
+          u.hp,
+          rig ? rig.drainHp : u.hp,
+          u.maxHp,
+          isMine,
+          false
+        );
+      }
 
       // CR-style circular 1s deploy countdown clock above activating units/buildings
       if (u.deployTimer > 0 && u.maxDeployTime > 0) {
@@ -3013,14 +3752,7 @@ export class ArenaRenderer3D {
       }
 
       if (u.slowTimer > 0) {
-        this.drawGlassPill(ctx, sx, sy + 13, '减速', {
-          fontSize: 9,
-          height: 14,
-          padX: 5.5,
-          bg: 'rgba(14, 22, 32, 0.72)',
-          border: 'rgba(90, 200, 250, 0.38)',
-          textColor: '#a5f3fc'
-        });
+        this.drawFramelessTag(ctx, sx, sy + 12, '减速', '#a5f3fc', '#082f49', 9.5);
       }
     }
 
@@ -3033,14 +3765,15 @@ export class ArenaRenderer3D {
         this.drawDeployClock(ctx, sx, sy - 10, armProgress, tr.owner === snap.mySide);
       }
       const label = tr.revealed ? '已显形地刺' : `隐形地刺 · ${tr.charges}`;
-      this.drawGlassPill(ctx, sx, sy + 14, label, {
-        fontSize: 9.5,
-        height: 15,
-        padX: 6.5,
-        bg: 'rgba(12, 14, 20, 0.68)',
-        border: tr.revealed ? 'rgba(255, 105, 97, 0.42)' : 'rgba(90, 200, 250, 0.36)',
-        textColor: tr.revealed ? '#fda4af' : '#bae6fd'
-      });
+      this.drawFramelessTag(
+        ctx,
+        sx,
+        sy + 13,
+        label,
+        tr.revealed ? '#fda4af' : '#bae6fd',
+        '#09101d',
+        9.5
+      );
     }
 
     // Draw crisp HUD lock-on chevrons over enemy units/towers inside spell blast preview
@@ -3102,16 +3835,16 @@ export class ArenaRenderer3D {
             card.spell && check.ok && this.spellLockTargets.length > 0
               ? ` · 命中 ${this.spellLockTargets.length}`
               : '';
-          const msg = check.ok ? `落点 · ${card.name}${lockSuffix}` : '不可部署';
-          this.drawGlassPill(ctx, sx, sy - 20, msg, {
-            fontSize: 10.5,
-            height: 18,
-            padX: 8,
-            bg: 'rgba(14, 15, 22, 0.78)',
-            border: check.ok ? 'rgba(90, 200, 250, 0.5)' : 'rgba(255, 69, 58, 0.52)',
-            textColor: check.ok ? '#f5f5f7' : '#fecaca',
-            dotColor: pinCol
-          });
+          const msg = check.ok ? `${card.name}${lockSuffix}` : '不可部署';
+          this.drawFramelessTag(
+            ctx,
+            sx,
+            card.spell ? sy - 20 : sy - 38,
+            msg,
+            check.ok ? '#f8fafc' : '#fecaca',
+            check.ok ? '#0a1224' : '#450a0a',
+            11
+          );
         }
       }
     }
@@ -3292,6 +4025,32 @@ export class ArenaRenderer3D {
     ctx.restore();
   }
 
+  private drawFramelessTag(
+    ctx: CanvasRenderingContext2D,
+    cx: number,
+    cy: number,
+    text: string,
+    textColor: string,
+    strokeColor = '#071124',
+    fontSize = 10.5
+  ): void {
+    ctx.save();
+    ctx.font = `900 ${fontSize}px ${HUD_FONT}`;
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.lineJoin = 'round';
+    ctx.lineWidth = Math.max(2.6, fontSize * 0.28);
+    ctx.strokeStyle = strokeColor;
+    ctx.shadowColor = 'rgba(0, 0, 0, 0.55)';
+    ctx.shadowBlur = 3;
+    ctx.shadowOffsetY = 1.4;
+    ctx.strokeText(text, cx, cy);
+    ctx.shadowColor = 'transparent';
+    ctx.fillStyle = textColor;
+    ctx.fillText(text, cx, cy);
+    ctx.restore();
+  }
+
   private drawCallout(
     ctx: CanvasRenderingContext2D,
     v: { x: number; y: number; text?: string; color?: string; ttl: number; maxTtl: number }
@@ -3310,19 +4069,18 @@ export class ArenaRenderer3D {
     ctx.translate(this.tmpHudPt.sx, this.tmpHudPt.sy - progress * 26);
     ctx.scale(popScale, popScale);
 
-    ctx.font = `700 11.5px ${HUD_FONT}`;
-    const tw = ctx.measureText(v.text!).width;
-    ctx.fillStyle = 'rgba(14, 15, 20, 0.8)';
-    ctx.strokeStyle = v.color ?? 'rgba(255, 255, 255, 0.28)';
-    ctx.lineWidth = 0.85;
-    ctx.beginPath();
-    ctx.roundRect(-tw / 2 - 9, -11, tw + 18, 22, 999);
-    ctx.fill();
-    ctx.stroke();
-
+    ctx.font = `900 12px ${HUD_FONT}`;
     ctx.textAlign = 'center';
     ctx.textBaseline = 'middle';
-    ctx.fillStyle = v.color ?? '#f5f5f7';
+    ctx.lineJoin = 'round';
+    ctx.lineWidth = 3.2;
+    ctx.strokeStyle = '#090d1a';
+    ctx.shadowColor = 'rgba(0, 0, 0, 0.58)';
+    ctx.shadowBlur = 3;
+    ctx.shadowOffsetY = 1.5;
+    ctx.strokeText(v.text!, 0, 0.5);
+    ctx.shadowColor = 'transparent';
+    ctx.fillStyle = v.color ?? '#ffffff';
     ctx.fillText(v.text!, 0, 0.5);
     ctx.restore();
   }

@@ -133,6 +133,7 @@
         {
           "id": "bg_lobby_battle",
           "kind": "diamond_bg",
+          "visibleWhen": "!lobby3dActive",
           "wType": "fill",
           "hType": "fill"
         },
@@ -2719,7 +2720,9 @@
       "hType": "fill",
       "children": [
         {
+          "id": "bg_waiting",
           "kind": "diamond_bg",
+          "visibleWhen": "!lobby3dActive",
           "wType": "fill",
           "hType": "fill"
         },

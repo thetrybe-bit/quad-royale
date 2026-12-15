@@ -54,6 +54,67 @@ export function cloneWithRepeat(
 }
 
 let grassCache: TexturePair | null = null;
+let lobbyStudioBackdropCache: THREE.CanvasTexture | null = null;
+
+/**
+ * Cached 45-degree royal-blue Clash Royale studio backdrop texture for the Lobby 3D diorama showcase.
+ */
+export function getLobbyStudioBackdropTexture(): THREE.CanvasTexture {
+  if (lobbyStudioBackdropCache) return lobbyStudioBackdropCache;
+  const w = 512;
+  const h = 1024;
+  const canvas = document.createElement('canvas');
+  canvas.width = w;
+  canvas.height = h;
+  const ctx = canvas.getContext('2d');
+  if (!ctx) throw new Error('2D canvas unavailable for studio backdrop');
+
+  const bg = ctx.createLinearGradient(0, 0, 0, h);
+  bg.addColorStop(0, '#2A7EE8');
+  bg.addColorStop(0.46, '#1857BE');
+  bg.addColorStop(1, '#0D3478');
+  ctx.fillStyle = bg;
+  ctx.fillRect(0, 0, w, h);
+
+  // Subtle 45-degree royal diamond pattern matching QuadUI tokens
+  const s = 32;
+  ctx.fillStyle = 'rgba(130, 196, 255, 0.16)';
+  for (let py = -s; py <= h + s; py += s * 2) {
+    for (let px = -s; px <= w + s; px += s * 2) {
+      ctx.beginPath();
+      ctx.moveTo(px + s, py - s);
+      ctx.lineTo(px + s * 2, py);
+      ctx.lineTo(px + s, py + s);
+      ctx.lineTo(px, py);
+      ctx.closePath();
+      ctx.fill();
+    }
+  }
+
+  // Sunlit sky halo & center arena spotlight behind the floating island
+  const spot = ctx.createRadialGradient(w * 0.5, h * 0.41, 20, w * 0.5, h * 0.41, w * 0.72);
+  spot.addColorStop(0, 'rgba(116, 202, 255, 0.42)');
+  spot.addColorStop(0.55, 'rgba(64, 152, 245, 0.16)');
+  spot.addColorStop(1, 'rgba(13, 52, 120, 0)');
+  ctx.fillStyle = spot;
+  ctx.fillRect(0, 0, w, h);
+
+  // Soft perimeter studio vignette
+  const vig = ctx.createRadialGradient(w * 0.5, h * 0.45, w * 0.34, w * 0.5, h * 0.48, h * 0.62);
+  vig.addColorStop(0, 'rgba(0, 0, 0, 0)');
+  vig.addColorStop(1, 'rgba(5, 16, 44, 0.72)');
+  ctx.fillStyle = vig;
+  ctx.fillRect(0, 0, w, h);
+
+  lobbyStudioBackdropCache = finalizeTexture(
+    canvas,
+    true,
+    THREE.ClampToEdgeWrapping,
+    THREE.ClampToEdgeWrapping
+  );
+  return lobbyStudioBackdropCache;
+}
+
 export function getGrassTextures(): TexturePair {
   if (grassCache) return grassCache;
   const size = 512;
@@ -531,6 +592,10 @@ export function disposeProceduralTextureCaches(): void {
   if (contactShadowCache) {
     contactShadowCache.dispose();
     contactShadowCache = null;
+  }
+  if (lobbyStudioBackdropCache) {
+    lobbyStudioBackdropCache.dispose();
+    lobbyStudioBackdropCache = null;
   }
   for (const geo of shadowGeoCache.values()) {
     geo.dispose();

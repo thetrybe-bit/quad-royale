@@ -641,7 +641,7 @@ export class VoxelTowerRig {
     const collapsed = tower.destroyed || this.visualCollapsed;
     if (collapsed) {
       if (!this.rubbleBuilt) {
-        this.rubbleSmokeRemaining = 4.2;
+        this.rubbleSmokeRemaining = 24.0;
         this.rubbleSmokeTimer = 0.08;
       }
       this.ensureRubbleBuilt();
@@ -655,7 +655,7 @@ export class VoxelTowerRig {
         this.rubbleSmokeRemaining = Math.max(0, this.rubbleSmokeRemaining - dt);
         this.rubbleSmokeTimer -= dt;
         if (this.rubbleSmokeTimer <= 0) {
-          this.rubbleSmokeTimer = 0.28;
+          this.rubbleSmokeTimer = this.rubbleSmokeRemaining > 19.5 ? 0.28 : 0.72;
           tmpSmokePos.set(
             this.group.position.x + (Math.random() - 0.5) * 0.85,
             0.48 * TOWER_VISUAL_SCALE,

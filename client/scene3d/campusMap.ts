@@ -18,11 +18,18 @@ interface WaterWave {
   baseZ: number;
   speed: number;
   phase: number;
-  kind: 'ripple' | 'foam';
+  kind: 'ripple' | 'foam' | 'fall';
+}
+
+interface AnimatedPennant {
+  mesh: THREE.Mesh;
+  baseYaw: number;
+  phase: number;
 }
 
 export interface CampusMapHandle {
   group: THREE.Group;
+  setShowcaseMode: (lobbyShowcase: boolean) => void;
   update: (timeSec: number) => void;
   dispose: () => void;
 }
@@ -71,7 +78,7 @@ function hash2(a: number, b: number): number {
 
 function addFineVoxelTree(
   batch: VoxelBatcher,
-  group: THREE.Group,
+  shadowTarget: THREE.Group,
   cx: number,
   cz: number,
   sakura: boolean,
@@ -79,7 +86,7 @@ function addFineVoxelTree(
 ): void {
   const treeAo = createContactShadow(1.15 * scale, 1.15 * scale, 0.44, 0.052);
   treeAo.position.set(cx, 0.052, cz);
-  group.add(treeAo);
+  shadowTarget.add(treeAo);
   // Root flare + sculpted trunk + subtle upper branches
   for (const [rx, rz] of [
     [-0.14, 0],
@@ -226,8 +233,15 @@ function addCampusBench(batch: VoxelBatcher, x: number, z: number): void {
 
 export function buildCampusMap(): CampusMapHandle {
   const group = new THREE.Group();
+  const coreGroup = new THREE.Group();
+  const backdropGroup = new THREE.Group();
+  group.add(coreGroup);
+  group.add(backdropGroup);
+
   const batch = new VoxelBatcher();
+  const backdropBatch = new VoxelBatcher();
   const waves: WaterWave[] = [];
+  const pennants: AnimatedPennant[] = [];
   const ownedGeos: THREE.BufferGeometry[] = [];
   const ownedMats: THREE.Material[] = [];
   const ownedTextures: THREE.Texture[] = [];
@@ -284,7 +298,7 @@ export function buildCampusMap(): CampusMapHandle {
     lawnMesh.position.set(0, 0.042, lz);
     lawnMesh.receiveShadow = true;
     lawnMesh.castShadow = false;
-    group.add(lawnMesh);
+    coreGroup.add(lawnMesh);
   }
 
   // Mortar backing + textured cobblestone walkway strips (deduplicated by dimensions)
@@ -315,7 +329,7 @@ export function buildCampusMap(): CampusMapHandle {
     mesh.position.set(cx, 0.048, cz);
     mesh.receiveShadow = true;
     mesh.castShadow = false;
-    group.add(mesh);
+    coreGroup.add(mesh);
   };
 
   for (const laneX of [-5.0, 5.0]) {
@@ -333,7 +347,7 @@ export function buildCampusMap(): CampusMapHandle {
   const addAoBand = (w: number, d: number, cx: number, cz: number, opacity = 0.22) => {
     const band = createContactShadow(w / 2, d / 2, opacity, 0.045);
     band.position.set(cx, 0.045, cz);
-    group.add(band);
+    coreGroup.add(band);
   };
   for (const bankZ of [-1.26, 1.26]) {
     addAoBand(23.6, 0.65, 0, bankZ, 0.24);
@@ -424,7 +438,7 @@ export function buildCampusMap(): CampusMapHandle {
   const waterSurface = new THREE.Mesh(waterGeo, waterMat);
   waterSurface.position.set(0, -0.2, 0);
   waterSurface.receiveShadow = true;
-  group.add(waterSurface);
+  coreGroup.add(waterSurface);
 
   // Subtle animated shimmer specks
   for (let i = 0; i < 14; i++) {
@@ -439,7 +453,7 @@ export function buildCampusMap(): CampusMapHandle {
     const baseX = -10.5 + i * 1.6;
     const baseZ = ((i % 5) - 2) * 0.28;
     wave.position.set(baseX, -0.18, baseZ);
-    group.add(wave);
+    coreGroup.add(wave);
     waves.push({
       mesh: wave,
       baseX,
@@ -477,7 +491,7 @@ export function buildCampusMap(): CampusMapHandle {
         castShadow: false
       });
       foam.position.set(bx, -0.17, pz * 1.32);
-      group.add(foam);
+      coreGroup.add(foam);
       waves.push({ mesh: foam, baseX: bx, baseZ: pz * 1.32, speed: 0, phase: bx + pz, kind: 'foam' });
     }
 
@@ -505,13 +519,13 @@ export function buildCampusMap(): CampusMapHandle {
     deckMesh.position.set(bx, 0.17, 0);
     deckMesh.castShadow = true;
     deckMesh.receiveShadow = true;
-    group.add(deckMesh);
+    coreGroup.add(deckMesh);
 
     // Bridge approach contact shadows
     for (const approachZ of [-1.32, 1.32]) {
       const endAo = createContactShadow(bw * 0.56, 0.58, 0.45, 0.052);
       endAo.position.set(bx, 0.052, approachZ);
-      group.add(endAo);
+      coreGroup.add(endAo);
     }
 
     // Delicate micro-voxel balustrade railings + corner stone bollards + glowing lanterns
@@ -566,7 +580,7 @@ export function buildCampusMap(): CampusMapHandle {
       const tMesh = new THREE.Mesh(trackGeo, trackMat);
       tMesh.position.set(trackX, 0.048, halfZ);
       tMesh.receiveShadow = true;
-      group.add(tMesh);
+      coreGroup.add(tMesh);
 
       batch.add(trackX + sideSign * 0.45, 0.02, halfZ, 0.82, 0.05, 15.6, PALETTE.trackDark, {
         castShadow: false
@@ -610,7 +624,7 @@ export function buildCampusMap(): CampusMapHandle {
     // Lush 30-voxel campus trees along outer flanks
     const treeSpots = [-14.4, -11.2, -3.7, 3.7, 11.2, 14.4];
     treeSpots.forEach((tz, idx) => {
-      addFineVoxelTree(batch, group, sideSign * 11.35, tz, idx % 2 === 1, 0.92 + (idx % 2) * 0.14);
+      addFineVoxelTree(batch, coreGroup, sideSign * 11.35, tz, idx % 2 === 1, 0.92 + (idx % 2) * 0.14);
     });
 
     // Tall slender campus lamps
@@ -623,23 +637,241 @@ export function buildCampusMap(): CampusMapHandle {
   // End-zone fine stone balustrade wall, benches & sakura/oak trees behind Z = +-16
   for (const zSign of [-1, 1]) {
     const wz = zSign * 16.35;
-    batch.add(0, 0.14, wz, 18.2, 0.28, 0.44, PALETTE.stoneWall);
-    batch.add(0, 0.34, wz, 18.4, 0.1, 0.5, PALETTE.stoneTrim);
+    batch.add(-5.25, 0.14, wz, 7.7, 0.28, 0.44, PALETTE.stoneWall);
+    batch.add(5.25, 0.14, wz, 7.7, 0.28, 0.44, PALETTE.stoneWall);
+    batch.add(-5.25, 0.34, wz, 7.8, 0.1, 0.5, PALETTE.stoneTrim);
+    batch.add(5.25, 0.34, wz, 7.8, 0.1, 0.5, PALETTE.stoneTrim);
+    batch.add(0, 0.14, wz, 3.0, 0.22, 0.48, PALETTE.stoneTrim);
     for (let px = -8.5; px <= 8.5; px += 1.7) {
       batch.add(px, 0.32, wz, 0.34, 0.44, 0.56, PALETTE.plinthStone);
     }
 
     for (const tx of [-7.8, -4.6, 4.6, 7.8]) {
-      addFineVoxelTree(batch, group, tx, zSign * 17.65, Math.abs(tx) > 6, 0.95);
+      addFineVoxelTree(batch, coreGroup, tx, zSign * 17.65, Math.abs(tx) > 6, 0.95);
     }
     addFineCampusLamp(batch, -2.6, zSign * 16.75);
     addFineCampusLamp(batch, 2.6, zSign * 16.75);
   }
 
-  batch.build(group);
+  batch.build(coreGroup);
+
+  // =========================================================================
+  // 6. FULL 3D CAMPUS STADIUM PANORAMA (Battle / Preview / Replay only)
+  // Eliminates empty sky voids at top/bottom/sides with tiered landmarks.
+  // =========================================================================
+
+  // Deep outer meadow terrain skirt so extreme perspective tilt never reveals void
+  backdropBatch.add(0, -1.35, 0, 56, 0.9, 68, PALETTE.grassDeep, { castShadow: false });
+  backdropBatch.add(0, -0.82, 0, 52, 0.28, 64, 0x3b7624, { castShadow: false });
+
+  // Soft warm sunlit grass spotlight ring over central combat arena
+  const centerGlowGeo = new THREE.CircleGeometry(9.2, 40);
+  centerGlowGeo.rotateX(-Math.PI / 2);
+  const centerGlowMat = new THREE.MeshBasicMaterial({
+    color: 0xd9f99d,
+    transparent: true,
+    opacity: 0.085,
+    depthWrite: false
+  });
+  ownedGeos.push(centerGlowGeo);
+  ownedMats.push(centerGlowMat);
+  const centerGlow = new THREE.Mesh(centerGlowGeo, centerGlowMat);
+  centerGlow.position.set(0, 0.044, 0);
+  backdropGroup.add(centerGlow);
+
+  // Helper to mount animated swaying team pennant flags
+  const addTeamPennant = (px: number, py: number, pz: number, hex: number, phase: number): void => {
+    backdropBatch.add(px, py - 0.85, pz, 0.14, 2.1, 0.14, PALETTE.chrome);
+    backdropBatch.add(px, py + 0.24, pz, 0.22, 0.14, 0.22, PALETTE.gold);
+    const flag = makeBox(1.15, 0.62, 0.06, hex, { roughness: 0.72, castShadow: true });
+    flag.position.set(px + 0.56, py - 0.12, pz);
+    backdropGroup.add(flag);
+    pennants.push({ mesh: flag, baseYaw: 0, phase });
+  };
+
+  // --- A. North Clocktower Gatehouse & Academic Quadrangle (Z = -17.2 .. -29.0) ---
+  backdropBatch.add(0, -0.18, -21.8, 25.6, 0.6, 10.6, PALETTE.plinthStone, { castShadow: false });
+  backdropBatch.add(0, 0.16, -21.0, 22.8, 0.34, 8.2, PALETTE.stoneWall, { castShadow: false });
+  backdropBatch.add(0, 0.38, -20.8, 13.6, 0.32, 6.2, PALETTE.stoneTrim, { castShadow: false });
+
+  // Stepped terrace staircase leading to North Gatehouse
+  for (let s = 0; s < 4; s++) {
+    backdropBatch.add(0, 0.12 + s * 0.14, -17.6 - s * 0.55, 8.4 - s * 0.4, 0.18, 0.6, PALETTE.plinthStone);
+  }
+
+  // Grand North Clocktower Facade
+  backdropBatch.add(0, 2.15, -22.2, 9.6, 3.4, 3.2, PALETTE.creamBuilding);
+  backdropBatch.add(0, 4.1, -22.2, 3.8, 2.6, 3.4, PALETTE.creamShade);
+  backdropBatch.add(0, 2.05, -20.52, 4.4, 2.7, 0.42, PALETTE.stoneTrim);
+  backdropBatch.add(0, 1.55, -20.48, 2.2, 2.1, 0.32, PALETTE.charcoal, { castShadow: false }); // Arched gate recess
+  // Stone columns flanking arch
+  for (const cx of [-2.45, -1.45, 1.45, 2.45]) {
+    backdropBatch.add(cx, 1.95, -20.38, 0.46, 2.9, 0.46, PALETTE.stoneTrim);
+  }
+  // Warm amber arched upper windows
+  for (const wx of [-3.6, -2.9, 2.9, 3.6]) {
+    backdropBatch.add(wx, 2.65, -20.55, 0.52, 1.15, 0.16, PALETTE.warmLamp, {
+      emissive: PALETTE.warmLamp,
+      emissiveIntensity: 0.72,
+      castShadow: false
+    });
+  }
+  // Golden Clock Face & Tower Tiers
+  backdropBatch.add(0, 4.35, -20.44, 1.56, 1.56, 0.18, PALETTE.goldDark);
+  backdropBatch.add(0, 4.35, -20.36, 1.24, 1.24, 0.16, PALETTE.warmLamp, {
+    emissive: PALETTE.warmLamp,
+    emissiveIntensity: 0.5,
+    castShadow: false
+  });
+  // Crimson hipped roofs & gold finials
+  backdropBatch.add(0, 4.05, -22.2, 10.4, 0.65, 3.8, PALETTE.redDark);
+  backdropBatch.add(0, 4.55, -22.2, 9.2, 0.55, 3.1, PALETTE.redMain);
+  backdropBatch.add(0, 5.75, -22.2, 4.4, 0.65, 3.9, PALETTE.redDark);
+  backdropBatch.add(0, 6.32, -22.2, 3.4, 0.65, 3.0, PALETTE.redMain);
+  backdropBatch.add(0, 6.88, -22.2, 2.0, 0.55, 1.9, PALETTE.redLight);
+  backdropBatch.add(0, 7.55, -22.2, 0.34, 0.95, 0.34, PALETTE.gold, { emissive: PALETTE.goldDark, emissiveIntensity: 0.35 });
+
+  // Flanking Red Pavilion Wings
+  for (const wingX of [-7.8, 7.8]) {
+    backdropBatch.add(wingX, 1.6, -22.0, 4.6, 2.4, 3.0, PALETTE.creamBuilding);
+    backdropBatch.add(wingX, 3.02, -22.0, 5.0, 0.55, 3.4, PALETTE.redDark);
+    backdropBatch.add(wingX, 3.5, -22.0, 4.0, 0.52, 2.6, PALETTE.redMain);
+    backdropBatch.add(wingX, 1.8, -20.46, 1.6, 1.0, 0.14, PALETTE.warmLamp, {
+      emissive: PALETTE.warmLamp,
+      emissiveIntensity: 0.55,
+      castShadow: false
+    });
+  }
+  addTeamPennant(-5.0, 3.6, -18.8, PALETTE.redMain, 0.0);
+  addTeamPennant(5.0, 3.6, -18.8, PALETTE.redMain, 1.8);
+  addFineCampusLamp(backdropBatch, -4.4, -18.6);
+  addFineCampusLamp(backdropBatch, 4.4, -18.6);
+
+  // Outer North Tree Line
+  for (const [tx, tz, sak, sc] of [
+    [-11.8, -20.5, true, 1.12],
+    [-10.4, -24.6, false, 1.2],
+    [-4.8, -25.8, false, 1.25],
+    [4.8, -25.8, true, 1.25],
+    [10.4, -24.6, false, 1.2],
+    [11.8, -20.5, true, 1.12]
+  ] as const) {
+    addFineVoxelTree(backdropBatch, backdropGroup, tx, tz, sak, sc);
+  }
+
+  // --- B. South Ceremonial Grand Staircase (Z = +16.6 .. +25.5, matches CR bottom entrance) ---
+  backdropBatch.add(0, -0.35, 19.8, 25.0, 0.55, 7.8, PALETTE.plinthStone, { castShadow: false });
+  for (let step = 0; step < 6; step++) {
+    const stepW = 9.2 + step * 0.65;
+    const stepY = -0.02 - step * 0.22;
+    const stepZ = 17.1 + step * 0.85;
+    backdropBatch.add(0, stepY, stepZ, stepW, 0.24, 0.92, step % 2 === 0 ? PALETTE.stoneTrim : PALETTE.plinthStone);
+  }
+  // Heavy carved stone staircase cheek walls & glowing pillar lanterns
+  for (const sx of [-5.2, 5.2]) {
+    backdropBatch.add(sx, -0.15, 19.6, 0.85, 1.15, 5.4, PALETTE.stoneWall);
+    backdropBatch.add(sx, 0.48, 19.6, 0.98, 0.16, 5.6, PALETTE.stoneTrim);
+    addFineCampusLamp(backdropBatch, sx, 18.2);
+    addFineCampusLamp(backdropBatch, sx, 21.4);
+  }
+  addTeamPennant(-7.2, 2.35, 18.4, PALETTE.blueMain, 0.9);
+  addTeamPennant(7.2, 2.35, 18.4, PALETTE.blueMain, 2.7);
+  for (const [tx, tz, sak, sc] of [
+    [-9.6, 20.6, false, 1.12],
+    [-7.8, 23.2, true, 1.18],
+    [7.8, 23.2, true, 1.18],
+    [9.6, 20.6, false, 1.12]
+  ] as const) {
+    addFineVoxelTree(backdropBatch, backdropGroup, tx, tz, sak, sc);
+  }
+
+  // --- C. East & West Stadium Bleacher Pavilions + River Culvert Waterfalls ---
+  for (const sideSign of [-1, 1]) {
+    const standX = sideSign * 14.3;
+    for (const [wingZ, isNorth] of [
+      [-8.8, true],
+      [8.8, false]
+    ] as const) {
+      const canopyMain = isNorth ? PALETTE.redMain : PALETTE.blueMain;
+      const canopyDark = isNorth ? PALETTE.redDark : PALETTE.blueDark;
+
+      // Terraced stadium seat massif
+      backdropBatch.add(standX + sideSign * 0.9, 0.65, wingZ, 3.6, 1.6, 9.6, PALETTE.stoneWall);
+      backdropBatch.add(standX + sideSign * 1.45, 1.65, wingZ, 2.4, 1.4, 9.4, PALETTE.plinthStone);
+      // Canopy pillars & pitched striped team stadium roof
+      for (const pz of [wingZ - 4.1, wingZ, wingZ + 4.1]) {
+        backdropBatch.add(standX - sideSign * 0.55, 2.45, pz, 0.24, 3.1, 0.24, PALETTE.barkDark);
+        backdropBatch.add(standX + sideSign * 2.1, 2.95, pz, 0.26, 2.6, 0.26, PALETTE.barkDark);
+      }
+      backdropBatch.add(standX + sideSign * 0.85, 4.12, wingZ, 4.3, 0.36, 10.2, canopyDark);
+      backdropBatch.add(standX + sideSign * 0.85, 4.46, wingZ, 3.6, 0.34, 9.6, canopyMain);
+      backdropBatch.add(standX + sideSign * 0.85, 4.76, wingZ, 2.2, 0.26, 8.8, PALETTE.stoneTrim);
+
+      // Tall stadium floodlight pylon
+      const lightX = sideSign * 15.8;
+      const lightZ = isNorth ? -14.2 : 14.2;
+      backdropBatch.add(lightX, 2.6, lightZ, 0.34, 5.4, 0.34, PALETTE.charcoal);
+      backdropBatch.add(lightX - sideSign * 0.28, 5.35, lightZ, 0.9, 0.65, 1.4, PALETTE.slate);
+      backdropBatch.add(lightX - sideSign * 0.72, 5.35, lightZ, 0.14, 0.5, 1.2, PALETTE.warmLamp, {
+        emissive: PALETTE.warmLamp,
+        emissiveIntensity: 1.0,
+        castShadow: false
+      });
+    }
+
+    // River Stone Arch Culverts & Cascading Waterfalls at X = +-12.1
+    const culX = sideSign * 12.1;
+    backdropBatch.add(culX, 0.42, -1.35, 1.1, 1.6, 0.52, PALETTE.stoneWall);
+    backdropBatch.add(culX, 0.42, 1.35, 1.1, 1.6, 0.52, PALETTE.stoneWall);
+    backdropBatch.add(culX, 1.28, 0, 1.22, 0.55, 3.25, PALETTE.stoneTrim);
+    backdropBatch.add(culX, 1.62, 0, 1.32, 0.24, 3.4, PALETTE.mossStone);
+
+    const dropGeo = makeBox(0.32, 0.82, 1.65, PALETTE.riverWater, {
+      transparent: true,
+      opacity: 0.88,
+      roughness: 0.2,
+      castShadow: false
+    });
+    dropGeo.position.set(culX + sideSign * 0.46, -0.58, 0);
+    backdropGroup.add(dropGeo);
+    waves.push({
+      mesh: dropGeo,
+      baseX: culX + sideSign * 0.46,
+      baseZ: 0,
+      speed: 0,
+      phase: sideSign * 1.4,
+      kind: 'fall'
+    });
+
+    const plungeFoam = makeBox(0.75, 0.08, 1.75, PALETTE.riverFoam, {
+      transparent: true,
+      opacity: 0.72,
+      castShadow: false
+    });
+    plungeFoam.position.set(culX + sideSign * 0.75, -0.96, 0);
+    backdropGroup.add(plungeFoam);
+    waves.push({
+      mesh: plungeFoam,
+      baseX: culX + sideSign * 0.75,
+      baseZ: 0,
+      speed: 0,
+      phase: sideSign * 2.1,
+      kind: 'foam'
+    });
+
+    // Flanking outer forest trees along the side pavilions
+    for (const tz of [-16.2, -3.5, 3.5, 16.2]) {
+      addFineVoxelTree(backdropBatch, backdropGroup, sideSign * 16.8, tz, Math.abs(tz) < 5, 1.18);
+    }
+  }
+
+  backdropBatch.build(backdropGroup);
 
   return {
     group,
+    setShowcaseMode(lobbyShowcase: boolean) {
+      backdropGroup.visible = !lobbyShowcase;
+    },
     update(timeSec: number) {
       waterMap.offset.x = (timeSec * 0.045) % 1;
       waterBump.offset.x = (timeSec * 0.062) % 1;
@@ -649,18 +881,27 @@ export function buildCampusMap(): CampusMapHandle {
           const shifted = ((w.baseX + 11.2 + timeSec * w.speed) % span) - 11.2;
           w.mesh.position.x = shifted;
           w.mesh.position.y = -0.18 + Math.sin(timeSec * 3.4 + w.phase) * 0.016;
+        } else if (w.kind === 'fall') {
+          w.mesh.position.y = -0.58 + Math.sin(timeSec * 9.0 + w.phase) * 0.05;
         } else {
           w.mesh.position.x = w.baseX + Math.sin(timeSec * 2.5 + w.phase) * 0.12;
-          w.mesh.position.y = -0.17 + Math.cos(timeSec * 4.2 + w.phase) * 0.015;
+          w.mesh.position.y = w.mesh.position.y < -0.5
+            ? -0.96 + Math.cos(timeSec * 7.2 + w.phase) * 0.04
+            : -0.17 + Math.cos(timeSec * 4.2 + w.phase) * 0.015;
         }
+      }
+      for (const p of pennants) {
+        p.mesh.rotation.y = p.baseYaw + Math.sin(timeSec * 4.2 + p.phase) * 0.18;
       }
     },
     dispose() {
-      group.traverse((obj) => {
-        if (obj instanceof THREE.InstancedMesh) {
-          obj.dispose();
-        }
-      });
+      for (const g of [coreGroup, backdropGroup]) {
+        g.traverse((obj) => {
+          if (obj instanceof THREE.InstancedMesh) {
+            obj.dispose();
+          }
+        });
+      }
       for (const geo of ownedGeos) geo.dispose();
       for (const mat of ownedMats) mat.dispose();
       for (const tex of ownedTextures) tex.dispose();
@@ -668,6 +909,9 @@ export function buildCampusMap(): CampusMapHandle {
       ownedMats.length = 0;
       ownedTextures.length = 0;
       waves.length = 0;
+      pennants.length = 0;
+      coreGroup.clear();
+      backdropGroup.clear();
       group.clear();
     }
   };

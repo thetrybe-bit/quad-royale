@@ -235,6 +235,7 @@ export function projectQuadUiState(app: ClientAppState, audioMuted: boolean, now
     flags: {
       hasWaitingCode: Boolean(app.waitingRoomCode),
       hasReplays: app.replaySummaries.length > 0,
+      lobby3dActive: app.has3dRenderer,
       modeModalOpen: app.modeModalOpen,
       settingsModalOpen: app.settingsModalOpen,
       inLobby: !app.inActiveMatch && !app.previewMode && !app.replayMode && !app.waitingForMatch,

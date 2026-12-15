@@ -102,6 +102,7 @@ ProjectedUiState projectUiState(const ClientViewState& ui, const GameStateSnapsh
 
   // Flags
   st.flags["inLobby"] = (ui.screen == ScreenMode::Lobby);
+  st.flags["lobby3dActive"] = true;
   st.flags["modeModalOpen"] = ui.modeModalOpen;
   st.flags["settingsModalOpen"] = ui.settingsModalOpen;
   st.flags["showServerConfig"] = true;

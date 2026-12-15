@@ -108,6 +108,7 @@ export class ClientController {
 
     const initialState: ClientAppState = {
       lobbyTab: 'battle',
+      has3dRenderer: true,
       inActiveMatch: false,
       previewMode: false,
       replayMode: false,
@@ -277,6 +278,10 @@ export class ClientController {
 
   public setActiveInputField(field: 'room_code' | 'server_addr' | null): void {
     this.store.get().activeInputField = field;
+  }
+
+  public setHas3dRenderer(ok: boolean): void {
+    this.store.get().has3dRenderer = ok;
   }
 
   public updateInputText(field: 'room_code' | 'server_addr', rawValue: string): string {

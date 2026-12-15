@@ -73,6 +73,7 @@ struct TowerAnimState {
   float smokeTimer = 0.0f;
   float wakeBounceTimer = 0.0f;
   bool prevAwake = false;
+  bool rubbleSmokeSeeded = false;
   float worldX = 9.0f;
   float worldY = 16.0f;
   bool isKing = false;
@@ -122,6 +123,8 @@ class Renderer3D {
   uint32_t lastFrameInstances() const { return lastFrameInstances_; }
   const ModelLoadSummary& modelSummary() const { return modelSummary_; }
 
+  void setLobbyShowcase(bool enabled) { lobbyShowcase_ = enabled; }
+  bool isLobbyShowcase() const { return lobbyShowcase_; }
   void resetMatchVisuals();
   void clearDyingGhosts() { dyingGhosts_.clear(); }
   void triggerMatchStartSwoop();
@@ -181,6 +184,7 @@ class Renderer3D {
     bool castShadow = true;
     bool doubleSided = false;
     bool unlit = false;
+    bool isBackdropChunk = false;
   };
 
   struct DrawItem {
@@ -196,6 +200,7 @@ class Renderer3D {
     bool castShadow = true;
     bool doubleSided = false;
     bool unlit = false;
+    bool isBackdropChunk = false;
   };
 
   struct InstanceData {
@@ -250,6 +255,33 @@ class Renderer3D {
     bool isKing = false;
   };
 
+  struct PuffVfx {
+    DirectX::XMFLOAT3 pos = {0, 0, 0};
+    DirectX::XMFLOAT3 vel = {0, 0, 0};
+    DirectX::XMFLOAT4 color = {1, 1, 1, 1};
+    float startRadius = 0.22f;
+    float endRadius = 0.65f;
+    float life = 0.0f;
+    float maxLife = 0.55f;
+  };
+
+  struct SphereBlastVfx {
+    DirectX::XMFLOAT3 pos = {0, 0, 0};
+    DirectX::XMFLOAT4 color = {1, 1, 1, 1};
+    float startRadius = 0.35f;
+    float endRadius = 3.2f;
+    float life = 0.0f;
+    float maxLife = 0.48f;
+  };
+
+  struct LightningBoltVfx {
+    DirectX::XMFLOAT3 start = {0, 0, 0};
+    DirectX::XMFLOAT3 end = {0, 0, 0};
+    uint32_t seed = 1;
+    float life = 0.0f;
+    float maxLife = 0.34f;
+  };
+
   bool createRenderTargets(uint32_t width, uint32_t height);
   bool createShaders(std::string* outErr);
   bool createStates();
@@ -271,7 +303,10 @@ class Renderer3D {
       const JointPose& pose,
       float alphaOverride,
       bool castShadow,
-      float hitFlash = 0.0f);
+      float hitFlash = 0.0f,
+      int surfaceModeOverride = 0,
+      uint32_t emissiveTintHex = 0,
+      float emissiveIntensity = 0.0f);
   void emitGlbNodeRecursive(
       const GpuGlbModel& model,
       const std::vector<GlbMaterial>& mats,
@@ -281,6 +316,9 @@ class Renderer3D {
       float alphaOverride,
       bool castShadow,
       float hitFlash,
+      int surfaceModeOverride,
+      uint32_t emissiveTintHex,
+      float emissiveIntensity,
       int depth = 0);
 
   void emitBox(
@@ -292,6 +330,42 @@ class Renderer3D {
       bool castShadow = true,
       bool unlit = false,
       float hitFlash = 0.0f);
+  void emitSphere(
+      const DirectX::XMMATRIX& world,
+      uint32_t srgbHex,
+      float alpha = 1.0f,
+      uint32_t emissiveHex = 0,
+      float emissiveIntensity = 0.0f,
+      int surfaceMode = 0,
+      bool castShadow = false,
+      bool unlit = false);
+  void emitCone(
+      const DirectX::XMMATRIX& world,
+      uint32_t srgbHex,
+      float alpha = 1.0f,
+      uint32_t emissiveHex = 0,
+      float emissiveIntensity = 0.0f,
+      float metallic = 0.72f,
+      float roughness = 0.28f,
+      bool castShadow = false);
+  void emitAlignedSegment(
+      DirectX::XMFLOAT3 p0,
+      DirectX::XMFLOAT3 p1,
+      float thickness,
+      uint32_t srgbHex,
+      float alpha,
+      uint32_t emissiveHex,
+      float emissiveIntensity,
+      bool unlit = true);
+  void emitJaggedLightning(
+      DirectX::XMFLOAT3 p0,
+      DirectX::XMFLOAT3 p1,
+      int segments,
+      float jitter,
+      uint32_t seed,
+      float coreThickness,
+      float glowThickness,
+      float alpha);
   void emitRing(
       float x, float y, float z,
       float radius,
@@ -306,6 +380,7 @@ class Renderer3D {
       float alpha);
 
   void syncAndEmitEntities(const GameStateSnapshot& snap, float dt, float timeSec);
+  void emitLobbyPatrolUnits(float timeSec);
   void emitDeployOverlays(const GameStateSnapshot& snap, const std::string& selectedCardId, const DeployPreviewState& preview, float timeSec);
   void spawnParticleBurst(
       DirectX::XMFLOAT3 origin,
@@ -353,6 +428,8 @@ class Renderer3D {
   Microsoft::WRL::ComPtr<ID3D11VertexShader> shadowVs_;
   Microsoft::WRL::ComPtr<ID3D11VertexShader> blitVs_;
   Microsoft::WRL::ComPtr<ID3D11PixelShader> blitPs_;
+  Microsoft::WRL::ComPtr<ID3D11VertexShader> lobbyBgVs_;
+  Microsoft::WRL::ComPtr<ID3D11PixelShader> lobbyBgPs_;
   Microsoft::WRL::ComPtr<ID3D11InputLayout> inputLayout_;
   Microsoft::WRL::ComPtr<ID3D11Buffer> frameCb_;
   Microsoft::WRL::ComPtr<ID3D11Buffer> instanceVb_;
@@ -373,6 +450,8 @@ class Renderer3D {
   GpuMesh unitPlaneMesh_;
   GpuMesh unitRingMesh_;
   GpuMesh unitDiscMesh_;
+  GpuMesh unitSphereMesh_;
+  GpuMesh unitConeMesh_;
   std::vector<StaticChunk> campusChunks_;
 
   // Loaded GLB models + async background loader queue
@@ -405,8 +484,14 @@ class Renderer3D {
   std::vector<RingVfx> ringVfx_;
   std::vector<DyingUnitGhost> dyingGhosts_;
   std::vector<LaunchingCrown3D> launchingCrowns_;
+  std::vector<PuffVfx> puffVfx_;
+  std::vector<SphereBlastVfx> sphereBlastVfx_;
+  std::vector<LightningBoltVfx> lightningBoltVfx_;
+  std::unordered_map<std::string, DirectX::XMFLOAT3> projOrigins_;
   std::unordered_set<std::string> seenVfxIds_;
   std::vector<std::string> seenVfxOrder_;
+  bool lobbyShowcase_ = false;
+  float lastTimeSec_ = 0.0f;
 
   // Camera matrices (right-handed matching Three.js)
   DirectX::XMFLOAT4X4 viewMat_;

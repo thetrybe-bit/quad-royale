@@ -175,6 +175,7 @@ enum UIStateProjector {
 
         let flags: [String: Bool] = [
             "inLobby": inLobby,
+            "lobby3dActive": true,
             "isBotMatch": isBotMatch,
             "doubleElixir": isDouble,
             "elixirFullPulse": elixirFullPulse,

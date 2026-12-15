@@ -449,7 +449,7 @@ const lobbyBattleScreen: QuadNode = {
   wType: 'fill',
   hType: 'fill',
   children: [
-    { id: 'bg_lobby_battle', kind: 'diamond_bg', wType: 'fill', hType: 'fill' },
+    { id: 'bg_lobby_battle', kind: 'diamond_bg', visibleWhen: '!lobby3dActive', wType: 'fill', hType: 'fill' },
     {
       kind: 'vbox',
       wType: 'fill',
@@ -1281,7 +1281,7 @@ const waitingScreen: QuadNode = {
   wType: 'fill',
   hType: 'fill',
   children: [
-    { kind: 'diamond_bg', wType: 'fill', hType: 'fill' },
+    { id: 'bg_waiting', kind: 'diamond_bg', visibleWhen: '!lobby3dActive', wType: 'fill', hType: 'fill' },
     {
       kind: 'vbox',
       wType: 'fill',

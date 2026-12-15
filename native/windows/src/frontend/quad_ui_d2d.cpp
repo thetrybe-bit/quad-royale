@@ -979,27 +979,46 @@ void UiD2D::drawQuadElixirDrop(const QuadDrawOp& op, const QuadTokens& /*tokens*
 
 void UiD2D::drawQuadCrown(const QuadDrawOp& op, float timeSec) {
   if (!dc_) return;
+  bool earned = op.resolved.flag("earned", false);
+  if (!earned) {
+    // Match Clash Royale victory cushions: unearned crown slots remain clean plush velvet cushions.
+    return;
+  }
   D2D1_RECT_F r = toD2DRect(op.rect);
   float cx = (r.left + r.right) * 0.5f;
   float cy = (r.top + r.bottom) * 0.5f;
   float sz = std::min((r.right - r.left) * 0.92f, (r.bottom - r.top) * 1.15f);
-  bool earned = op.resolved.flag("earned", false);
   bool starburst = op.resolved.flag("starburst", false);
   bool blueBand = (op.resolved.str("teamBand", "blue") == "blue");
 
-  if (earned && starburst) {
-    float rayR = sz * 0.82f;
-    float spin = timeSec * 0.55f;
-    brush_->SetColor(colorFromHex(0xfef08a, 0.34f));
+  if (starburst) {
+    D2D1_GRADIENT_STOP hStops[2] = {
+        {0.0f, colorFromHex(0xfef08a, 0.42f)},
+        {1.0f, D2D1::ColorF(1.0f, 0.92f, 0.40f, 0.0f)},
+    };
+    ComPtr<ID2D1GradientStopCollection> hgsc;
+    ComPtr<ID2D1RadialGradientBrush> hrb;
+    float haloR = sz * 0.88f;
+    if (SUCCEEDED(dc_->CreateGradientStopCollection(hStops, 2, &hgsc)) &&
+        SUCCEEDED(dc_->CreateRadialGradientBrush(
+            D2D1::RadialGradientBrushProperties(D2D1::Point2F(cx, cy), D2D1::Point2F(0, 0), haloR, haloR * 0.86f),
+            hgsc.Get(), &hrb))) {
+      dc_->FillEllipse(D2D1::Ellipse(D2D1::Point2F(cx, cy), haloR, haloR * 0.86f), hrb.Get());
+    }
+
+    float spin = timeSec * 0.55f + 0.3927f;
     for (int i = 0; i < 8; ++i) {
+      float rayR = sz * ((i % 2 == 0) ? 0.78f : 0.58f);
       float ang = spin + static_cast<float>(i) * (kPiQ * 0.25f);
-      dc_->DrawLine(
-          D2D1::Point2F(cx, cy),
-          D2D1::Point2F(cx + std::cos(ang) * rayR, cy + std::sin(ang) * rayR),
-          brush_.Get(), 3.2f);
+      float sx = cx + std::cos(ang) * (sz * 0.16f);
+      float sy = cy + std::sin(ang) * (sz * 0.16f);
+      float ex = cx + std::cos(ang) * rayR;
+      float ey = cy + std::sin(ang) * rayR;
+      brush_->SetColor(colorFromHex((i % 2 == 0) ? 0xfef08a : 0xffffff, (i % 2 == 0) ? 0.28f : 0.18f));
+      dc_->DrawLine(D2D1::Point2F(sx, sy), D2D1::Point2F(ex, ey), brush_.Get(), (i % 2 == 0) ? 2.4f : 1.5f);
     }
   }
-  drawVectorCrown(cx, cy, sz, earned, 0.0f, blueBand);
+  drawVectorCrown(cx, cy, sz, true, 0.0f, blueBand);
 }
 
 void UiD2D::drawQuadSwallowRibbon(const QuadDrawOp& op) {
@@ -1143,6 +1162,7 @@ void UiD2D::drawQuadArenaPedestal(const QuadDrawOp& op, float timeSec) {
   if (w < 40.0f || h < 40.0f) return;
 
   const auto& p = op.resolved;
+  bool lobby3dActive = p.flag("lobby3dActive", false);
   std::string artKey = p.str("artKey", "arena_campus");
   std::string ribbonStyle = p.str("ribbonStyle", "bottom_classic");
   std::string ribbonText = p.str("ribbonText", "一阶竞技场");
@@ -1150,7 +1170,77 @@ void UiD2D::drawQuadArenaPedestal(const QuadDrawOp& op, float timeSec) {
   std::string subText = p.str("subText", "");
   D2D1_COLOR_F haloC = parseHexColor(p.str("haloHex", "#52B4FF"), 0.42f + 0.08f * std::sin(timeSec * 2.0f));
 
-  // Luminous sky-blue aura behind floating arena island
+  if (lobby3dActive) {
+    float plinthH = (h < 210.0f) ? 44.0f : 50.0f;
+    float plinthTop = r.bottom - plinthH - 2.0f;
+    float plinthBot = r.bottom - 2.0f;
+    D2D1_RECT_F plinthR = makeRectQ(cx - w * 0.43f, plinthTop, cx + w * 0.43f, plinthBot);
+
+    // Soft lower spotlight ellipse glow directly under the floating 3D diorama island
+    {
+      D2D1_COLOR_F spotInner = parseHexColor(p.str("haloHex", "#52B4FF"), 0.34f + 0.06f * std::sin(timeSec * 2.2f));
+      D2D1_GRADIENT_STOP stops[3] = {
+          {0.0f, colorFromHex(0x88d4ff, spotInner.a)},
+          {0.55f, spotInner},
+          {1.0f, D2D1::ColorF(0, 0, 0, 0)},
+      };
+      ComPtr<ID2D1GradientStopCollection> gsc;
+      ComPtr<ID2D1RadialGradientBrush> rb;
+      float spotCy = plinthTop - 12.0f;
+      if (SUCCEEDED(dc_->CreateGradientStopCollection(stops, 3, &gsc)) &&
+          SUCCEEDED(dc_->CreateRadialGradientBrush(
+              D2D1::RadialGradientBrushProperties(D2D1::Point2F(cx, spotCy), D2D1::Point2F(0, 0), w * 0.50f, 36.0f),
+              gsc.Get(), &rb))) {
+        dc_->FillEllipse(D2D1::Ellipse(D2D1::Point2F(cx, spotCy), w * 0.50f, 36.0f), rb.Get());
+      }
+      brush_->SetColor(D2D1::ColorF(0.01f, 0.05f, 0.14f, 0.46f));
+      dc_->FillEllipse(D2D1::Ellipse(D2D1::Point2F(cx, plinthTop - 2.0f), w * 0.38f, 9.5f), brush_.Get());
+    }
+
+    // Beveled stone/gold pedestal shelf trim anchored behind ribbon + title
+    fillRoundRect(makeRectQ(plinthR.left - 2.0f, plinthR.top + 4.5f, plinthR.right + 2.0f, plinthR.bottom + 3.5f),
+                  14.5f, colorFromHex(0x050c1b, 0.72f), colorFromHex(0x02060f, 0.85f), 1.6f);
+    fillRoundRect(makeRectQ(plinthR.left - 3.0f, plinthR.top - 1.5f, plinthR.right + 3.0f, plinthR.top + 8.0f),
+                  8.0f, colorFromHex(0xb45309), colorFromHex(0xfef08a, 0.72f), 1.2f);
+    auto plGrad = makeVertGrad3(dc_.Get(), cx, plinthR.top, plinthR.bottom,
+                                colorFromHex(0x2b5490), colorFromHex(0x162d54), colorFromHex(0x0c1932));
+    if (plGrad) dc_->FillRoundedRectangle(D2D1::RoundedRect(plinthR, 13.0f, 13.0f), plGrad.Get());
+    else fillRoundRect(plinthR, 13.0f, colorFromHex(0x18315c));
+    fillRoundRect(plinthR, 13.0f, D2D1::ColorF(0, 0, 0, 0), colorFromHex(0xfacc15, 0.90f), 2.0f);
+    fillRoundRect(makeRectQ(plinthR.left + 2.0f, plinthR.top + 2.0f, plinthR.right - 2.0f, plinthR.bottom - 2.0f),
+                  11.5f, D2D1::ColorF(0, 0, 0, 0), colorFromHex(0x93c5fd, 0.24f), 1.0f);
+
+    // Classic gold-orange scroll ribbon with tucked dark-amber tail wings
+    float ribW = std::min(w * 0.44f, 138.0f);
+    D2D1_RECT_F ribR = makeRectQ(cx - ribW * 0.5f, plinthR.top - 11.0f, cx + ribW * 0.5f, plinthR.top + 10.0f);
+    D2D1_RECT_F leftTail = makeRectQ(ribR.left - 11.0f, ribR.top + 3.0f, ribR.left + 5.0f, ribR.bottom + 2.0f);
+    D2D1_RECT_F rightTail = makeRectQ(ribR.right - 5.0f, ribR.top + 3.0f, ribR.right + 11.0f, ribR.bottom + 2.0f);
+    fillRoundRect(leftTail, 4.0f, colorFromHex(0x9a3412), colorFromHex(0x451a03), 1.4f);
+    fillRoundRect(rightTail, 4.0f, colorFromHex(0x9a3412), colorFromHex(0x451a03), 1.4f);
+    fillRoundRect(makeRectQ(ribR.left, ribR.top + 2.5f, ribR.right, ribR.bottom + 2.5f), 9.0f,
+                  colorFromHex(0x7c2d12), colorFromHex(0x3a1402), 1.4f);
+    auto rg = makeVertGrad3(dc_.Get(), cx, ribR.top, ribR.bottom,
+                            colorFromHex(0xffe15c), colorFromHex(0xf59e0b), colorFromHex(0xc96400));
+    if (rg) dc_->FillRoundedRectangle(D2D1::RoundedRect(ribR, 9.0f, 9.0f), rg.Get());
+    else fillRoundRect(ribR, 9.0f, colorFromHex(0xf59e0b));
+    fillRoundRect(ribR, 9.0f, D2D1::ColorF(0, 0, 0, 0), colorFromHex(0x451a03), 1.6f);
+    fillRoundRect(makeRectQ(ribR.left + 3.0f, ribR.top + 1.5f, ribR.right - 3.0f, ribR.top + 5.5f), 3.0f,
+                  D2D1::ColorF(1.0f, 0.98f, 0.85f, 0.36f));
+    drawQuadTextString(ribbonText, ribR, 10.5f, D2D1::ColorF(1, 1, 1, 1), colorFromHex(0x2e1002), 2.1f, 0.9f,
+                       DWRITE_TEXT_ALIGNMENT_CENTER, true, true, false);
+
+    drawQuadTextString(titleText, makeRectQ(plinthR.left + 8.0f, plinthR.top + 9.0f, plinthR.right - 8.0f, plinthR.bottom - 14.0f),
+                       17.0f, D2D1::ColorF(1, 1, 1, 1), colorFromHex(0x071022), 2.7f, 1.5f,
+                       DWRITE_TEXT_ALIGNMENT_CENTER, true, true, false);
+    if (!subText.empty()) {
+      drawQuadTextString(subText, makeRectQ(plinthR.left + 8.0f, plinthR.bottom - 17.5f, plinthR.right - 8.0f, plinthR.bottom - 2.0f),
+                         10.5f, colorFromHex(0xbfe0ff), colorFromHex(0x071022), 1.6f, 0.8f,
+                         DWRITE_TEXT_ALIGNMENT_CENTER, true, true, false);
+    }
+    return;
+  }
+
+  // Luminous sky-blue aura behind floating arena island (2D fallback)
   {
     D2D1_GRADIENT_STOP stops[2] = {{0.0f, haloC}, {1.0f, D2D1::ColorF(0, 0, 0, 0)}};
     ComPtr<ID2D1GradientStopCollection> gsc;
@@ -1385,23 +1475,46 @@ void UiD2D::drawQuadCardTile(const QuadDrawOp& op, const QuadTokens& tokens, flo
   if (rit != tokens.rarity.end()) rarityHexStr = rit->second;
   D2D1_COLOR_F rarityC = parseHexColor(rarityHexStr, cardAlpha);
 
+  float lipH = (h < 76.0f) ? 3.0f : 4.5f;
+
   if (selected) {
     fillRoundRect(makeRectQ(r.left - 3.5f, r.top - 3.5f, r.right + 3.5f, r.bottom + 3.5f), 12.5f,
-                  colorFromHex(0xfef08a, 0.52f * cardAlpha), D2D1::ColorF(1, 1, 1, 0.95f * cardAlpha), 1.8f);
+                  colorFromHex(0xfef08a, 0.56f * cardAlpha), D2D1::ColorF(1, 1, 1, 0.96f * cardAlpha), 1.9f);
   }
 
-  fillRoundRect(makeRectQ(r.left, r.top + 3.0f, r.right, r.bottom + 3.0f), 10.0f,
-                D2D1::ColorF(0.02f, 0.05f, 0.14f, 0.56f * cardAlpha));
+  // Soft cast drop shadow beneath the extruded 3D card slab
+  fillRoundRect(makeRectQ(r.left + 0.5f, r.top + lipH + 2.5f, r.right + 0.5f, r.bottom + 2.8f), 10.0f,
+                D2D1::ColorF(0.01f, 0.04f, 0.12f, 0.62f * cardAlpha));
 
   D2D1_COLOR_F borderC = selected
                              ? D2D1::ColorF(1, 1, 1, cardAlpha)
                              : (readyFlash > 0.05f ? colorFromHex(0xfef08a, cardAlpha)
                                                    : (disabled ? D2D1::ColorF(0.42f, 0.48f, 0.58f, 0.82f * cardAlpha) : rarityC));
-  fillRoundRect(r, 9.5f, disabled ? colorFromHex(0x202736, cardAlpha) : colorFromHex(0x162442, cardAlpha),
-                borderC, (selected || readyFlash > 0.05f) ? 2.6f : 2.2f);
 
-  float bottomCostPad = (costPlacement == "bottomCenter") ? 8.0f : 3.0f;
-  D2D1_RECT_F imgR = makeRectQ(r.left + 2.5f, r.top + 2.5f, r.right - 2.5f, r.bottom - bottomCostPad);
+  // 3D extruded lower rim thickness (4.5px deep sculpted plastic/metal lip)
+  D2D1_COLOR_F lipFill = darkenColor(borderC, disabled ? 0.36f : 0.42f);
+  D2D1_COLOR_F lipEdge = darkenColor(borderC, 0.24f);
+  lipFill.a = cardAlpha;
+  lipEdge.a = cardAlpha;
+  fillRoundRect(makeRectQ(r.left, r.top + 2.0f, r.right, r.bottom), 9.5f, lipFill, lipEdge, 1.4f);
+
+  // Sculpted upper card face sitting atop the 4.5px bottom lip
+  D2D1_RECT_F faceR = makeRectQ(r.left, r.top, r.right, r.bottom - lipH);
+  fillRoundRect(faceR, 9.5f, disabled ? colorFromHex(0x1f2636, cardAlpha) : colorFromHex(0x14223d, cardAlpha),
+                borderC, (selected || readyFlash > 0.05f) ? 2.6f : 2.3f);
+
+  // Rarity rim metallic highlight & top chamfer glint
+  D2D1_COLOR_F rimHi = D2D1::ColorF(
+      clampf(borderC.r * 1.18f + 0.12f, 0.0f, 1.0f),
+      clampf(borderC.g * 1.18f + 0.12f, 0.0f, 1.0f),
+      clampf(borderC.b * 1.18f + 0.12f, 0.0f, 1.0f),
+      (disabled ? 0.25f : 0.64f) * cardAlpha);
+  brush_->SetColor(rimHi);
+  dc_->DrawLine(D2D1::Point2F(faceR.left + 8.0f, faceR.top + 1.4f),
+                D2D1::Point2F(faceR.right - 8.0f, faceR.top + 1.4f), brush_.Get(), 1.4f);
+
+  float bottomCostPad = (costPlacement == "bottomCenter") ? 5.5f : 2.5f;
+  D2D1_RECT_F imgR = makeRectQ(faceR.left + 3.0f, faceR.top + 3.0f, faceR.right - 3.0f, faceR.bottom - bottomCostPad);
   ID2D1Bitmap1* bmp = getArt(artKey);
   if (!bmp && !cardId.empty()) bmp = getArt(cardId);
   if (!bmp && !artKey.empty()) bmp = getArt("art/cards/" + artKey + ".png");
@@ -1409,8 +1522,8 @@ void UiD2D::drawQuadCardTile(const QuadDrawOp& op, const QuadTokens& tokens, flo
   if (bmp) {
     if (disabled && rechargeFromBottom) {
       // V2 Clash Royale Bottom-to-Top Color Recharge Reveal!
-      drawBitmapFitQ(dc_.Get(), d2dFactory_.Get(), bmp, imgR, 7.2f, 0.34f * cardAlpha, true);
-      fillRoundRect(imgR, 7.2f, D2D1::ColorF(0.08f, 0.11f, 0.17f, 0.50f * cardAlpha));
+      drawBitmapFitQ(dc_.Get(), d2dFactory_.Get(), bmp, imgR, 7.0f, 0.34f * cardAlpha, true);
+      fillRoundRect(imgR, 7.0f, D2D1::ColorF(0.08f, 0.11f, 0.17f, 0.50f * cardAlpha));
 
       float imgH = std::max(1.0f, imgR.bottom - imgR.top);
       float fillPct = clampf(1.0f - curtain, 0.0f, 1.0f);
@@ -1418,7 +1531,7 @@ void UiD2D::drawQuadCardTile(const QuadDrawOp& op, const QuadTokens& tokens, flo
         float lineY = imgR.bottom - imgH * fillPct;
         D2D1_RECT_F revealClip = makeRectQ(imgR.left, lineY, imgR.right, imgR.bottom);
         dc_->PushAxisAlignedClip(revealClip, D2D1_ANTIALIAS_MODE_PER_PRIMITIVE);
-        drawBitmapFitQ(dc_.Get(), d2dFactory_.Get(), bmp, imgR, 7.2f, 0.96f * cardAlpha, true);
+        drawBitmapFitQ(dc_.Get(), d2dFactory_.Get(), bmp, imgR, 7.0f, 0.96f * cardAlpha, true);
         brush_->SetColor(colorFromHex(0xd946ef, 0.16f * cardAlpha));
         dc_->FillRectangle(revealClip, brush_.Get());
         dc_->PopAxisAlignedClip();
@@ -1429,19 +1542,70 @@ void UiD2D::drawQuadCardTile(const QuadDrawOp& op, const QuadTokens& tokens, flo
                       D2D1::Point2F(imgR.right - 1.0f, lineY), brush_.Get(), 2.0f);
       }
     } else {
-      drawBitmapFitQ(dc_.Get(), d2dFactory_.Get(), bmp, imgR, 7.2f, (disabled ? 0.46f : 1.0f) * cardAlpha, true);
+      drawBitmapFitQ(dc_.Get(), d2dFactory_.Get(), bmp, imgR, 7.0f, (disabled ? 0.46f : 1.0f) * cardAlpha, true);
     }
   } else {
     const CardDef* def = findCard(cardId);
-    fillRoundRect(imgR, 7.2f, def ? colorFromHex(def->accentHex, (disabled ? 0.35f : 0.75f) * cardAlpha)
+    fillRoundRect(imgR, 7.0f, def ? colorFromHex(def->accentHex, (disabled ? 0.35f : 0.75f) * cardAlpha)
                                   : colorFromHex(0x334155, cardAlpha));
   }
 
+  // Inset bevel card-well shadow + diagonal glass sheen across the portrait
+  {
+    float imgW = imgR.right - imgR.left;
+    float imgH = imgR.bottom - imgR.top;
+    if (imgW > 12.0f && imgH > 12.0f) {
+      dc_->PushAxisAlignedClip(imgR, D2D1_ANTIALIAS_MODE_PER_PRIMITIVE);
+      auto wellTopGrad = makeVertGrad2(
+          dc_.Get(), imgR.left, imgR.top, imgR.top + 7.5f,
+          D2D1::ColorF(0.01f, 0.03f, 0.08f, 0.56f * cardAlpha),
+          D2D1::ColorF(0.01f, 0.03f, 0.08f, 0.0f));
+      if (wellTopGrad) {
+        dc_->FillRectangle(makeRectQ(imgR.left, imgR.top, imgR.right, imgR.top + 7.5f), wellTopGrad.Get());
+      }
+      if (!disabled && d2dFactory_) {
+        ComPtr<ID2D1PathGeometry> sheenGeo;
+        if (SUCCEEDED(d2dFactory_->CreatePathGeometry(&sheenGeo)) && sheenGeo) {
+          ComPtr<ID2D1GeometrySink> sink;
+          if (SUCCEEDED(sheenGeo->Open(&sink)) && sink) {
+            sink->BeginFigure(D2D1::Point2F(imgR.left + imgW * 0.10f, imgR.top - 2.0f), D2D1_FIGURE_BEGIN_FILLED);
+            sink->AddLine(D2D1::Point2F(imgR.left + imgW * 0.44f, imgR.top - 2.0f));
+            sink->AddLine(D2D1::Point2F(imgR.left + imgW * 0.14f, imgR.bottom + 2.0f));
+            sink->AddLine(D2D1::Point2F(imgR.left - imgW * 0.18f, imgR.bottom + 2.0f));
+            sink->EndFigure(D2D1_FIGURE_END_CLOSED);
+            sink->Close();
+            brush_->SetColor(D2D1::ColorF(1.0f, 1.0f, 1.0f, 0.13f * cardAlpha));
+            dc_->FillGeometry(sheenGeo.Get(), brush_.Get());
+          }
+        }
+        ComPtr<ID2D1PathGeometry> glintGeo;
+        if (SUCCEEDED(d2dFactory_->CreatePathGeometry(&glintGeo)) && glintGeo) {
+          ComPtr<ID2D1GeometrySink> sink;
+          if (SUCCEEDED(glintGeo->Open(&sink)) && sink) {
+            sink->BeginFigure(D2D1::Point2F(imgR.left + imgW * 0.52f, imgR.top - 2.0f), D2D1_FIGURE_BEGIN_FILLED);
+            sink->AddLine(D2D1::Point2F(imgR.left + imgW * 0.62f, imgR.top - 2.0f));
+            sink->AddLine(D2D1::Point2F(imgR.left + imgW * 0.30f, imgR.bottom + 2.0f));
+            sink->AddLine(D2D1::Point2F(imgR.left + imgW * 0.20f, imgR.bottom + 2.0f));
+            sink->EndFigure(D2D1_FIGURE_END_CLOSED);
+            sink->Close();
+            brush_->SetColor(D2D1::ColorF(1.0f, 1.0f, 1.0f, 0.18f * cardAlpha));
+            dc_->FillGeometry(glintGeo.Get(), brush_.Get());
+          }
+        }
+      }
+      dc_->PopAxisAlignedClip();
+    }
+    fillRoundRect(imgR, 7.0f, D2D1::ColorF(0, 0, 0, 0),
+                  D2D1::ColorF(0.02f, 0.05f, 0.12f, 0.64f * cardAlpha), 1.6f);
+    fillRoundRect(makeRectQ(imgR.left + 1.0f, imgR.top + 1.0f, imgR.right - 1.0f, imgR.bottom - 1.0f), 6.2f,
+                  D2D1::ColorF(0, 0, 0, 0), D2D1::ColorF(1.0f, 1.0f, 1.0f, 0.12f * cardAlpha), 0.9f);
+  }
+
   if (!label.empty() && h >= 76.0f) {
-    float stripB = (costPlacement == "bottomCenter") ? (r.bottom - 14.0f) : (r.bottom - 3.0f);
-    float stripT = stripB - 16.0f;
-    D2D1_RECT_F nameStrip = makeRectQ(r.left + 2.5f, stripT, r.right - 2.5f, stripB);
-    fillRoundRect(nameStrip, 4.0f, D2D1::ColorF(0.03f, 0.05f, 0.10f, 0.78f * cardAlpha));
+    float stripB = (costPlacement == "bottomCenter") ? (faceR.bottom - 11.0f) : (faceR.bottom - 3.0f);
+    float stripT = stripB - 15.5f;
+    D2D1_RECT_F nameStrip = makeRectQ(faceR.left + 3.0f, stripT, faceR.right - 3.0f, stripB);
+    fillRoundRect(nameStrip, 4.0f, D2D1::ColorF(0.03f, 0.05f, 0.10f, 0.82f * cardAlpha));
     drawQuadTextString(label, nameStrip, (w < 80.0f) ? 9.5f : 10.5f,
                        disabled ? colorFromHex(0xcbd5e1, cardAlpha) : D2D1::ColorF(1, 1, 1, 0.98f * cardAlpha),
                        D2D1::ColorF(0.02f, 0.03f, 0.06f, 0.9f * cardAlpha), 1.4f, 0.8f,
@@ -1449,19 +1613,19 @@ void UiD2D::drawQuadCardTile(const QuadDrawOp& op, const QuadTokens& tokens, flo
   }
 
   if (readyFlash > 0.02f) {
-    fillRoundRect(r, 9.5f, D2D1::ColorF(1.0f, 0.98f, 0.82f, readyFlash * 0.36f),
+    fillRoundRect(faceR, 9.5f, D2D1::ColorF(1.0f, 0.98f, 0.82f, readyFlash * 0.36f),
                   colorFromHex(0xfef08a, readyFlash), 2.5f);
   }
 
   if (!badge.empty()) {
-    D2D1_RECT_F br = makeRectQ(r.right - 36.0f, r.top + 3.0f, r.right - 3.0f, r.top + 18.0f);
+    D2D1_RECT_F br = makeRectQ(faceR.right - 36.0f, faceR.top + 3.0f, faceR.right - 3.0f, faceR.top + 18.0f);
     fillRoundRect(br, 6.0f, colorFromHex(0x16a34a, cardAlpha), colorFromHex(0x86efac, cardAlpha), 1.1f);
     drawQuadTextString(badge, br, 9.5f, D2D1::ColorF(1, 1, 1, cardAlpha), colorFromHex(0x052e16, cardAlpha),
                        1.2f, 0.0f, DWRITE_TEXT_ALIGNMENT_CENTER, true, true, false);
   }
 
   if (!hotkey.empty()) {
-    D2D1_RECT_F hr = makeRectQ(r.right - 20.0f, r.top + 3.0f, r.right - 3.0f, r.top + 19.0f);
+    D2D1_RECT_F hr = makeRectQ(faceR.right - 20.0f, faceR.top + 3.0f, faceR.right - 3.0f, faceR.top + 19.0f);
     fillRoundRect(hr, 5.0f, D2D1::ColorF(0.04f, 0.07f, 0.14f, 0.84f * cardAlpha),
                   D2D1::ColorF(0.45f, 0.65f, 0.95f, 0.65f * cardAlpha), 1.0f);
     drawQuadTextString(hotkey, hr, 9.5f, colorFromHex(0xe2e8f0, cardAlpha), D2D1::ColorF(0, 0, 0, 0), 0.0f, 0.0f,
@@ -1471,11 +1635,11 @@ void UiD2D::drawQuadCardTile(const QuadDrawOp& op, const QuadTokens& tokens, flo
   if (cost > 0) {
     float dropSz = clampf(w * 0.25f, 16.0f, 22.0f);
     if (costPlacement == "bottomCenter") {
-      float dropY = (h < 76.0f) ? (r.bottom - 8.5f) : (r.bottom - 5.5f);
+      float dropY = (h < 76.0f) ? (r.bottom - 7.5f) : (r.bottom - 5.5f);
       drawElixirDropBadge((r.left + r.right) * 0.5f, dropY, dropSz,
                           std::to_string(cost), !disabled, false);
     } else {
-      drawElixirDropBadge(r.left + dropSz * 0.45f + 2.0f, r.top + dropSz * 0.52f + 1.0f, dropSz,
+      drawElixirDropBadge(faceR.left + dropSz * 0.45f + 2.0f, faceR.top + dropSz * 0.52f + 1.0f, dropSz,
                           std::to_string(cost), !disabled, false);
     }
   }
@@ -1637,6 +1801,74 @@ void UiD2D::drawQuadDragGhost(const backend::ClientViewState& ui, float /*W*/, f
                      DWRITE_TEXT_ALIGNMENT_CENTER, true, true, false);
 }
 
+static void drawVictoryConfettiLayer(
+    ID2D1DeviceContext* dc,
+    ID2D1SolidColorBrush* brush,
+    const D2D1_MATRIX_3X2_F& rootXform,
+    float logicalW,
+    float logicalH,
+    float timeSec,
+    bool foregroundPass) {
+  if (!dc || !brush || logicalW <= 0.0f || logicalH <= 0.0f) return;
+
+  static const D2D1_COLOR_F kPalette[6] = {
+      D2D1::ColorF(0.95f, 0.24f, 0.28f, 0.94f),  // crimson ribbon
+      D2D1::ColorF(0.24f, 0.56f, 0.98f, 0.94f),  // royal blue ribbon
+      D2D1::ColorF(0.99f, 0.80f, 0.14f, 0.96f),  // bright gold ribbon
+      D2D1::ColorF(0.98f, 0.44f, 0.44f, 0.92f),  // coral red
+      D2D1::ColorF(0.40f, 0.72f, 1.00f, 0.92f),  // sky blue
+      D2D1::ColorF(1.00f, 0.92f, 0.45f, 0.95f),  // pale gold
+  };
+
+  int count = foregroundPass ? 12 : 34;
+  float spanH = logicalH + 96.0f;
+  for (int i = 0; i < count; ++i) {
+    float seed = static_cast<float>(i + (foregroundPass ? 73 : 11));
+    float h0 = std::fmod(seed * 0.6180339f, 1.0f);
+    float h1 = std::fmod(seed * 0.3819660f, 1.0f);
+    float h2 = std::fmod(seed * 0.7548777f, 1.0f);
+    float h3 = std::fmod(seed * 0.5698403f, 1.0f);
+
+    float px = (0.04f + 0.92f * h0) * logicalW;
+    if (foregroundPass) {
+      // Keep foreground confetti framing outer margins & upper edge so text/buttons remain unobscured
+      px = (i % 2 == 0) ? (0.03f + 0.18f * h0) * logicalW : (0.79f + 0.18f * h0) * logicalW;
+    }
+    float fallSpeed = (foregroundPass ? 115.0f : 78.0f) + h1 * 64.0f;
+    float py = std::fmod(h2 * spanH + timeSec * fallSpeed, spanH) - 48.0f;
+    px += std::sin(timeSec * (1.8f + h3 * 1.4f) + seed * 1.7f) * (foregroundPass ? 22.0f : 16.0f);
+
+    float deg = (h1 * 360.0f) + timeSec * ((i % 2 == 0 ? 1.0f : -1.0f) * (75.0f + h2 * 95.0f));
+    float twist = std::cos(timeSec * (3.2f + h3 * 2.4f) + seed * 2.1f);
+    float scaleX = (twist >= 0.0f ? 1.0f : -1.0f) * std::max(0.22f, std::fabs(twist));
+    float rw = (foregroundPass ? 12.0f : 10.5f) + h2 * 5.0f;
+    float rh = (foregroundPass ? 5.5f : 4.8f) + h3 * 3.0f;
+
+    D2D1_COLOR_F col = kPalette[i % 6];
+    if (twist < 0.0f) {
+      col = D2D1::ColorF(col.r * 0.68f, col.g * 0.68f, col.b * 0.68f, col.a * 0.92f);
+    }
+
+    D2D1_MATRIX_3X2_F xf =
+        D2D1::Matrix3x2F::Scale(scaleX, 1.0f) *
+        D2D1::Matrix3x2F::Rotation(deg) *
+        D2D1::Matrix3x2F::Translation(px, py) *
+        rootXform;
+    dc->SetTransform(xf);
+
+    // Subtle cast shade behind twisted 3D ribbon + metallic top edge glint
+    brush->SetColor(D2D1::ColorF(0.02f, 0.04f, 0.10f, 0.34f));
+    dc->FillRoundedRectangle(D2D1::RoundedRect(makeRectQ(-rw * 0.5f + 1.0f, -rh * 0.5f + 2.0f, rw * 0.5f + 1.0f, rh * 0.5f + 2.0f), 1.4f, 1.4f), brush);
+
+    brush->SetColor(col);
+    dc->FillRoundedRectangle(D2D1::RoundedRect(makeRectQ(-rw * 0.5f, -rh * 0.5f, rw * 0.5f, rh * 0.5f), 1.5f, 1.5f), brush);
+
+    brush->SetColor(D2D1::ColorF(1.0f, 1.0f, 1.0f, twist > 0.25f ? 0.36f : 0.14f));
+    dc->FillRectangle(makeRectQ(-rw * 0.42f, -rh * 0.44f, rw * 0.42f, -rh * 0.12f), brush);
+  }
+  dc->SetTransform(rootXform);
+}
+
 void UiD2D::renderQuadScreens(
     const backend::ClientViewState& ui,
     const backend::ProjectedUiState& projected,
@@ -1648,6 +1880,18 @@ void UiD2D::renderQuadScreens(
 
   using backend::LobbyTab;
   using backend::ScreenMode;
+
+  QuadUiState qState = toSolverUiState(projected);
+  bool lobby3dActive = false;
+  if (auto it = qState.flags.find("lobby3dActive"); it != qState.flags.end()) {
+    lobby3dActive = it->second;
+  }
+  const bool is3dLobbyScreen =
+      lobby3dActive &&
+      ((ui.screen == ScreenMode::Lobby && ui.lobbyTab == LobbyTab::Battle) ||
+       (ui.screen == ScreenMode::Splash && ui.lobbyTab == LobbyTab::Battle &&
+        ui.splashStage == backend::SplashStage::Exiting) ||
+       ui.screen == ScreenMode::Waiting);
 
   const bool is3dBackdrop = (ui.screen == ScreenMode::Battle ||
                              ui.screen == ScreenMode::Replay ||
@@ -1669,23 +1913,20 @@ void UiD2D::renderQuadScreens(
     logicalH = quad_ui::gen::kDesignHeight;
     quadOffX_ = (W - logicalW * quadScale_) * 0.5f;
     quadOffY_ = (H - logicalH * quadScale_) * 0.5f;
-    if (std::fabs(quadOffX_) > 0.5f || std::fabs(quadOffY_) > 0.5f) {
+    if (!is3dLobbyScreen && (std::fabs(quadOffX_) > 0.5f || std::fabs(quadOffY_) > 0.5f)) {
       drawQuadDiamondBg(makeRectQ(0.0f, 0.0f, W, H), quadEngine_.tokens());
     }
   }
 
-  QuadUiState qState = toSolverUiState(projected);
-
   std::vector<quad_ui::gen::QuadScreenKey> stack;
-  if (ui.screen == ScreenMode::Lobby || ui.screen == ScreenMode::Waiting || ui.screen == ScreenMode::Splash) {
+  if (ui.screen == ScreenMode::Waiting) {
+    stack.push_back(quad_ui::gen::QuadScreenKey::Waiting);
+  } else if (ui.screen == ScreenMode::Lobby || ui.screen == ScreenMode::Splash) {
     switch (ui.lobbyTab) {
       case LobbyTab::Battle: stack.push_back(quad_ui::gen::QuadScreenKey::LobbyBattle); break;
       case LobbyTab::Deck: stack.push_back(quad_ui::gen::QuadScreenKey::LobbyDeck); break;
       case LobbyTab::Encyclopedia: stack.push_back(quad_ui::gen::QuadScreenKey::LobbyEncy); break;
       case LobbyTab::Replays: stack.push_back(quad_ui::gen::QuadScreenKey::LobbyReplays); break;
-    }
-    if (ui.screen == ScreenMode::Waiting) {
-      stack.push_back(quad_ui::gen::QuadScreenKey::Waiting);
     }
   } else if (ui.screen == ScreenMode::Battle) {
     stack.push_back(quad_ui::gen::QuadScreenKey::BattleHud);
@@ -1707,6 +1948,11 @@ void UiD2D::renderQuadScreens(
     stack.push_back(quad_ui::gen::QuadScreenKey::Toast);
   }
 
+  bool confettiActive = false;
+  if (auto it = qState.flags.find("myCrownBurst0"); it != qState.flags.end()) {
+    confettiActive = it->second;
+  }
+
   D2D1_MATRIX_3X2_F rootXform =
       D2D1::Matrix3x2F::Scale(quadScale_, quadScale_) *
       D2D1::Matrix3x2F::Translation(quadOffX_, quadOffY_);
@@ -1715,13 +1961,36 @@ void UiD2D::renderQuadScreens(
   for (auto sk : stack) {
     QuadLayoutResult lr = quadEngine_.evaluate(sk, logicalW, logicalH, qState);
     const QuadDrawOp* deferredHeroOrb = nullptr;
-    for (const auto& op : lr.ops) {
+    for (size_t i = 0; i < lr.ops.size(); ++i) {
+      const auto& op = lr.ops[i];
       if (op.kind == QuadNodeKind::ElixirDrop &&
           op.resolved.str("elixirStyle", "") == "hero_overlap") {
         deferredHeroOrb = &op;
         continue;
       }
-      drawQuadDrawOp(op, quadEngine_.tokens(), ui.timeSec);
+      if (op.kind == QuadNodeKind::ArenaPedestal) {
+        QuadDrawOp opCopy = op;
+        opCopy.resolved.bools["lobby3dActive"] = is3dLobbyScreen;
+        drawQuadDrawOp(opCopy, quadEngine_.tokens(), ui.timeSec);
+      } else if (sk == quad_ui::gen::QuadScreenKey::BattleHud &&
+                 ui.countdownPop > 0.01f &&
+                 op.kind == QuadNodeKind::Text &&
+                 op.resolved.num("fontSize", 0.0f) >= 24.0f) {
+        float sc = 1.0f + clampf(ui.countdownPop, 0.0f, 1.0f) * 0.16f;
+        float rcx = op.rect.x + op.rect.w * 0.5f;
+        float rcy = op.rect.y + op.rect.h * 0.5f;
+        dc_->SetTransform(
+            D2D1::Matrix3x2F::Scale(sc, sc, D2D1::Point2F(rcx, rcy)) * rootXform);
+        drawQuadDrawOp(op, quadEngine_.tokens(), ui.timeSec);
+        dc_->SetTransform(rootXform);
+      } else {
+        drawQuadDrawOp(op, quadEngine_.tokens(), ui.timeSec);
+      }
+
+      if (sk == quad_ui::gen::QuadScreenKey::ResultOverlay && confettiActive && i == 0) {
+        drawVictoryConfettiLayer(dc_.Get(), brush_.Get(), rootXform, logicalW, logicalH, ui.timeSec, false);
+      }
+
       if (deferredHeroOrb && op.kind == QuadNodeKind::ProgressBar &&
           op.resolved.str("elixirStyle", "") == "hero_overlap") {
         drawQuadDrawOp(*deferredHeroOrb, quadEngine_.tokens(), ui.timeSec);
@@ -1730,6 +1999,9 @@ void UiD2D::renderQuadScreens(
     }
     if (deferredHeroOrb) {
       drawQuadDrawOp(*deferredHeroOrb, quadEngine_.tokens(), ui.timeSec);
+    }
+    if (sk == quad_ui::gen::QuadScreenKey::ResultOverlay && confettiActive) {
+      drawVictoryConfettiLayer(dc_.Get(), brush_.Get(), rootXform, logicalW, logicalH, ui.timeSec, true);
     }
     for (auto& hr : lr.hits) lastQuadLayout_.hits.push_back(std::move(hr));
     for (const auto& [k, v] : lr.scrollContentHeights) lastQuadLayout_.scrollContentHeights[k] = v;

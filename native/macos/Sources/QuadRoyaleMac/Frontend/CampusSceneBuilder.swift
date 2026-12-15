@@ -595,6 +595,91 @@ enum ProceduralTextures {
         return ctx.makeImage()
     }
 
+    private static var cachedLobbyStudioBg: NSImage?
+
+    /// Cached 1024x1024 royal-blue 45-degree diamond studio backdrop for Lobby & Waiting 3D diorama showcase.
+    static func makeLobbyStudioBackgroundImage() -> NSImage? {
+        if let cached = cachedLobbyStudioBg { return cached }
+        let width = 1024
+        let height = 1024
+        guard let ctx = makeContext(width: width, height: height) else { return nil }
+        let colorSpace = CGColorSpaceCreateDeviceRGB()
+
+        let colors = [
+            NSColor(hex: 0x2A7EE8).cgColor,
+            NSColor(hex: 0x1857BE).cgColor,
+            NSColor(hex: 0x0D3478).cgColor
+        ] as CFArray
+        let locations: [CGFloat] = [0.0, 0.56, 1.0]
+        if let grad = CGGradient(colorsSpace: colorSpace, colors: colors, locations: locations) {
+            let center = CGPoint(x: CGFloat(width) * 0.5, y: CGFloat(height) * 0.52)
+            ctx.drawRadialGradient(
+                grad,
+                startCenter: center,
+                startRadius: 20.0,
+                endCenter: center,
+                endRadius: CGFloat(width) * 0.72,
+                options: [.drawsBeforeStartLocation, .drawsAfterEndLocation]
+            )
+        }
+
+        // Subtle 45-degree diamond lattice across the radial studio backdrop
+        ctx.saveGState()
+        ctx.translateBy(x: CGFloat(width) * 0.5, y: CGFloat(height) * 0.5)
+        ctx.rotate(by: .pi / 4.0)
+        let tile = 84
+        let halfSpan = 900
+        var row = -halfSpan / tile
+        while row <= halfSpan / tile {
+            var col = -halfSpan / tile
+            while col <= halfSpan / tile {
+                let x = CGFloat(col * tile)
+                let y = CGFloat(row * tile)
+                let checker = ((row + col) & 1) == 0
+                let dist = hypot(x, y) / 760.0
+                let fade = max(0.0, 1.0 - min(1.0, dist * 0.85))
+                if checker {
+                    ctx.setFillColor(NSColor(srgbRed: 0.42, green: 0.74, blue: 1.0, alpha: 0.085 * fade).cgColor)
+                } else {
+                    ctx.setFillColor(NSColor(srgbRed: 0.03, green: 0.14, blue: 0.42, alpha: 0.095 * fade).cgColor)
+                }
+                ctx.fill(CGRect(x: x + 2.0, y: y + 2.0, width: CGFloat(tile) - 4.0, height: CGFloat(tile) - 4.0))
+                if checker && fade > 0.12 {
+                    ctx.setStrokeColor(NSColor(srgbRed: 0.65, green: 0.86, blue: 1.0, alpha: 0.06 * fade).cgColor)
+                    ctx.setLineWidth(1.5)
+                    ctx.stroke(CGRect(x: x + 2.5, y: y + 2.5, width: CGFloat(tile) - 5.0, height: CGFloat(tile) - 5.0))
+                }
+                col += 1
+            }
+            row += 1
+        }
+        ctx.restoreGState()
+
+        // Soft studio glow behind the floating diorama centerpiece
+        let glowColors = [
+            NSColor(srgbRed: 0.44, green: 0.78, blue: 1.0, alpha: 0.28).cgColor,
+            NSColor(srgbRed: 0.20, green: 0.52, blue: 0.96, alpha: 0.12).cgColor,
+            NSColor(srgbRed: 0.08, green: 0.24, blue: 0.58, alpha: 0.0).cgColor
+        ] as CFArray
+        let glowLocs: [CGFloat] = [0.0, 0.45, 1.0]
+        if let glow = CGGradient(colorsSpace: colorSpace, colors: glowColors, locations: glowLocs) {
+            let glowCenter = CGPoint(x: CGFloat(width) * 0.5, y: CGFloat(height) * 0.56)
+            ctx.drawRadialGradient(
+                glow,
+                startCenter: glowCenter,
+                startRadius: 10.0,
+                endCenter: glowCenter,
+                endRadius: CGFloat(width) * 0.44,
+                options: [.drawsBeforeStartLocation]
+            )
+        }
+
+        guard let cg = ctx.makeImage() else { return nil }
+        let img = NSImage(cgImage: cg, size: NSSize(width: width, height: height))
+        cachedLobbyStudioBg = img
+        return img
+    }
+
     private static func makeContext(width: Int, height: Int) -> CGContext? {
         CGContext(
             data: nil,
@@ -615,19 +700,31 @@ final class CampusEnvironment {
     struct AnimatedWave {
         let node: SCNNode
         let baseX: Double
+        let baseY: Double
         let baseZ: Double
         let speed: Double
         let phase: Double
         let isRipple: Bool
+        let isWaterfall: Bool
     }
 
     let rootNode = SCNNode()
+    let coreDioramaNode = SCNNode()
+    let battleBackdropNode = SCNNode()
     private let waterMaterial: SCNMaterial
     private var waves: [AnimatedWave] = []
 
     private init(waterMaterial: SCNMaterial) {
         self.waterMaterial = waterMaterial
         self.rootNode.name = "CampusMap"
+        self.coreDioramaNode.name = "CampusCoreDiorama"
+        self.battleBackdropNode.name = "CampusBattleBackdrop"
+        self.rootNode.addChildNode(self.coreDioramaNode)
+        self.rootNode.addChildNode(self.battleBackdropNode)
+    }
+
+    func setShowcaseMode(_ showcase: Bool) {
+        battleBackdropNode.isHidden = showcase
     }
 
     func update(timeSec: Double) {
@@ -637,33 +734,54 @@ final class CampusEnvironment {
             SCNMatrix4MakeTranslation(shift, 0, 0)
         )
 
+        let skipBackdrop = battleBackdropNode.isHidden
         for w in waves {
-            if w.isRipple {
+            if w.isWaterfall {
+                if skipBackdrop { continue }
+                let cycle = (timeSec * w.speed + w.phase).truncatingRemainder(dividingBy: 1.0)
+                w.node.position = SCNVector3(
+                    CGFloat(w.baseX + sin(timeSec * 5.0 + w.phase) * 0.05),
+                    CGFloat(w.baseY - cycle * 0.24),
+                    CGFloat(w.baseZ + cos(timeSec * 4.2 + w.phase) * 0.06)
+                )
+            } else if w.isRipple {
                 let span = 22.4
                 let shifted = ((w.baseX + 11.2 + timeSec * w.speed).truncatingRemainder(dividingBy: span)) - 11.2
                 w.node.position = SCNVector3(
                     CGFloat(shifted),
-                    CGFloat(-0.18 + sin(timeSec * 3.4 + w.phase) * 0.016),
+                    CGFloat(w.baseY + sin(timeSec * 3.4 + w.phase) * 0.016),
                     CGFloat(w.baseZ)
                 )
             } else {
                 w.node.position = SCNVector3(
                     CGFloat(w.baseX + sin(timeSec * 2.5 + w.phase) * 0.12),
-                    CGFloat(-0.17 + cos(timeSec * 4.2 + w.phase) * 0.015),
+                    CGFloat(w.baseY + cos(timeSec * 4.2 + w.phase) * 0.015),
                     CGFloat(w.baseZ)
                 )
             }
         }
     }
 
+    static func applyAtmosphere(in scene: SCNScene, showcase: Bool) {
+        if showcase {
+            scene.background.contents = ProceduralTextures.makeLobbyStudioBackgroundImage() ?? NSColor(hex: 0x1857BE)
+            scene.fogColor = NSColor(hex: 0x1857BE)
+            scene.fogStartDistance = 420.0
+            scene.fogEndDistance = 680.0
+            scene.fogDensityExponent = 1.0
+        } else {
+            scene.background.contents = NSColor(hex: 0x8EC5E8)
+            scene.fogColor = NSColor(hex: 0xCDE4F5)
+            // Push fog well behind the 33-deg portrait camera frustum so enemy towers & turf stay crisp
+            scene.fogStartDistance = 128.0
+            scene.fogEndDistance = 220.0
+            scene.fogDensityExponent = 1.0
+        }
+    }
+
     @discardableResult
     static func setupLighting(in scene: SCNScene) -> SCNLight {
-        scene.background.contents = NSColor(hex: 0x8EC5E8)
-        scene.fogColor = NSColor(hex: 0xCDE4F5)
-        // Push fog well behind the portrait camera frustum so enemy towers & turf never wash out
-        scene.fogStartDistance = 128.0
-        scene.fogEndDistance = 220.0
-        scene.fogDensityExponent = 1.0
+        applyAtmosphere(in: scene, showcase: false)
 
         // Balanced Campus Ambient Fill (prevents milky overexposure, preserves deep saturated turf & shadows)
         let ambientNode = SCNNode()
@@ -674,35 +792,35 @@ final class CampusEnvironment {
         ambientNode.light = ambient
         scene.rootNode.addChildNode(ambientNode)
 
-        // Primary Sun Directional Light with Crisp Grounded Shadows covering all 4 arena corners
+        // Primary Warm Sculpted Sun Directional Light with Wider Grounded Shadow Coverage
         let sunNode = SCNNode()
-        sunNode.position = SCNVector3(CGFloat(18.0), CGFloat(28.0), CGFloat(15.0))
+        sunNode.position = SCNVector3(CGFloat(22.0), CGFloat(26.0), CGFloat(14.0))
         sunNode.look(at: SCNVector3(CGFloat(0.0), CGFloat(0.0), CGFloat(0.0)))
         let sun = SCNLight()
         sun.type = .directional
         sun.color = NSColor(hex: 0xFFF0D0)
-        sun.intensity = 1220.0
+        sun.intensity = 1240.0
         sun.castsShadow = true
         sun.shadowMode = .forward
-        sun.shadowColor = NSColor(white: 0.0, alpha: 0.46)
+        sun.shadowColor = NSColor(white: 0.0, alpha: 0.48)
         sun.shadowMapSize = CGSize(width: 2048, height: 2048)
         sun.shadowRadius = 2.1
         sun.shadowSampleCount = 8
         sun.automaticallyAdjustsShadowProjection = false
-        sun.orthographicScale = 23.0
+        sun.orthographicScale = 30.0
         sun.zNear = 4.0
-        sun.zFar = 95.0
+        sun.zFar = 112.0
         sunNode.light = sun
         scene.rootNode.addChildNode(sunNode)
 
         // Subtle Cool Sky Rim Light
         let rimNode = SCNNode()
-        rimNode.position = SCNVector3(CGFloat(-14.0), CGFloat(12.0), CGFloat(-16.0))
+        rimNode.position = SCNVector3(CGFloat(-16.0), CGFloat(14.0), CGFloat(-18.0))
         rimNode.look(at: SCNVector3(CGFloat(0.0), CGFloat(0.0), CGFloat(0.0)))
         let rim = SCNLight()
         rim.type = .directional
         rim.color = NSColor(hex: 0x7DB3E8)
-        rim.intensity = 240.0
+        rim.intensity = 250.0
         rim.castsShadow = false
         rimNode.light = rim
         scene.rootNode.addChildNode(rimNode)
@@ -725,10 +843,14 @@ final class CampusEnvironment {
         waterMat.transparency = 0.92
 
         let env = CampusEnvironment(waterMaterial: waterMat)
-        let shadowStaticContainer = SCNNode()
-        shadowStaticContainer.name = "CampusStaticShadowProps"
-        let noShadowStaticContainer = SCNNode()
-        noShadowStaticContainer.name = "CampusStaticNoShadowProps"
+        let coreShadowStaticContainer = SCNNode()
+        coreShadowStaticContainer.name = "CampusCoreStaticShadowProps"
+        let coreNoShadowStaticContainer = SCNNode()
+        coreNoShadowStaticContainer.name = "CampusCoreStaticNoShadowProps"
+        let backdropShadowStaticContainer = SCNNode()
+        backdropShadowStaticContainer.name = "CampusBackdropStaticShadowProps"
+        let backdropNoShadowStaticContainer = SCNNode()
+        backdropNoShadowStaticContainer.name = "CampusBackdropStaticNoShadowProps"
 
         func addBox(
             _ x: Double, _ y: Double, _ z: Double,
@@ -738,7 +860,8 @@ final class CampusEnvironment {
             roughness: Float = 0.88,
             metalness: Float = 0.02,
             emissiveHex: UInt32? = nil,
-            emissiveIntensity: CGFloat = 0.0
+            emissiveIntensity: CGFloat = 0.0,
+            backdrop: Bool = false
         ) {
             let geom = SCNBox(width: CGFloat(w), height: CGFloat(h), length: CGFloat(d), chamferRadius: 0)
             geom.materials = [
@@ -753,10 +876,18 @@ final class CampusEnvironment {
             let node = SCNNode(geometry: geom)
             node.position = SCNVector3(CGFloat(x), CGFloat(y), CGFloat(z))
             node.castsShadow = castShadow
-            if castShadow {
-                shadowStaticContainer.addChildNode(node)
+            if backdrop {
+                if castShadow {
+                    backdropShadowStaticContainer.addChildNode(node)
+                } else {
+                    backdropNoShadowStaticContainer.addChildNode(node)
+                }
             } else {
-                noShadowStaticContainer.addChildNode(node)
+                if castShadow {
+                    coreShadowStaticContainer.addChildNode(node)
+                } else {
+                    coreNoShadowStaticContainer.addChildNode(node)
+                }
             }
         }
 
@@ -794,12 +925,12 @@ final class CampusEnvironment {
             mesh.eulerAngles.x = -.pi / 2.0
             mesh.position = SCNVector3(CGFloat(0.0), CGFloat(0.042), CGFloat(lz))
             mesh.castsShadow = false
-            env.rootNode.addChildNode(mesh)
+            env.coreDioramaNode.addChildNode(mesh)
         }
 
         // Cobblestone Walkways & Plazas
         let cobbleImg = ProceduralTextures.makeCobbleTexture()
-        func addCobbleStrip(w: Double, d: Double, cx: Double, cz: Double) {
+        func addCobbleStrip(w: Double, d: Double, cx: Double, cz: Double, backdrop: Bool = false) {
             let mat = SCNMaterial()
             mat.lightingModel = .physicallyBased
             if let img = cobbleImg {
@@ -819,7 +950,11 @@ final class CampusEnvironment {
             node.eulerAngles.x = -.pi / 2.0
             node.position = SCNVector3(CGFloat(cx), CGFloat(0.048), CGFloat(cz))
             node.castsShadow = false
-            env.rootNode.addChildNode(node)
+            if backdrop {
+                env.battleBackdropNode.addChildNode(node)
+            } else {
+                env.coreDioramaNode.addChildNode(node)
+            }
         }
 
         for laneX in [-5.0, 5.0] {
@@ -868,7 +1003,7 @@ final class CampusEnvironment {
         waterNode.eulerAngles.x = -.pi / 2.0
         waterNode.position = SCNVector3(CGFloat(0.0), CGFloat(-0.2), CGFloat(0.0))
         waterNode.castsShadow = false
-        env.rootNode.addChildNode(waterNode)
+        env.coreDioramaNode.addChildNode(waterNode)
 
         // Animated water shimmer ripples
         let rippleMat = materials.voxel(hex: CampusPalette.riverFoam, roughness: 0.3, opacity: 0.48)
@@ -881,15 +1016,17 @@ final class CampusEnvironment {
             let baseZ = Double((i % 5) - 2) * 0.28
             waveNode.position = SCNVector3(CGFloat(baseX), CGFloat(-0.18), CGFloat(baseZ))
             waveNode.castsShadow = false
-            env.rootNode.addChildNode(waveNode)
+            env.coreDioramaNode.addChildNode(waveNode)
             env.waves.append(
                 AnimatedWave(
                     node: waveNode,
                     baseX: baseX,
+                    baseY: -0.18,
                     baseZ: baseZ,
                     speed: 0.55 + Double(i % 4) * 0.12,
                     phase: Double(i) * 0.9,
-                    isRipple: true
+                    isRipple: true,
+                    isWaterfall: false
                 )
             )
         }
@@ -922,15 +1059,17 @@ final class CampusEnvironment {
                 let foamNode = SCNNode(geometry: foamBox)
                 foamNode.position = SCNVector3(CGFloat(bridgeX), CGFloat(-0.17), CGFloat(pz * 1.32))
                 foamNode.castsShadow = false
-                env.rootNode.addChildNode(foamNode)
+                env.coreDioramaNode.addChildNode(foamNode)
                 env.waves.append(
                     AnimatedWave(
                         node: foamNode,
                         baseX: bridgeX,
+                        baseY: -0.17,
                         baseZ: pz * 1.32,
                         speed: 0,
                         phase: bridgeX + pz,
-                        isRipple: false
+                        isRipple: false,
+                        isWaterfall: false
                     )
                 )
             }
@@ -951,7 +1090,7 @@ final class CampusEnvironment {
             let deckNode = SCNNode(geometry: deckGeom)
             deckNode.position = SCNVector3(CGFloat(bridgeX), CGFloat(0.17), CGFloat(0.0))
             deckNode.castsShadow = true
-            env.rootNode.addChildNode(deckNode)
+            env.coreDioramaNode.addChildNode(deckNode)
 
             // Side railings, balusters, corner bollards & warm bridge lanterns
             for rx in [bridgeX - bridgeW / 2.0 + 0.1, bridgeX + bridgeW / 2.0 - 0.1] {
@@ -983,20 +1122,21 @@ final class CampusEnvironment {
         }
 
         // 5. Campus Perimeter (Running tracks, hedges, bleachers, benches, trees, lamps, walls)
-        func addCampusLamp(x: Double, z: Double) {
-            addBox(x, 0.09, z, 0.26, 0.18, 0.26, hex: CampusPalette.charcoal)
-            addBox(x, 0.86, z, 0.09, 1.2, 0.09, hex: CampusPalette.charcoal)
-            addBox(x, 1.5, z, 0.28, 0.08, 0.28, hex: CampusPalette.charcoal)
+        func addCampusLamp(x: Double, z: Double, yBase: Double = 0.0, backdrop: Bool = false) {
+            addBox(x, yBase + 0.09, z, 0.26, 0.18, 0.26, hex: CampusPalette.charcoal, backdrop: backdrop)
+            addBox(x, yBase + 0.86, z, 0.09, 1.2, 0.09, hex: CampusPalette.charcoal, backdrop: backdrop)
+            addBox(x, yBase + 1.5, z, 0.28, 0.08, 0.28, hex: CampusPalette.charcoal, backdrop: backdrop)
             addBox(
-                x, 1.63, z, 0.22, 0.22, 0.22,
+                x, yBase + 1.63, z, 0.22, 0.22, 0.22,
                 hex: CampusPalette.warmLamp,
                 castShadow: false,
                 roughness: 0.25,
                 emissiveHex: CampusPalette.warmLamp,
-                emissiveIntensity: 0.9
+                emissiveIntensity: 0.9,
+                backdrop: backdrop
             )
-            addBox(x, 1.78, z, 0.3, 0.07, 0.3, hex: CampusPalette.charcoal)
-            addBox(x, 1.84, z, 0.14, 0.07, 0.14, hex: CampusPalette.goldDark)
+            addBox(x, yBase + 1.78, z, 0.3, 0.07, 0.3, hex: CampusPalette.charcoal, backdrop: backdrop)
+            addBox(x, yBase + 1.84, z, 0.14, 0.07, 0.14, hex: CampusPalette.goldDark, backdrop: backdrop)
         }
 
         func addBleachers(x: Double, z: Double, facingSign: Double) {
@@ -1020,10 +1160,10 @@ final class CampusEnvironment {
             addBox(x + 0.13, 0.4, z, 0.05, 0.14, 0.84, hex: CampusPalette.benchWood)
         }
 
-        func addVoxelTree(cx: Double, cz: Double, sakura: Bool, scale: Double) {
+        func addVoxelTree(cx: Double, cz: Double, sakura: Bool, scale: Double, backdrop: Bool = false) {
             // Trunk
-            addBox(cx, 0.56 * scale, cz, 0.22 * scale, 1.12 * scale, 0.22 * scale, hex: CampusPalette.barkWood)
-            addBox(cx, 0.09 * scale, cz, 0.34 * scale, 0.18 * scale, 0.34 * scale, hex: CampusPalette.barkDark)
+            addBox(cx, 0.56 * scale, cz, 0.22 * scale, 1.12 * scale, 0.22 * scale, hex: CampusPalette.barkWood, backdrop: backdrop)
+            addBox(cx, 0.09 * scale, cz, 0.34 * scale, 0.18 * scale, 0.34 * scale, hex: CampusPalette.barkDark, backdrop: backdrop)
 
             // Clustered foliage canopy voxels
             let colA = sakura ? CampusPalette.sakuraDeep : CampusPalette.leafShadow
@@ -1053,7 +1193,8 @@ final class CampusEnvironment {
                     c.3 * scale,
                     c.3 * 0.92 * scale,
                     c.3 * scale,
-                    hex: col
+                    hex: col,
+                    backdrop: backdrop
                 )
             }
         }
@@ -1124,16 +1265,293 @@ final class CampusEnvironment {
             addCampusLamp(x: 2.6, z: zSign * 16.75)
         }
 
-        // Flatten static campus props cleanly separated by shadow-casting state
-        let flattenedShadow = shadowStaticContainer.flattenedClone()
-        flattenedShadow.name = "CampusStaticShadowFlattened"
-        flattenedShadow.castsShadow = true
-        env.rootNode.addChildNode(flattenedShadow)
+        // 6. Battle Stadium Panorama & Extended Campus Perimeter (hidden during Lobby/Waiting 3D Diorama Showcase)
+        func addGrassApron(cx: Double, cz: Double, w: Double, d: Double) {
+            addBox(cx, -0.42, cz, w, 0.78, d, hex: CampusPalette.grassDeep, castShadow: false, backdrop: true)
+            let mat = SCNMaterial()
+            mat.lightingModel = .physicallyBased
+            if let img = grassImg {
+                mat.diffuse.contents = img
+            } else {
+                mat.diffuse.contents = NSColor(hex: CampusPalette.grassLight)
+            }
+            mat.diffuse.wrapS = .repeat
+            mat.diffuse.wrapT = .repeat
+            mat.diffuse.contentsTransform = SCNMatrix4MakeScale(CGFloat(w * 0.5), CGFloat(d * 0.5), 1.0)
+            mat.roughness.contents = NSNumber(value: 0.94)
+            mat.metalness.contents = NSNumber(value: 0.0)
+            let plane = SCNPlane(width: CGFloat(w), height: CGFloat(d))
+            plane.materials = [mat]
+            let node = SCNNode(geometry: plane)
+            node.eulerAngles.x = -.pi / 2.0
+            node.position = SCNVector3(CGFloat(cx), CGFloat(0.04), CGFloat(cz))
+            node.castsShadow = false
+            env.battleBackdropNode.addChildNode(node)
+        }
 
-        let flattenedNoShadow = noShadowStaticContainer.flattenedClone()
-        flattenedNoShadow.name = "CampusStaticNoShadowFlattened"
-        flattenedNoShadow.castsShadow = false
-        env.rootNode.addChildNode(flattenedNoShadow)
+        // Outer terrain skirts spanning X in [-26, 26], Z in [-31, 31] for zero empty sky voids
+        addGrassApron(cx: -19.2, cz: -16.1, w: 14.3, d: 29.8)
+        addGrassApron(cx: -19.2, cz: 16.1, w: 14.3, d: 29.8)
+        addGrassApron(cx: 19.2, cz: -16.1, w: 14.3, d: 29.8)
+        addGrassApron(cx: 19.2, cz: 16.1, w: 14.3, d: 29.8)
+        addGrassApron(cx: 0.0, cz: -24.9, w: 24.1, d: 12.2)
+        addGrassApron(cx: 0.0, cz: 24.9, w: 24.1, d: 12.2)
+
+        // Extended outer river channels & Stone River Culvert Arches with animated white waterfall foam
+        for sideSign in [-1.0, 1.0] {
+            let extX = sideSign * 19.1
+            addBox(extX, -0.86, 0.0, 14.2, 0.22, 2.4, hex: CampusPalette.riverBed, castShadow: false, backdrop: true)
+            for bankZ in [-1.06, 1.06] {
+                addBox(extX, 0.04, bankZ, 14.2, 0.16, 0.24, hex: CampusPalette.stoneWall, backdrop: true)
+                addBox(extX, -0.22, bankZ * 0.96, 14.2, 0.36, 0.18, hex: CampusPalette.slate, castShadow: false, backdrop: true)
+            }
+            let extWaterPlane = SCNPlane(width: 14.2, height: 1.94)
+            extWaterPlane.materials = [waterMat]
+            let extWaterNode = SCNNode(geometry: extWaterPlane)
+            extWaterNode.eulerAngles.x = -.pi / 2.0
+            extWaterNode.position = SCNVector3(CGFloat(extX), CGFloat(-0.2), CGFloat(0.0))
+            extWaterNode.castsShadow = false
+            env.battleBackdropNode.addChildNode(extWaterNode)
+
+            // Stone Culvert Arch Portal at X = +-12.55
+            let cx = sideSign * 12.55
+            for pz in [-1.32, 1.32] {
+                addBox(cx, 0.18, pz, 1.45, 0.65, 0.56, hex: CampusPalette.mossStone, backdrop: true)
+                addBox(cx, 0.62, pz, 1.38, 0.56, 0.5, hex: CampusPalette.stoneWall, backdrop: true)
+                addBox(cx, 0.96, pz * 0.9, 1.42, 0.34, 0.44, hex: CampusPalette.stoneTrim, backdrop: true)
+            }
+            addBox(cx, 1.15, 0.0, 1.5, 0.42, 3.25, hex: CampusPalette.stoneWall, backdrop: true)
+            addBox(cx, 1.42, 0.0, 1.62, 0.14, 3.4, hex: CampusPalette.stoneTrim, backdrop: true)
+            addBox(cx, 1.18, 0.0, 1.68, 0.52, 0.72, hex: CampusPalette.plinthStone, backdrop: true)
+            addBox(cx + sideSign * 0.35, 0.24, 0.0, 0.4, 1.1, 1.95, hex: CampusPalette.charcoal, castShadow: false, backdrop: true)
+
+            // Cascading white waterfall foam bars at culvert mouth
+            for fi in 0..<4 {
+                let foamW = 0.28 + Double(fi % 2) * 0.08
+                let foamBox = SCNBox(width: CGFloat(foamW), height: 0.12, length: 0.42, chamferRadius: 0)
+                foamBox.materials = [rippleMat]
+                let foamNode = SCNNode(geometry: foamBox)
+                let baseX = sideSign * 11.75 - sideSign * Double(fi) * 0.16
+                let baseY = -0.02 + Double(fi % 2) * 0.08
+                let baseZ = (Double(fi) - 1.5) * 0.42
+                foamNode.position = SCNVector3(CGFloat(baseX), CGFloat(baseY), CGFloat(baseZ))
+                foamNode.castsShadow = false
+                env.battleBackdropNode.addChildNode(foamNode)
+                env.waves.append(
+                    AnimatedWave(
+                        node: foamNode,
+                        baseX: baseX,
+                        baseY: baseY,
+                        baseZ: baseZ,
+                        speed: 1.45 + Double(fi) * 0.2,
+                        phase: Double(fi) * 0.25 + (sideSign > 0 ? 0.5 : 0.0),
+                        isRipple: false,
+                        isWaterfall: true
+                    )
+                )
+            }
+        }
+
+        // East & West Pitched-Roof Stadium Grandstands (X = +-12.6..15.8) + 4 Stadium Light Towers
+        for sideSign in [-1.0, 1.0] {
+            let teamSpecs: [(Double, UInt32, UInt32)] = [
+                (-6.2, CampusPalette.redMain, CampusPalette.redDark),
+                (6.2, CampusPalette.blueMain, CampusPalette.blueDark)
+            ]
+            for (gz, teamBright, teamDark) in teamSpecs {
+                let baseStandX = sideSign * 14.15
+                addBox(baseStandX, 0.18, gz, 3.4, 0.36, 7.2, hex: CampusPalette.stoneWall, backdrop: true)
+                for tier in 0..<4 {
+                    let tx = sideSign * (12.7 + Double(tier) * 0.72)
+                    let th = 0.42 + Double(tier) * 0.42
+                    addBox(tx, 0.36 + th * 0.5, gz, 0.68, th, 6.9, hex: CampusPalette.plinthStone, backdrop: true)
+                    let benchHex: UInt32 = (tier % 2 == 0) ? teamBright : CampusPalette.gold
+                    addBox(tx - sideSign * 0.06, 0.38 + th + 0.06, gz, 0.42, 0.09, 6.65, hex: benchHex, backdrop: true)
+                }
+                // Rear columns & pitched overhanging canopy roof
+                for colZ in [gz - 3.1, gz, gz + 3.1] {
+                    addBox(sideSign * 15.55, 1.95, colZ, 0.24, 3.6, 0.24, hex: CampusPalette.charcoal, backdrop: true)
+                    addBox(sideSign * 14.3, 3.72, colZ, 2.8, 0.16, 0.2, hex: CampusPalette.chrome, backdrop: true)
+                }
+                // Stepped pitched canopy layers (dark team base + brighter team upper ridge + white fascia)
+                addBox(sideSign * 14.7, 3.88, gz, 2.1, 0.24, 7.4, hex: teamDark, backdrop: true)
+                addBox(sideSign * 13.7, 4.02, gz, 1.7, 0.22, 7.4, hex: teamBright, backdrop: true)
+                addBox(sideSign * 12.8, 4.14, gz, 0.52, 0.16, 7.48, hex: CampusPalette.stoneTrim, backdrop: true)
+            }
+
+            // Twin Tall Stadium Light Towers per side (X = +-14.3, Z = +-12.6)
+            for ltZ in [-12.6, 12.6] {
+                let lx = sideSign * 14.35
+                addBox(lx, 0.35, ltZ, 0.82, 0.7, 0.82, hex: CampusPalette.plinthStone, backdrop: true)
+                addBox(lx, 3.9, ltZ, 0.36, 6.5, 0.36, hex: CampusPalette.charcoal, backdrop: true)
+                addBox(lx, 7.25, ltZ, 0.54, 0.24, 2.35, hex: CampusPalette.slate, backdrop: true)
+                addBox(lx - sideSign * 0.22, 7.55, ltZ, 0.28, 0.88, 2.25, hex: CampusPalette.charcoal, backdrop: true)
+                for bulbIdx in -1...1 {
+                    addBox(
+                        lx - sideSign * 0.38,
+                        7.55 + (bulbIdx == 0 ? 0.16 : -0.14),
+                        ltZ + Double(bulbIdx) * 0.68,
+                        0.12,
+                        0.32,
+                        0.46,
+                        hex: CampusPalette.warmLamp,
+                        castShadow: false,
+                        roughness: 0.2,
+                        emissiveHex: CampusPalette.warmLamp,
+                        emissiveIntensity: 1.2,
+                        backdrop: true
+                    )
+                }
+            }
+
+            // Outer park trees along campus flanks
+            for (idx, tz) in [-15.8, -11.5, -2.1, 2.1, 11.5, 15.8].enumerated() {
+                addVoxelTree(
+                    cx: sideSign * 16.8,
+                    cz: tz,
+                    sakura: (idx + Int(sideSign > 0 ? 1 : 0)) % 2 == 0,
+                    scale: 1.05 + Double(idx % 3) * 0.14,
+                    backdrop: true
+                )
+            }
+        }
+
+        // North Clocktower Gatehouse behind Red King Tower (Z = -16.8..-24.5)
+        addBox(0.0, 0.12, -17.35, 14.6, 0.24, 1.5, hex: CampusPalette.plinthStone, castShadow: false, backdrop: true)
+        addCobbleStrip(w: 13.8, d: 1.35, cx: 0.0, cz: -17.35, backdrop: true)
+        for step in 0..<3 {
+            let sz = -17.95 - Double(step) * 0.52
+            let sy = 0.22 + Double(step) * 0.24
+            let sw = 9.2 - Double(step) * 0.7
+            addBox(0.0, sy, sz, sw, 0.26, 0.56, hex: step % 2 == 0 ? CampusPalette.plinthStone : CampusPalette.stoneTrim, backdrop: true)
+        }
+        addCampusLamp(x: -4.6, z: -18.2, yBase: 0.25, backdrop: true)
+        addCampusLamp(x: 4.6, z: -18.2, yBase: 0.25, backdrop: true)
+
+        // Main Gatehouse Facade (X in [-9.8, 9.8], Z in [-23.8, -19.5])
+        addBox(0.0, 0.52, -21.7, 20.2, 1.04, 4.4, hex: CampusPalette.stoneWall, backdrop: true)
+        addBox(0.0, 2.7, -21.7, 19.6, 3.4, 4.1, hex: CampusPalette.creamBuilding, backdrop: true)
+        for px in [-9.5, -5.0, -2.0, 2.0, 5.0, 9.5] {
+            addBox(px, 2.45, -19.62, 0.54, 4.2, 0.34, hex: CampusPalette.creamShade, backdrop: true)
+        }
+        addBox(0.0, 4.55, -21.7, 20.4, 0.28, 4.6, hex: CampusPalette.stoneTrim, backdrop: true)
+        addBox(0.0, 5.02, -21.7, 20.1, 0.72, 4.35, hex: CampusPalette.redDark, backdrop: true)
+        addBox(0.0, 5.6, -21.7, 19.4, 0.54, 2.55, hex: CampusPalette.redMain, backdrop: true)
+        addBox(0.0, 5.95, -21.7, 19.6, 0.18, 0.42, hex: CampusPalette.goldDark, backdrop: true)
+
+        // Grand Entry Archway & Red Team Banners
+        addBox(0.0, 1.5, -19.6, 2.7, 2.45, 0.36, hex: CampusPalette.charcoal, castShadow: false, backdrop: true)
+        addBox(0.0, 2.86, -19.56, 3.15, 0.36, 0.42, hex: CampusPalette.stoneTrim, backdrop: true)
+        for bx in [-3.45, 3.45] {
+            addBox(bx, 3.38, -19.5, 0.96, 0.14, 0.18, hex: CampusPalette.gold, backdrop: true)
+            addBox(bx, 2.25, -19.52, 0.74, 2.15, 0.14, hex: CampusPalette.redMain, backdrop: true)
+            addBox(bx, 2.32, -19.44, 0.24, 1.5, 0.06, hex: CampusPalette.gold, backdrop: true)
+        }
+
+        // Warm Glowing Arched Campus Windows along facade
+        for wx in [-7.8, -6.2, -3.5, 3.5, 6.2, 7.8] {
+            addBox(wx, 2.85, -19.58, 0.92, 1.38, 0.18, hex: CampusPalette.charcoal, backdrop: true)
+            addBox(
+                wx, 2.88, -19.54, 0.68, 1.12, 0.14,
+                hex: CampusPalette.warmLamp,
+                castShadow: false,
+                roughness: 0.22,
+                emissiveHex: CampusPalette.warmLamp,
+                emissiveIntensity: 0.85,
+                backdrop: true
+            )
+            addBox(wx, 2.1, -19.52, 1.08, 0.16, 0.24, hex: CampusPalette.stoneTrim, backdrop: true)
+        }
+
+        // Central Hero Clocktower rising behind Red King Tower
+        addBox(0.0, 6.2, -21.55, 3.9, 3.6, 3.8, hex: CampusPalette.creamBuilding, backdrop: true)
+        addBox(0.0, 8.2, -21.55, 4.25, 0.28, 4.15, hex: CampusPalette.stoneTrim, backdrop: true)
+        addBox(0.0, 8.95, -21.55, 3.15, 1.25, 3.15, hex: CampusPalette.stoneWall, backdrop: true)
+        addBox(0.0, 9.85, -21.55, 3.45, 0.62, 3.45, hex: CampusPalette.redDark, backdrop: true)
+        addBox(0.0, 10.45, -21.55, 2.2, 0.64, 2.2, hex: CampusPalette.redMain, backdrop: true)
+        addBox(0.0, 11.1, -21.55, 0.95, 0.72, 0.95, hex: CampusPalette.redDark, backdrop: true)
+        addBox(0.0, 11.75, -21.55, 0.24, 0.85, 0.24, hex: CampusPalette.gold, backdrop: true)
+
+        // Gold Clock Emblem on South face of Clocktower
+        addBox(0.0, 6.3, -19.58, 1.95, 1.95, 0.22, hex: CampusPalette.stoneTrim, backdrop: true)
+        addBox(0.0, 6.3, -19.48, 1.66, 1.66, 0.18, hex: CampusPalette.goldDark, backdrop: true)
+        addBox(0.0, 6.3, -19.41, 1.36, 1.36, 0.14, hex: CampusPalette.creamBuilding, backdrop: true)
+        addBox(0.0, 6.52, -19.34, 0.11, 0.52, 0.08, hex: CampusPalette.charcoal, backdrop: true)
+        addBox(0.24, 6.3, -19.34, 0.44, 0.11, 0.08, hex: CampusPalette.charcoal, backdrop: true)
+
+        // Lush North Flanking Forest
+        for sideSign in [-1.0, 1.0] {
+            for (idx, pos) in [(11.5, -19.6), (13.6, -21.5), (15.8, -19.2), (12.4, -23.8), (15.0, -24.2), (17.5, -21.8)].enumerated() {
+                addVoxelTree(
+                    cx: sideSign * pos.0,
+                    cz: pos.1,
+                    sakura: idx % 2 == 0,
+                    scale: 1.02 + Double(idx % 3) * 0.16,
+                    backdrop: true
+                )
+            }
+        }
+
+        // South Ceremonial Staircase behind Blue King Tower (Z = +16.5..+23.5)
+        addBox(0.0, 0.2, 16.95, 15.8, 0.42, 1.35, hex: CampusPalette.plinthStone, backdrop: true)
+        addCobbleStrip(w: 14.8, d: 1.25, cx: 0.0, cz: 16.95, backdrop: true)
+        for step in 0..<5 {
+            let sz = 17.85 + Double(step) * 0.92
+            let sy = 0.22 - Double(step) * 0.14
+            let sw = 14.4 + Double(step) * 0.36
+            addBox(0.0, sy - 0.16, sz, sw, 0.34, 0.96, hex: step % 2 == 0 ? CampusPalette.plinthStone : CampusPalette.stoneTrim, backdrop: true)
+            for bx in [-sw * 0.5 - 0.32, sw * 0.5 + 0.32] {
+                addBox(bx, sy + 0.18, sz, 0.62, 0.54, 0.98, hex: CampusPalette.stoneWall, backdrop: true)
+                if step == 0 || step == 4 {
+                    addCampusLamp(x: bx, z: sz, yBase: sy + 0.44, backdrop: true)
+                }
+            }
+        }
+        addBox(0.0, -0.52, 22.8, 17.6, 0.36, 2.1, hex: CampusPalette.stoneWall, castShadow: false, backdrop: true)
+        addCobbleStrip(w: 16.2, d: 1.85, cx: 0.0, cz: 22.8, backdrop: true)
+
+        // Blue Team Ceremonial Banners flanking South Staircase
+        for bx in [-5.65, 5.65] {
+            addBox(bx, 1.45, 17.15, 0.16, 2.6, 0.16, hex: CampusPalette.charcoal, backdrop: true)
+            addBox(bx, 2.55, 17.15, 0.95, 0.12, 0.16, hex: CampusPalette.gold, backdrop: true)
+            addBox(bx, 1.72, 17.24, 0.72, 1.55, 0.12, hex: CampusPalette.blueMain, backdrop: true)
+            addBox(bx, 1.76, 17.31, 0.24, 1.05, 0.06, hex: CampusPalette.gold, backdrop: true)
+        }
+
+        // Lush South Flanking Courtyard Walls & Forest
+        for sideSign in [-1.0, 1.0] {
+            addBox(sideSign * 11.4, 0.28, 18.2, 5.2, 0.56, 0.54, hex: CampusPalette.stoneWall, backdrop: true)
+            for (idx, pos) in [(10.8, 19.6), (13.4, 19.2), (12.2, 22.2), (15.2, 21.4), (16.8, 18.8)].enumerated() {
+                addVoxelTree(
+                    cx: sideSign * pos.0,
+                    cz: pos.1,
+                    sakura: idx % 2 == 1,
+                    scale: 0.98 + Double(idx % 2) * 0.18,
+                    backdrop: true
+                )
+            }
+        }
+
+        // Flatten static campus props cleanly separated into Core Diorama vs Battle Backdrop
+        let coreShadow = coreShadowStaticContainer.flattenedClone()
+        coreShadow.name = "CampusCoreStaticShadowFlattened"
+        coreShadow.castsShadow = true
+        env.coreDioramaNode.addChildNode(coreShadow)
+
+        let coreNoShadow = coreNoShadowStaticContainer.flattenedClone()
+        coreNoShadow.name = "CampusCoreStaticNoShadowFlattened"
+        coreNoShadow.castsShadow = false
+        env.coreDioramaNode.addChildNode(coreNoShadow)
+
+        let backdropShadow = backdropShadowStaticContainer.flattenedClone()
+        backdropShadow.name = "CampusBackdropStaticShadowFlattened"
+        backdropShadow.castsShadow = true
+        env.battleBackdropNode.addChildNode(backdropShadow)
+
+        let backdropNoShadow = backdropNoShadowStaticContainer.flattenedClone()
+        backdropNoShadow.name = "CampusBackdropStaticNoShadowFlattened"
+        backdropNoShadow.castsShadow = false
+        env.battleBackdropNode.addChildNode(backdropNoShadow)
 
         return env
     }

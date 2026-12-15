@@ -29,6 +29,7 @@ final class MainWindowController: NSWindowController,
     private var frameTimer: Timer?
     private var lastFrameUptime: TimeInterval = ProcessInfo.processInfo.systemUptime
     private var idleThrottleCounter: Int = 0
+    private var isLobby3DShowcaseActive: Bool = false
     private var keyMonitor: Any?
 
     init(config: LaunchConfig) {
@@ -92,6 +93,8 @@ final class MainWindowController: NSWindowController,
 
         setupRootHierarchy(in: window)
         bindDelegates()
+        arenaView.setLobbyShowcase(true)
+        isLobby3DShowcaseActive = true
         installKeyboardShortcuts()
         startFrameLoop()
         backend.start()
@@ -286,7 +289,7 @@ final class MainWindowController: NSWindowController,
         quadUiView.tick(now: now)
 
         let active3D = backend.isLiveOrReplayOrSandbox
-        if !active3D {
+        if !active3D && !isLobby3DShowcaseActive {
             idleThrottleCounter += 1
             if idleThrottleCounter % 3 != 0 {
                 return
@@ -316,6 +319,11 @@ final class MainWindowController: NSWindowController,
         toast: Bool,
         stateOnly: Bool
     ) {
+        let showcaseAllowed = (state.flags["lobby3dActive"] ?? true)
+        let showcaseActive = !resultOverlay && showcaseAllowed && (waiting || baseScreen == .lobbyBattle)
+        isLobby3DShowcaseActive = showcaseActive
+        arenaView.setLobbyShowcase(showcaseActive)
+
         if stateOnly {
             quadUiView.updateStateOnly(state)
         } else {

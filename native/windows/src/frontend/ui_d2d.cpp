@@ -549,84 +549,251 @@ void UiD2D::drawElixirDropBadge(float cx, float cy, float size, const std::strin
 void UiD2D::drawVectorCrown(float cx, float cy, float size, bool earned, float flashAlpha, bool blueBand) {
   if (!dc_ || !d2dFactory_) return;
   float w = size;
-  float h = size * 0.74f;
+  float h = size * 0.78f;
   float l = cx - w * 0.5f;
   float r = cx + w * 0.5f;
   float t = cy - h * 0.52f;
   float b = cy + h * 0.48f;
-  float bandTop = b - h * 0.28f;
+  float curveDrop = h * 0.08f;
+  float bandTop = b - h * 0.30f;
 
-  ComPtr<ID2D1PathGeometry> geo;
-  if (SUCCEEDED(d2dFactory_->CreatePathGeometry(&geo))) {
+  // Front 5-prong sculpted crown silhouette with curved cylindrical base
+  ComPtr<ID2D1PathGeometry> frontGeo;
+  if (SUCCEEDED(d2dFactory_->CreatePathGeometry(&frontGeo))) {
     ComPtr<ID2D1GeometrySink> sink;
-    if (SUCCEEDED(geo->Open(&sink))) {
-      sink->BeginFigure(D2D1::Point2F(l + w * 0.09f, b), D2D1_FIGURE_BEGIN_FILLED);
-      sink->AddLine(D2D1::Point2F(l, t + h * 0.22f));
-      sink->AddLine(D2D1::Point2F(l + w * 0.26f, t + h * 0.50f));
+    if (SUCCEEDED(frontGeo->Open(&sink))) {
+      sink->BeginFigure(D2D1::Point2F(l + w * 0.09f, b - curveDrop * 0.5f), D2D1_FIGURE_BEGIN_FILLED);
+      sink->AddLine(D2D1::Point2F(l, t + h * 0.24f));
+      sink->AddLine(D2D1::Point2F(l + w * 0.18f, t + h * 0.48f));
+      sink->AddLine(D2D1::Point2F(l + w * 0.28f, t + h * 0.12f));
+      sink->AddLine(D2D1::Point2F(l + w * 0.39f, t + h * 0.44f));
       sink->AddLine(D2D1::Point2F(cx, t));
-      sink->AddLine(D2D1::Point2F(r - w * 0.26f, t + h * 0.50f));
-      sink->AddLine(D2D1::Point2F(r, t + h * 0.22f));
-      sink->AddLine(D2D1::Point2F(r - w * 0.09f, b));
+      sink->AddLine(D2D1::Point2F(r - w * 0.39f, t + h * 0.44f));
+      sink->AddLine(D2D1::Point2F(r - w * 0.28f, t + h * 0.12f));
+      sink->AddLine(D2D1::Point2F(r - w * 0.18f, t + h * 0.48f));
+      sink->AddLine(D2D1::Point2F(r, t + h * 0.24f));
+      sink->AddLine(D2D1::Point2F(r - w * 0.09f, b - curveDrop * 0.5f));
+      sink->AddQuadraticBezier(D2D1::QuadraticBezierSegment(
+          D2D1::Point2F(cx, b + curveDrop),
+          D2D1::Point2F(l + w * 0.09f, b - curveDrop * 0.5f)));
+      sink->EndFigure(D2D1_FIGURE_END_CLOSED);
+      sink->Close();
+    }
+  }
+  if (!frontGeo) return;
+
+  // Drop shadow beneath crown
+  {
+    D2D1_MATRIX_3X2_F prevXform{};
+    dc_->GetTransform(&prevXform);
+    dc_->SetTransform(D2D1::Matrix3x2F::Translation(0.0f, std::max(1.5f, size * 0.055f)) * prevXform);
+    brush_->SetColor(D2D1::ColorF(0.02f, 0.02f, 0.06f, earned ? 0.58f : 0.35f));
+    dc_->FillGeometry(frontGeo.Get(), brush_.Get());
+    dc_->SetTransform(prevXform);
+  }
+
+  if (!earned) {
+    brush_->SetColor(colorFromHex(0x162038, 0.88f));
+    dc_->FillGeometry(frontGeo.Get(), brush_.Get());
+    brush_->SetColor(colorFromHex(0x475569, 0.55f));
+    dc_->DrawGeometry(frontGeo.Get(), brush_.Get(), std::clamp(size * 0.04f, 1.0f, 1.8f));
+    return;
+  }
+
+  // 1. Dark inner back-wall silhouette visible behind the prong notches for 3D cylindrical depth!
+  if (size >= 24.0f) {
+    ComPtr<ID2D1PathGeometry> backGeo;
+    if (SUCCEEDED(d2dFactory_->CreatePathGeometry(&backGeo))) {
+      ComPtr<ID2D1GeometrySink> sink;
+      if (SUCCEEDED(backGeo->Open(&sink))) {
+        sink->BeginFigure(D2D1::Point2F(l + w * 0.11f, bandTop), D2D1_FIGURE_BEGIN_FILLED);
+        sink->AddLine(D2D1::Point2F(l + w * 0.14f, t + h * 0.16f));
+        sink->AddLine(D2D1::Point2F(l + w * 0.34f, t + h * 0.30f));
+        sink->AddLine(D2D1::Point2F(cx, t + h * 0.14f));
+        sink->AddLine(D2D1::Point2F(r - w * 0.34f, t + h * 0.30f));
+        sink->AddLine(D2D1::Point2F(r - w * 0.14f, t + h * 0.16f));
+        sink->AddLine(D2D1::Point2F(r - w * 0.11f, bandTop));
+        sink->EndFigure(D2D1_FIGURE_END_CLOSED);
+        sink->Close();
+
+        D2D1_GRADIENT_STOP bkStops[2] = {
+            {0.0f, colorFromHex(0x6b2f04)},
+            {1.0f, colorFromHex(0x361402)},
+        };
+        ComPtr<ID2D1GradientStopCollection> bgsc;
+        ComPtr<ID2D1LinearGradientBrush> blg;
+        if (SUCCEEDED(dc_->CreateGradientStopCollection(bkStops, 2, &bgsc)) &&
+            SUCCEEDED(dc_->CreateLinearGradientBrush(
+                D2D1::LinearGradientBrushProperties(D2D1::Point2F(cx, t), D2D1::Point2F(cx, bandTop)),
+                bgsc.Get(), &blg))) {
+          dc_->FillGeometry(backGeo.Get(), blg.Get());
+        } else {
+          brush_->SetColor(colorFromHex(0x451a03));
+          dc_->FillGeometry(backGeo.Get(), brush_.Get());
+        }
+        brush_->SetColor(colorFromHex(0x2a0f01, 0.92f));
+        dc_->DrawGeometry(backGeo.Get(), brush_.Get(), std::clamp(size * 0.032f, 1.0f, 1.8f));
+      }
+    }
+  }
+
+  // 2. Curved cylindrical horizontal gold gradient across front crown body
+  {
+    D2D1_GRADIENT_STOP stops[4] = {
+        {0.00f, colorFromHex(0xc26d08)},
+        {0.34f, colorFromHex(0xfef08a)},
+        {0.62f, colorFromHex(0xfbbf24)},
+        {1.00f, colorFromHex(0x9a4204)},
+    };
+    ComPtr<ID2D1GradientStopCollection> gsc;
+    ComPtr<ID2D1LinearGradientBrush> lg;
+    if (SUCCEEDED(dc_->CreateGradientStopCollection(stops, 4, &gsc)) &&
+        SUCCEEDED(dc_->CreateLinearGradientBrush(
+            D2D1::LinearGradientBrushProperties(D2D1::Point2F(l, cy), D2D1::Point2F(r, cy)),
+            gsc.Get(), &lg))) {
+      dc_->FillGeometry(frontGeo.Get(), lg.Get());
+    } else {
+      brush_->SetColor(colorFromHex(0xfbbf24));
+      dc_->FillGeometry(frontGeo.Get(), brush_.Get());
+    }
+  }
+
+  // 3. Beveled prong facet shading (bright left facet + deep bronze right facet on central & mid prongs)
+  if (size >= 24.0f) {
+    auto drawFacet = [&](D2D1_POINT_2F a, D2D1_POINT_2F p1, D2D1_POINT_2F p2, D2D1_COLOR_F col) {
+      ComPtr<ID2D1PathGeometry> fg;
+      if (SUCCEEDED(d2dFactory_->CreatePathGeometry(&fg))) {
+        ComPtr<ID2D1GeometrySink> s;
+        if (SUCCEEDED(fg->Open(&s))) {
+          s->BeginFigure(a, D2D1_FIGURE_BEGIN_FILLED);
+          s->AddLine(p1);
+          s->AddLine(p2);
+          s->EndFigure(D2D1_FIGURE_END_CLOSED);
+          s->Close();
+          brush_->SetColor(col);
+          dc_->FillGeometry(fg.Get(), brush_.Get());
+        }
+      }
+    };
+    drawFacet(D2D1::Point2F(cx, t), D2D1::Point2F(l + w * 0.39f, t + h * 0.44f),
+              D2D1::Point2F(cx, bandTop), D2D1::ColorF(1.0f, 0.98f, 0.80f, 0.34f));
+    drawFacet(D2D1::Point2F(cx, t), D2D1::Point2F(cx, bandTop),
+              D2D1::Point2F(r - w * 0.39f, t + h * 0.44f), colorFromHex(0x92400e, 0.32f));
+    drawFacet(D2D1::Point2F(l + w * 0.28f, t + h * 0.12f), D2D1::Point2F(l + w * 0.18f, t + h * 0.48f),
+              D2D1::Point2F(l + w * 0.28f, bandTop), D2D1::ColorF(1.0f, 0.98f, 0.82f, 0.28f));
+    drawFacet(D2D1::Point2F(r - w * 0.28f, t + h * 0.12f), D2D1::Point2F(r - w * 0.28f, bandTop),
+              D2D1::Point2F(r - w * 0.18f, t + h * 0.48f), colorFromHex(0x92400e, 0.32f));
+  }
+
+  // Dark amber crisp outer outline
+  brush_->SetColor(colorFromHex(0x5c2402, 0.96f));
+  dc_->DrawGeometry(frontGeo.Get(), brush_.Get(), std::clamp(size * 0.044f, 1.1f, 2.4f));
+
+  // 4. Curved cylindrical enamel band (royal-cyan or crimson) + golden trim borders
+  ComPtr<ID2D1PathGeometry> bandGeo;
+  if (SUCCEEDED(d2dFactory_->CreatePathGeometry(&bandGeo))) {
+    ComPtr<ID2D1GeometrySink> sink;
+    if (SUCCEEDED(bandGeo->Open(&sink))) {
+      sink->BeginFigure(D2D1::Point2F(l + w * 0.07f, bandTop - curveDrop * 0.4f), D2D1_FIGURE_BEGIN_FILLED);
+      sink->AddQuadraticBezier(D2D1::QuadraticBezierSegment(
+          D2D1::Point2F(cx, bandTop + curveDrop * 0.95f),
+          D2D1::Point2F(r - w * 0.07f, bandTop - curveDrop * 0.4f)));
+      sink->AddLine(D2D1::Point2F(r - w * 0.09f, b - curveDrop * 0.55f));
+      sink->AddQuadraticBezier(D2D1::QuadraticBezierSegment(
+          D2D1::Point2F(cx, b + curveDrop * 0.9f),
+          D2D1::Point2F(l + w * 0.09f, b - curveDrop * 0.55f)));
       sink->EndFigure(D2D1_FIGURE_END_CLOSED);
       sink->Close();
 
-      // Drop shadow beneath crown
-      D2D1_MATRIX_3X2_F prevXform{};
-      dc_->GetTransform(&prevXform);
-      dc_->SetTransform(D2D1::Matrix3x2F::Translation(0.0f, 3.0f) * prevXform);
-      brush_->SetColor(D2D1::ColorF(0.02f, 0.02f, 0.06f, earned ? 0.58f : 0.35f));
-      dc_->FillGeometry(geo.Get(), brush_.Get());
-      dc_->SetTransform(prevXform);
-
-      if (earned) {
-        D2D1_GRADIENT_STOP stops[3] = {
-            {0.00f, colorFromHex(0xfef08a)},
-            {0.48f, colorFromHex(0xfbbf24)},
-            {1.00f, colorFromHex(0xd97706)},
-        };
-        ComPtr<ID2D1GradientStopCollection> gsc;
-        ComPtr<ID2D1LinearGradientBrush> lg;
-        if (SUCCEEDED(dc_->CreateGradientStopCollection(stops, 3, &gsc)) &&
-            SUCCEEDED(dc_->CreateLinearGradientBrush(
-                D2D1::LinearGradientBrushProperties(D2D1::Point2F(cx, t), D2D1::Point2F(cx, b)),
-                gsc.Get(), &lg))) {
-          dc_->FillGeometry(geo.Get(), lg.Get());
-        } else {
-          brush_->SetColor(colorFromHex(0xfbbf24));
-          dc_->FillGeometry(geo.Get(), brush_.Get());
-        }
-        // Dark amber outline + Clash Royale cyan-blue or crimson velvet crown base band!
-        brush_->SetColor(colorFromHex(0x6b2f04, 0.96f));
-        dc_->DrawGeometry(geo.Get(), brush_.Get(), 2.2f);
-        uint32_t bandCol = blueBand ? 0x0ea5e9 : 0xbe123c;
-        uint32_t bandRim = blueBand ? 0x7dd3fc : 0xfda4af;
-        fillRoundRect(makeRect(l + w * 0.09f, bandTop, r - w * 0.09f, b - 1.0f), 3.5f,
-                      colorFromHex(bandCol, 0.96f), colorFromHex(bandRim, 0.78f), 1.0f);
-        float gemY = (bandTop + b) * 0.5f - 0.5f;
-        float gemR = std::max(2.6f, size * 0.068f);
-        brush_->SetColor(colorFromHex(0xfef08a));
-        dc_->FillEllipse(D2D1::Ellipse(D2D1::Point2F(cx - w * 0.23f, gemY), gemR * 0.85f, gemR * 0.85f), brush_.Get());
-        dc_->FillEllipse(D2D1::Ellipse(D2D1::Point2F(cx + w * 0.23f, gemY), gemR * 0.85f, gemR * 0.85f), brush_.Get());
-        brush_->SetColor(blueBand ? colorFromHex(0xfbbf24) : colorFromHex(0xfef08a));
-        dc_->FillEllipse(D2D1::Ellipse(D2D1::Point2F(cx, gemY), gemR * 1.28f, gemR * 1.28f), brush_.Get());
-        // Crown tip pearls
-        brush_->SetColor(colorFromHex(0xfef9c3));
-        float tipR = std::max(2.4f, size * 0.060f);
-        dc_->FillEllipse(D2D1::Ellipse(D2D1::Point2F(cx, t), tipR * 1.15f, tipR * 1.15f), brush_.Get());
-        dc_->FillEllipse(D2D1::Ellipse(D2D1::Point2F(l, t + h * 0.22f), tipR, tipR), brush_.Get());
-        dc_->FillEllipse(D2D1::Ellipse(D2D1::Point2F(r, t + h * 0.22f), tipR, tipR), brush_.Get());
-
-        if (flashAlpha > 0.01f) {
-          brush_->SetColor(D2D1::ColorF(1.0f, 0.99f, 0.90f, flashAlpha * 0.74f));
-          dc_->FillGeometry(geo.Get(), brush_.Get());
-        }
+      D2D1_GRADIENT_STOP bStops[4] = {
+          {0.00f, colorFromHex(blueBand ? 0x0369a1 : 0x881337)},
+          {0.35f, colorFromHex(blueBand ? 0x38bdf8 : 0xfb7185)},
+          {0.62f, colorFromHex(blueBand ? 0x0ea5e9 : 0xe11d48)},
+          {1.00f, colorFromHex(blueBand ? 0x075985 : 0x70102d)},
+      };
+      ComPtr<ID2D1GradientStopCollection> bgsc;
+      ComPtr<ID2D1LinearGradientBrush> blg;
+      if (SUCCEEDED(dc_->CreateGradientStopCollection(bStops, 4, &bgsc)) &&
+          SUCCEEDED(dc_->CreateLinearGradientBrush(
+              D2D1::LinearGradientBrushProperties(D2D1::Point2F(l, bandTop), D2D1::Point2F(r, bandTop)),
+              bgsc.Get(), &blg))) {
+        dc_->FillGeometry(bandGeo.Get(), blg.Get());
       } else {
-        brush_->SetColor(colorFromHex(0x162038, 0.88f));
-        dc_->FillGeometry(geo.Get(), brush_.Get());
-        brush_->SetColor(colorFromHex(0x475569, 0.55f));
-        dc_->DrawGeometry(geo.Get(), brush_.Get(), 1.8f);
+        brush_->SetColor(colorFromHex(blueBand ? 0x0ea5e9 : 0xbe123c));
+        dc_->FillGeometry(bandGeo.Get(), brush_.Get());
+      }
+      brush_->SetColor(colorFromHex(0xfde047, 0.90f));
+      dc_->DrawGeometry(bandGeo.Get(), brush_.Get(), std::clamp(size * 0.032f, 0.9f, 1.7f));
+    }
+  }
+
+  // 5. Bezel-set faceted center diamond gem + 2 side bezel studs
+  float gemY = (bandTop + b) * 0.5f + curveDrop * 0.42f;
+  float gemR = std::max(2.3f, size * 0.092f);
+  if (size >= 22.0f) {
+    // Gold octagonal bezel behind center diamond
+    ComPtr<ID2D1PathGeometry> bezGeo;
+    if (SUCCEEDED(d2dFactory_->CreatePathGeometry(&bezGeo))) {
+      ComPtr<ID2D1GeometrySink> bs;
+      if (SUCCEEDED(bezGeo->Open(&bs))) {
+        float br = gemR * 1.48f;
+        bs->BeginFigure(D2D1::Point2F(cx, gemY - br), D2D1_FIGURE_BEGIN_FILLED);
+        bs->AddLine(D2D1::Point2F(cx + br, gemY));
+        bs->AddLine(D2D1::Point2F(cx, gemY + br));
+        bs->AddLine(D2D1::Point2F(cx - br, gemY));
+        bs->EndFigure(D2D1_FIGURE_END_CLOSED);
+        bs->Close();
+        brush_->SetColor(colorFromHex(0x78350f));
+        dc_->FillGeometry(bezGeo.Get(), brush_.Get());
+        brush_->SetColor(colorFromHex(0xfef08a));
+        dc_->DrawGeometry(bezGeo.Get(), brush_.Get(), 1.4f);
       }
     }
+    // Faceted center diamond gem
+    ComPtr<ID2D1PathGeometry> gemGeo;
+    if (SUCCEEDED(d2dFactory_->CreatePathGeometry(&gemGeo))) {
+      ComPtr<ID2D1GeometrySink> gs;
+      if (SUCCEEDED(gemGeo->Open(&gs))) {
+        gs->BeginFigure(D2D1::Point2F(cx, gemY - gemR), D2D1_FIGURE_BEGIN_FILLED);
+        gs->AddLine(D2D1::Point2F(cx + gemR, gemY));
+        gs->AddLine(D2D1::Point2F(cx, gemY + gemR));
+        gs->AddLine(D2D1::Point2F(cx - gemR, gemY));
+        gs->EndFigure(D2D1_FIGURE_END_CLOSED);
+        gs->Close();
+        brush_->SetColor(blueBand ? colorFromHex(0x38bdf8) : colorFromHex(0xfbbf24));
+        dc_->FillGeometry(gemGeo.Get(), brush_.Get());
+      }
+    }
+    // Bright top-left diamond facet glint
+    brush_->SetColor(D2D1::ColorF(1.0f, 1.0f, 1.0f, 0.82f));
+    dc_->FillEllipse(D2D1::Ellipse(D2D1::Point2F(cx - gemR * 0.25f, gemY - gemR * 0.25f), gemR * 0.26f, gemR * 0.22f), brush_.Get());
+  } else {
+    brush_->SetColor(blueBand ? colorFromHex(0xfbbf24) : colorFromHex(0xfef08a));
+    dc_->FillEllipse(D2D1::Ellipse(D2D1::Point2F(cx, gemY), gemR, gemR), brush_.Get());
+  }
+  brush_->SetColor(colorFromHex(0xfef08a));
+  dc_->FillEllipse(D2D1::Ellipse(D2D1::Point2F(cx - w * 0.25f, gemY - curveDrop * 0.22f), gemR * 0.56f, gemR * 0.56f), brush_.Get());
+  dc_->FillEllipse(D2D1::Ellipse(D2D1::Point2F(cx + w * 0.25f, gemY - curveDrop * 0.22f), gemR * 0.56f, gemR * 0.56f), brush_.Get());
+
+  // 6. Sculpted 3D golden spheres on all 5 prong tips
+  float tipR = std::max(2.1f, size * 0.058f);
+  auto drawPearl = [&](float px, float py, float pr) {
+    brush_->SetColor(colorFromHex(0x6b2f04));
+    dc_->FillEllipse(D2D1::Ellipse(D2D1::Point2F(px, py), pr + 0.9f, pr + 0.9f), brush_.Get());
+    brush_->SetColor(colorFromHex(0xfbbf24));
+    dc_->FillEllipse(D2D1::Ellipse(D2D1::Point2F(px, py), pr, pr), brush_.Get());
+    brush_->SetColor(colorFromHex(0xfef9c3));
+    dc_->FillEllipse(D2D1::Ellipse(D2D1::Point2F(px - pr * 0.28f, py - pr * 0.28f), pr * 0.45f, pr * 0.45f), brush_.Get());
+  };
+  drawPearl(cx, t, tipR * 1.18f);
+  drawPearl(l + w * 0.28f, t + h * 0.12f, tipR * 0.92f);
+  drawPearl(r - w * 0.28f, t + h * 0.12f, tipR * 0.92f);
+  drawPearl(l, t + h * 0.24f, tipR * 0.95f);
+  drawPearl(r, t + h * 0.24f, tipR * 0.95f);
+
+  if (flashAlpha > 0.01f) {
+    brush_->SetColor(D2D1::ColorF(1.0f, 0.99f, 0.90f, flashAlpha * 0.74f));
+    dc_->FillGeometry(frontGeo.Get(), brush_.Get());
   }
 }
 
@@ -715,39 +882,152 @@ void UiD2D::drawSwallowtailRibbon(float cx, float cy, float bodyW, float bodyH, 
 }
 
 void UiD2D::drawVelvetPillow(float cx, float cy, float w, float h, bool isBlue) {
-  if (!dc_) return;
-  D2D1_RECT_F pr = makeRect(cx - w * 0.5f, cy - h * 0.5f, cx + w * 0.5f, cy + h * 0.5f);
-  float rx = h * 0.48f;
-  // Soft shadow
-  fillRoundRect(makeRect(pr.left, pr.top + 3.0f, pr.right, pr.bottom + 3.0f), rx,
-                D2D1::ColorF(0.02f, 0.02f, 0.06f, 0.55f));
-  // Lush quilted velvet gradient (cr_ref_victory.png!)
-  D2D1_GRADIENT_STOP stops[3] = {
-      {0.00f, isBlue ? colorFromHex(0x60b8ff) : colorFromHex(0xfb608d)},
-      {0.50f, isBlue ? colorFromHex(0x2878e8) : colorFromHex(0xd62458)},
-      {1.00f, isBlue ? colorFromHex(0x144196) : colorFromHex(0x881034)},
+  if (!dc_ || !d2dFactory_) return;
+  float hw = w * 0.5f;
+  float hh = h * 0.44f;
+  float topY = cy - hh - 2.0f;
+  float botY = cy + hh - 2.0f;
+  float skirtDrop = 6.0f;
+
+  auto buildPillowGeo = [&](float yShift, ComPtr<ID2D1PathGeometry>& outGeo) {
+    if (FAILED(d2dFactory_->CreatePathGeometry(&outGeo))) return;
+    ComPtr<ID2D1GeometrySink> sink;
+    if (FAILED(outGeo->Open(&sink))) return;
+    float yt = topY + yShift;
+    float yb = botY + yShift;
+    float ym = (yt + yb) * 0.5f;
+    // Puffy tufted pillow contour: pinched center top dimple, plump wide side cheeks, curved bottom
+    sink->BeginFigure(D2D1::Point2F(cx - hw * 0.78f, yt + hh * 0.14f), D2D1_FIGURE_BEGIN_FILLED);
+    sink->AddQuadraticBezier(D2D1::QuadraticBezierSegment(
+        D2D1::Point2F(cx - hw * 0.36f, yt - hh * 0.14f),
+        D2D1::Point2F(cx, yt + hh * 0.12f)));
+    sink->AddQuadraticBezier(D2D1::QuadraticBezierSegment(
+        D2D1::Point2F(cx + hw * 0.36f, yt - hh * 0.14f),
+        D2D1::Point2F(cx + hw * 0.78f, yt + hh * 0.14f)));
+    sink->AddBezier(D2D1::BezierSegment(
+        D2D1::Point2F(cx + hw * 1.05f, yt + hh * 0.30f),
+        D2D1::Point2F(cx + hw * 1.05f, yb - hh * 0.20f),
+        D2D1::Point2F(cx + hw * 0.80f, yb)));
+    sink->AddQuadraticBezier(D2D1::QuadraticBezierSegment(
+        D2D1::Point2F(cx, yb + hh * 0.24f),
+        D2D1::Point2F(cx - hw * 0.80f, yb)));
+    sink->AddBezier(D2D1::BezierSegment(
+        D2D1::Point2F(cx - hw * 1.05f, yb - hh * 0.20f),
+        D2D1::Point2F(cx - hw * 1.05f, yt + hh * 0.30f),
+        D2D1::Point2F(cx - hw * 0.78f, yt + hh * 0.14f)));
+    (void)ym;
+    sink->EndFigure(D2D1_FIGURE_END_CLOSED);
+    sink->Close();
   };
-  ComPtr<ID2D1GradientStopCollection> gsc;
-  ComPtr<ID2D1LinearGradientBrush> lg;
-  if (SUCCEEDED(dc_->CreateGradientStopCollection(stops, 3, &gsc)) &&
-      SUCCEEDED(dc_->CreateLinearGradientBrush(
-          D2D1::LinearGradientBrushProperties(D2D1::Point2F(cx, pr.top), D2D1::Point2F(cx, pr.bottom)),
-          gsc.Get(), &lg))) {
-    dc_->FillRoundedRectangle(D2D1::RoundedRect(pr, rx, rx), lg.Get());
-  } else {
-    fillRoundRect(pr, rx, isBlue ? colorFromHex(0x2878e8) : colorFromHex(0xd62458));
+
+  ComPtr<ID2D1PathGeometry> skirtGeo, topGeo;
+  buildPillowGeo(skirtDrop, skirtGeo);
+  buildPillowGeo(0.0f, topGeo);
+  if (!skirtGeo || !topGeo) return;
+
+  // 1. Soft drop shadow underneath lower sidewall
+  {
+    D2D1_MATRIX_3X2_F saved{};
+    dc_->GetTransform(&saved);
+    dc_->SetTransform(D2D1::Matrix3x2F::Translation(0.0f, 3.5f) * saved);
+    brush_->SetColor(D2D1::ColorF(0.02f, 0.02f, 0.06f, 0.56f));
+    dc_->FillGeometry(skirtGeo.Get(), brush_.Get());
+    dc_->SetTransform(saved);
   }
-  // Upper pillow highlight + dark velvet piping outline
-  fillRoundRect(makeRect(pr.left + 8.0f, pr.top + 2.5f, pr.right - 8.0f, pr.top + h * 0.34f),
-                h * 0.16f, D2D1::ColorF(1, 1, 1, 0.28f));
-  fillRoundRect(pr, rx, D2D1::ColorF(0, 0, 0, 0), isBlue ? colorFromHex(0x0b2559) : colorFromHex(0x52081e), 1.8f);
-  // Iconic tufted velvet center dimple + 4 gentle crease lines
-  brush_->SetColor(isBlue ? colorFromHex(0x0e337a, 0.72f) : colorFromHex(0x660b26, 0.72f));
-  dc_->DrawLine(D2D1::Point2F(cx - w * 0.22f, cy - h * 0.16f), D2D1::Point2F(cx + w * 0.22f, cy + h * 0.16f), brush_.Get(), 1.2f);
-  dc_->DrawLine(D2D1::Point2F(cx + w * 0.22f, cy - h * 0.16f), D2D1::Point2F(cx - w * 0.22f, cy + h * 0.16f), brush_.Get(), 1.2f);
-  dc_->FillEllipse(D2D1::Ellipse(D2D1::Point2F(cx, cy), 4.2f, 2.8f), brush_.Get());
-  brush_->SetColor(D2D1::ColorF(1, 1, 1, 0.30f));
-  dc_->FillEllipse(D2D1::Ellipse(D2D1::Point2F(cx, cy - 0.8f), 2.2f, 1.3f), brush_.Get());
+
+  // 2. Thick 3D lower sidewall skirt (puffy plush pillow depth)
+  {
+    D2D1_GRADIENT_STOP skStops[2] = {
+        {0.0f, isBlue ? colorFromHex(0x144196) : colorFromHex(0x881034)},
+        {1.0f, isBlue ? colorFromHex(0x091f52) : colorFromHex(0x470518)},
+    };
+    ComPtr<ID2D1GradientStopCollection> sgsc;
+    ComPtr<ID2D1LinearGradientBrush> slg;
+    if (SUCCEEDED(dc_->CreateGradientStopCollection(skStops, 2, &sgsc)) &&
+        SUCCEEDED(dc_->CreateLinearGradientBrush(
+            D2D1::LinearGradientBrushProperties(D2D1::Point2F(cx, cy), D2D1::Point2F(cx, botY + skirtDrop + 4.0f)),
+            sgsc.Get(), &slg))) {
+      dc_->FillGeometry(skirtGeo.Get(), slg.Get());
+    } else {
+      brush_->SetColor(isBlue ? colorFromHex(0x0d2b6b) : colorFromHex(0x5c0821));
+      dc_->FillGeometry(skirtGeo.Get(), brush_.Get());
+    }
+    brush_->SetColor(isBlue ? colorFromHex(0x061436) : colorFromHex(0x360312));
+    dc_->DrawGeometry(skirtGeo.Get(), brush_.Get(), 2.0f);
+  }
+
+  // 3. Plush upper velvet cushion face
+  {
+    D2D1_GRADIENT_STOP stops[3] = {
+        {0.00f, isBlue ? colorFromHex(0x7acbff) : colorFromHex(0xff80a8)},
+        {0.48f, isBlue ? colorFromHex(0x2878e8) : colorFromHex(0xde265c)},
+        {1.00f, isBlue ? colorFromHex(0x1647a6) : colorFromHex(0x941139)},
+    };
+    ComPtr<ID2D1GradientStopCollection> gsc;
+    ComPtr<ID2D1LinearGradientBrush> lg;
+    if (SUCCEEDED(dc_->CreateGradientStopCollection(stops, 3, &gsc)) &&
+        SUCCEEDED(dc_->CreateLinearGradientBrush(
+            D2D1::LinearGradientBrushProperties(D2D1::Point2F(cx, topY), D2D1::Point2F(cx, botY + 3.0f)),
+            gsc.Get(), &lg))) {
+      dc_->FillGeometry(topGeo.Get(), lg.Get());
+    } else {
+      brush_->SetColor(isBlue ? colorFromHex(0x2878e8) : colorFromHex(0xde265c));
+      dc_->FillGeometry(topGeo.Get(), brush_.Get());
+    }
+  }
+
+  // 4. Dual-lobe top specular sheen (avoiding sunken center button tuft)
+  {
+    D2D1_COLOR_F lobeCol = D2D1::ColorF(1.0f, 1.0f, 1.0f, 0.26f);
+    brush_->SetColor(lobeCol);
+    dc_->FillEllipse(D2D1::Ellipse(D2D1::Point2F(cx - hw * 0.40f, topY + hh * 0.42f), hw * 0.28f, hh * 0.20f), brush_.Get());
+    dc_->FillEllipse(D2D1::Ellipse(D2D1::Point2F(cx + hw * 0.40f, topY + hh * 0.42f), hw * 0.28f, hh * 0.20f), brush_.Get());
+  }
+
+  // 5. Quilted center button dimple + 6 multi-directional tufted fabric creases
+  float tuftY = cy - 2.0f;
+  {
+    D2D1_GRADIENT_STOP dimpStops[2] = {
+        {0.0f, isBlue ? colorFromHex(0x091d4a, 0.72f) : colorFromHex(0x470518, 0.72f)},
+        {1.0f, D2D1::ColorF(0.0f, 0.0f, 0.0f, 0.0f)},
+    };
+    ComPtr<ID2D1GradientStopCollection> dgsc;
+    ComPtr<ID2D1RadialGradientBrush> drad;
+    if (SUCCEEDED(dc_->CreateGradientStopCollection(dimpStops, 2, &dgsc)) &&
+        SUCCEEDED(dc_->CreateRadialGradientBrush(
+            D2D1::RadialGradientBrushProperties(D2D1::Point2F(cx, tuftY), D2D1::Point2F(0, 0), hw * 0.36f, hh * 0.56f),
+            dgsc.Get(), &drad))) {
+      dc_->FillEllipse(D2D1::Ellipse(D2D1::Point2F(cx, tuftY), hw * 0.36f, hh * 0.56f), drad.Get());
+    }
+  }
+
+  const float creaseDirs[6][2] = {
+      {-0.76f, -0.48f}, {0.76f, -0.48f},
+      {-0.88f,  0.10f}, {0.88f,  0.10f},
+      {-0.62f,  0.54f}, {0.62f,  0.54f},
+  };
+  D2D1_COLOR_F creaseDark = isBlue ? colorFromHex(0x0b2559, 0.68f) : colorFromHex(0x52081e, 0.68f);
+  D2D1_COLOR_F creaseLit = isBlue ? colorFromHex(0x8cd6ff, 0.30f) : colorFromHex(0xff9ebe, 0.30f);
+  for (const auto& d : creaseDirs) {
+    float ex = cx + d[0] * hw * 0.42f;
+    float ey = tuftY + d[1] * hh * 0.62f;
+    brush_->SetColor(creaseLit);
+    dc_->DrawLine(D2D1::Point2F(cx, tuftY - 1.1f), D2D1::Point2F(ex, ey - 1.1f), brush_.Get(), 1.1f);
+    brush_->SetColor(creaseDark);
+    dc_->DrawLine(D2D1::Point2F(cx, tuftY), D2D1::Point2F(ex, ey), brush_.Get(), 1.4f);
+  }
+
+  // Tufted velvet center button
+  brush_->SetColor(isBlue ? colorFromHex(0x091d4a, 0.90f) : colorFromHex(0x470518, 0.90f));
+  dc_->FillEllipse(D2D1::Ellipse(D2D1::Point2F(cx, tuftY + 0.5f), 5.6f, 3.8f), brush_.Get());
+  brush_->SetColor(isBlue ? colorFromHex(0x3b92ff) : colorFromHex(0xf43f75));
+  dc_->FillEllipse(D2D1::Ellipse(D2D1::Point2F(cx, tuftY - 0.4f), 4.0f, 2.6f), brush_.Get());
+  brush_->SetColor(D2D1::ColorF(1.0f, 1.0f, 1.0f, 0.48f));
+  dc_->FillEllipse(D2D1::Ellipse(D2D1::Point2F(cx - 0.8f, tuftY - 1.2f), 1.8f, 1.0f), brush_.Get());
+
+  // Velvet piping outline around pillow top
+  brush_->SetColor(isBlue ? colorFromHex(0x0b2559, 0.92f) : colorFromHex(0x52081e, 0.92f));
+  dc_->DrawGeometry(topGeo.Get(), brush_.Get(), 1.8f);
 }
 
 void UiD2D::drawCrestShield(float cx, float cy, float size, bool isBlue) {
@@ -1149,12 +1429,14 @@ void UiD2D::drawWorldHud(const ClientViewState& ui, const GameStateSnapshot& sna
 
     if (t.role == "king" && !t.awake) {
       float zY = pt.y - 6.0f + std::sin(ui.timeSec * 3.0f) * 2.0f;
-      drawGlassPill(pt.x + barW * 0.5f + 16.0f, zY, "Zzz", D2D1::ColorF(1, 1, 1, 0.96f),
-                    D2D1::ColorF(0.05f, 0.06f, 0.10f, 0.92f), D2D1::ColorF(1, 1, 1, 0.24f), 9.5f, 15.0f);
+      drawTextOutlined("Zzz",
+                       makeRect(pt.x + barW * 0.5f - 2.0f, zY - 10.0f, pt.x + barW * 0.5f + 34.0f, zY + 10.0f),
+                       fmtSmall_.Get(), D2D1::ColorF(0.92f, 0.97f, 1.0f, 0.98f),
+                       D2D1::ColorF(0.03f, 0.04f, 0.08f, 0.96f), DWRITE_TEXT_ALIGNMENT_CENTER, 1.5f);
     }
   }
 
-  // 2. Units HP, CR 1-Second Golden Deploy Clock & Slow status
+  // 2. Units HP (hidden when full HP + deployed + non-building), CR Golden Deploy Clock & Slow status
   for (const auto& u : snap.units) {
     float vx = u.x, vy = u.y;
     renderer.getUnitVisualPos(u.id, u.x, u.y, vx, vy);
@@ -1169,32 +1451,35 @@ void UiD2D::drawWorldHud(const ClientViewState& ui, const GameStateSnapshot& sna
     auto pt = renderer.worldToScreen(vx, vy, elev);
     if (!pt.visible) continue;
     bool isMine = (u.owner == snap.mySide);
-    float trail = renderer.getUnitTrailHp(u.id, u.hp);
-    drawHpBar(pt.x + 2.0f, pt.y, 32.0f, 4.5f, u.hp, trail, u.maxHp, isMine, false);
+    bool isBuilding = (u.layer == "building");
+    if (isBuilding || u.hp < u.maxHp - 0.5f || u.deployTimer > 0.01f) {
+      float trail = renderer.getUnitTrailHp(u.id, u.hp);
+      drawHpBar(pt.x + 2.0f, pt.y, 32.0f, 4.5f, u.hp, trail, u.maxHp, isMine, false);
+    }
 
     if (u.deployTimer > 0.01f) {
       drawDeployClock(pt.x, pt.y - 14.0f, 9.5f, u.deployTimer / std::max(0.1f, u.maxDeployTime), isMine);
     }
 
     if (u.slowTimer > 0.0f) {
-      drawGlassPill(pt.x, pt.y + 15.0f, "减速", colorFromHex(0xa5f3fc), D2D1::ColorF(0.05f, 0.09f, 0.13f, 0.75f), colorFromHex(0x5ac8fa, 0.45f), 9.5f, 15.0f);
+      drawTextOutlined("减速", makeRect(pt.x - 28.0f, pt.y + 6.0f, pt.x + 28.0f, pt.y + 24.0f),
+                       fmtTiny_.Get(), colorFromHex(0x7dd3fc),
+                       D2D1::ColorF(0.03f, 0.06f, 0.12f, 0.96f), DWRITE_TEXT_ALIGNMENT_CENTER, 1.5f);
     }
   }
 
-  // 3. Traps pills
+  // 3. Traps frameless Supercell labels
   for (const auto& tr : snap.traps) {
     auto pt = renderer.worldToScreen(tr.x, tr.y, 0.25f);
     if (!pt.visible) continue;
     std::string label = tr.revealed ? "已显形地刺" : ("隐形地刺 · " + std::to_string(tr.charges));
-    drawGlassPill(
-        pt.x, pt.y + 16.0f, label,
-        tr.revealed ? colorFromHex(0xfda4af) : colorFromHex(0xbae6fd),
-        D2D1::ColorF(0.05f, 0.06f, 0.09f, 0.72f),
-        tr.revealed ? colorFromHex(0xff6961, 0.45f) : colorFromHex(0x5ac8fa, 0.40f),
-        9.5f, 16.0f);
+    drawTextOutlined(label, makeRect(pt.x - 54.0f, pt.y + 6.0f, pt.x + 54.0f, pt.y + 26.0f),
+                     fmtTiny_.Get(),
+                     tr.revealed ? colorFromHex(0xfda4af) : colorFromHex(0xbae6fd),
+                     D2D1::ColorF(0.02f, 0.04f, 0.08f, 0.96f), DWRITE_TEXT_ALIGNMENT_CENTER, 1.5f);
   }
 
-  // 4. Deploy preview dot & label (with 1:1 overlap validation!)
+  // 4. Deploy preview dot & frameless label (tiny red warning if invalid)
   if (ui.screen == ScreenMode::Battle && ui.preview.active && !ui.preview.cardId.empty()) {
     if (const CardDef* card = findCard(ui.preview.cardId)) {
       auto chk = isValidDeployPosition(
@@ -1203,30 +1488,36 @@ void UiD2D::drawWorldHud(const ClientViewState& ui, const GameStateSnapshot& sna
       if (pt.visible) {
         D2D1_COLOR_F pinCol = chk.ok ? colorFromHex(0x5ac8fa) : colorFromHex(0xff453a);
         brush_->SetColor(D2D1::ColorF(0.05f, 0.06f, 0.08f, 0.85f));
-        dc_->FillEllipse(D2D1::Ellipse(D2D1::Point2F(pt.x, pt.y), 8.0f, 8.0f), brush_.Get());
+        dc_->FillEllipse(D2D1::Ellipse(D2D1::Point2F(pt.x, pt.y), 7.0f, 7.0f), brush_.Get());
         brush_->SetColor(pinCol);
-        dc_->FillEllipse(D2D1::Ellipse(D2D1::Point2F(pt.x, pt.y), 6.0f, 6.0f), brush_.Get());
-        std::string msg = chk.ok ? (std::string("落点 · ") + card->name) : (chk.reason.empty() ? "不可部署" : chk.reason);
-        drawGlassPill(pt.x, pt.y - 22.0f, msg, chk.ok ? D2D1::ColorF(1, 1, 1, 1) : colorFromHex(0xfecaca),
-                      D2D1::ColorF(0.06f, 0.07f, 0.10f, 0.84f), pinCol, 11.0f, 20.0f);
+        dc_->FillEllipse(D2D1::Ellipse(D2D1::Point2F(pt.x, pt.y), 5.0f, 5.0f), brush_.Get());
+        if (chk.ok) {
+          drawTextOutlined(card->name, makeRect(pt.x - 74.0f, pt.y - 34.0f, pt.x + 74.0f, pt.y - 12.0f),
+                           fmtBody_.Get(), D2D1::ColorF(1, 1, 1, 1),
+                           D2D1::ColorF(0.02f, 0.04f, 0.09f, 0.98f), DWRITE_TEXT_ALIGNMENT_CENTER, 1.8f);
+        } else {
+          std::string warn = chk.reason.empty() ? "不可部署" : chk.reason;
+          drawTextOutlined(warn, makeRect(pt.x - 84.0f, pt.y - 30.0f, pt.x + 84.0f, pt.y - 10.0f),
+                           fmtSmall_.Get(), colorFromHex(0xff7b7b),
+                           D2D1::ColorF(0.09f, 0.01f, 0.02f, 0.98f), DWRITE_TEXT_ALIGNMENT_CENTER, 1.6f);
+        }
       }
     }
   }
 
-  // 5. Floating Callouts (Server VFX + Local client callouts such as "国王塔苏醒!")
+  // 5. Floating Callouts (Frameless thick-black-outlined Supercell typography)
   for (const auto& v : snap.vfx) {
     if (v.kind != "callout" || v.text.empty()) continue;
     auto pt = renderer.worldToScreen(v.x, v.y, 1.95f);
     if (!pt.visible) continue;
     float prog = 1.0f - std::clamp(v.ttl / std::max(0.05f, v.maxTtl), 0.0f, 1.0f);
     float alpha = std::clamp(1.0f - std::max(0.0f, prog - 0.55f) / 0.45f, 0.0f, 1.0f);
+    if (alpha <= 0.01f) continue;
     uint32_t hex = parseHexColor(v.color, 0xfef08a);
-    drawGlassPill(
-        pt.x, pt.y - prog * 28.0f, v.text,
-        colorFromHex(hex, alpha),
-        D2D1::ColorF(0.06f, 0.06f, 0.09f, 0.82f * alpha),
-        colorFromHex(hex, 0.55f * alpha),
-        11.5f, 22.0f);
+    float cy = pt.y - prog * 28.0f;
+    drawTextOutlined(v.text, makeRect(pt.x - 90.0f, cy - 12.0f, pt.x + 90.0f, cy + 12.0f),
+                     fmtBody_.Get(), colorFromHex(hex, alpha),
+                     D2D1::ColorF(0.03f, 0.02f, 0.06f, 0.96f * alpha), DWRITE_TEXT_ALIGNMENT_CENTER, 1.9f);
   }
   for (const auto& lc : ui.localCallouts) {
     if (lc.ttl <= 0.0f || lc.text.empty()) continue;
@@ -1234,12 +1525,11 @@ void UiD2D::drawWorldHud(const ClientViewState& ui, const GameStateSnapshot& sna
     if (!pt.visible) continue;
     float prog = 1.0f - std::clamp(lc.ttl / std::max(0.05f, lc.maxTtl), 0.0f, 1.0f);
     float alpha = std::clamp(1.0f - std::max(0.0f, prog - 0.60f) / 0.40f, 0.0f, 1.0f);
-    drawGlassPill(
-        pt.x, pt.y - 26.0f - prog * 24.0f, lc.text,
-        colorFromHex(lc.colorHex, alpha),
-        D2D1::ColorF(0.06f, 0.05f, 0.11f, 0.90f * alpha),
-        colorFromHex(lc.colorHex, 0.88f * alpha),
-        12.0f, 24.0f);
+    if (alpha <= 0.01f) continue;
+    float cy = pt.y - 26.0f - prog * 24.0f;
+    drawTextOutlined(lc.text, makeRect(pt.x - 104.0f, cy - 14.0f, pt.x + 104.0f, cy + 14.0f),
+                     fmtHeading_.Get(), colorFromHex(lc.colorHex, alpha),
+                     D2D1::ColorF(0.03f, 0.02f, 0.06f, 0.98f * alpha), DWRITE_TEXT_ALIGNMENT_CENTER, 2.0f);
   }
 
   // 6. Authentic CR Deploy Floats: borderless bold Card Name + glowing purple "-N" teardrop (cr_live_match1.mp4 00:28!)

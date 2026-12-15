@@ -166,16 +166,19 @@ const resolvedCache = new Map<string, THREE.Group>();
 const failedUntil = new Map<string, number>();
 const sharedMaterialVariantCache = new Map<string, Map<THREE.Material, THREE.Material>>();
 const tmpRgb = { r: 0, g: 0, b: 0 };
-let sharedHitFlashMat: THREE.MeshBasicMaterial | null = null;
+let sharedHitFlashMat: THREE.MeshStandardMaterial | null = null;
 
 /**
- * Single shared pure-white material for zero-clone, zero-VRAM hit flash on units and towers.
+ * Single shared warm shaded hit-flash material preserving 3D directional lighting instead of flat white blowout.
  */
-export function getHitFlashMaterial(): THREE.MeshBasicMaterial {
+export function getHitFlashMaterial(): THREE.MeshStandardMaterial {
   if (!sharedHitFlashMat) {
-    sharedHitFlashMat = new THREE.MeshBasicMaterial({
-      color: 0xffffff,
-      toneMapped: false
+    sharedHitFlashMat = new THREE.MeshStandardMaterial({
+      color: 0xffe4e6,
+      emissive: 0xff8570,
+      emissiveIntensity: 0.42,
+      roughness: 0.6,
+      metalness: 0.05
     });
   }
   return sharedHitFlashMat;

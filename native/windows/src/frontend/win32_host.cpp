@@ -194,6 +194,13 @@ void Win32Host::updateAndRender(float dt) {
     activePreview.active = false;
   }
 
+  const bool lobbyShowcase =
+      ((ui.screen == backend::ScreenMode::Lobby ||
+        (ui.screen == backend::ScreenMode::Splash && ui.splashStage == backend::SplashStage::Exiting)) &&
+       ui.lobbyTab == backend::LobbyTab::Battle) ||
+      ui.screen == backend::ScreenMode::Waiting;
+  renderer_.setLobbyShowcase(lobbyShowcase);
+
   auto projected = backend_.buildProjectedUiState();
   renderer_.renderScene(activeSnap, selCardId, activePreview, dt, ui.timeSec);
   uiD2d_.render(ui, projected, activeSnap, renderer_, static_cast<float>(width_), static_cast<float>(height_));

@@ -65,6 +65,7 @@ export class AppShell {
       console.warn('[AppShell] 3D WebGL context unavailable, continuing in 2D UI mode:', err);
     }
     this.renderer = renderer;
+    this.controller.setHas3dRenderer(renderer !== null);
     this.quadUi = new QuadUiCanvasRenderer(this.quadUiCanvas);
 
     this.input = new ArenaInput(this.glCanvas, this.renderer, {
@@ -207,13 +208,26 @@ export class AppShell {
     if (!this.shouldRenderLoop()) return;
 
     if (!this.splash.isVisible()) {
+      if (this.renderer?.isContextLost()) {
+        this.controller.setHas3dRenderer(false);
+      }
       const app = this.controller.getAppState();
-      const render3D = app.inActiveMatch || app.previewMode || app.replayMode;
+      const snapPhase = this.controller.getSnapshot()?.phase;
+      const inLobbyShowcase =
+        !app.inActiveMatch &&
+        !app.previewMode &&
+        !app.replayMode &&
+        !app.resultModalOpen &&
+        snapPhase !== 'ended' &&
+        (app.waitingForMatch || app.lobbyTab === 'battle');
+      const render3D =
+        app.inActiveMatch || app.previewMode || app.replayMode || inLobbyShowcase;
       if (render3D && this.renderer) {
+        this.renderer.setLobbyShowcase(inLobbyShowcase);
         this.renderer.render(
-          this.controller.getSnapshot(),
-          this.controller.getSelectedCardId(),
-          this.preview,
+          inLobbyShowcase ? null : this.controller.getSnapshot(),
+          inLobbyShowcase ? null : this.controller.getSelectedCardId(),
+          inLobbyShowcase ? null : this.preview,
           ts / 1000
         );
       }

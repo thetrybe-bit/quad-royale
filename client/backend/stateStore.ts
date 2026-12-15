@@ -25,6 +25,7 @@ export const SPLASH_TIPS: string[] = [
 export interface ClientAppState {
   // High-level modes
   lobbyTab: LobbyTabKey;
+  has3dRenderer: boolean;
   inActiveMatch: boolean;
   previewMode: boolean;
   replayMode: boolean;
